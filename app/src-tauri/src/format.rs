@@ -1,6 +1,9 @@
 //! Number and time text for the tray menu; mirrors `app/src/lib/format.ts`.
 
 pub fn compact(value: f64) -> String {
+    if !value.is_finite() {
+        return "—".to_owned();
+    }
     let abs = value.abs();
     let sign = if value < 0.0 { "-" } else { "" };
     if abs < 1e4 {
@@ -26,7 +29,16 @@ pub fn compact(value: f64) -> String {
         } else {
             2
         };
-        let text = format!("{scaled:.digits$}");
+        // JS toFixed rounds exact ties up for positive input; Rust's
+        // formatting uses ties-to-even. A binary float is an exact decimal
+        // tie at this precision iff scaling by 2^digits leaves a half.
+        let text = if (scaled * (1_u32 << digits) as f64).fract() == 0.5 {
+            let decimal = 10_u32.pow(digits as u32) as f64;
+            let rounded = (scaled * decimal).round() / decimal;
+            format!("{rounded:.digits$}")
+        } else {
+            format!("{scaled:.digits$}")
+        };
         if text.parse::<f64>().unwrap_or(0.0) >= 1000.0 && index < UNITS.len() - 1 {
             index += 1;
             continue;
@@ -75,6 +87,10 @@ mod tests {
         assert_eq!(compact(9_999.0), "9,999");
         assert_eq!(compact(10_000.0), "10K");
         assert_eq!(compact(190_000.0), "190K");
+        assert_eq!(compact(100_500.0), "101K");
+        assert_eq!(compact(10_250.0), "10.3K");
+        assert_eq!(compact(1_125_000.0), "1.13M");
+        assert_eq!(compact(f64::NAN), "—");
         assert_eq!(compact(1_234_567.0), "1.23M");
         assert_eq!(compact(999_999.0), "1M");
         assert_eq!(compact(12_300_000_000.0), "12.3B");

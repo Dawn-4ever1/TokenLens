@@ -101,20 +101,24 @@ pub fn read(sources: &Sources) -> Quotas {
     Quotas { subscriptions }
 }
 
-#[tauri::command]
-pub async fn subscription_quotas(app: AppHandle) -> CmdResult<Quotas> {
+pub fn sources(app: &AppHandle) -> Option<Sources> {
     let (home, use_env_roots) = match app.state::<AppState>().paths.home.clone() {
         Some(home) => (home, false),
-        None => match dirs::home_dir() {
-            Some(home) => (home, true),
-            None => {
-                return Ok(Quotas {
-                    subscriptions: Vec::new(),
-                });
-            }
-        },
+        None => (dirs::home_dir()?, true),
     };
-    tauri::async_runtime::spawn_blocking(move || read(&Sources::resolve(&home, use_env_roots)))
+    Some(Sources::resolve(&home, use_env_roots))
+}
+
+#[tauri::command]
+pub async fn subscription_quotas(caller: tauri::WebviewWindow) -> CmdResult<Quotas> {
+    crate::commands::require_main(&caller)?;
+    let app = caller.app_handle().clone();
+    let Some(sources) = sources(&app) else {
+        return Ok(Quotas {
+            subscriptions: Vec::new(),
+        });
+    };
+    tauri::async_runtime::spawn_blocking(move || read(&sources))
         .await
         .map_err(|_| CommandError::new("server"))
 }

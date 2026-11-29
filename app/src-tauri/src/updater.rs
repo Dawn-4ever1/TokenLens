@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use url::Url;
 
@@ -171,7 +171,7 @@ impl UpdateState {
 }
 
 fn changed(app: &AppHandle) {
-    let _ = app.emit(STATUS_EVENT, ());
+    let _ = app.emit_to(crate::window::MAIN, STATUS_EVENT, ());
 }
 
 fn check_due(enabled: bool, busy: bool, elapsed: Duration, since_check: Option<Duration>) -> bool {
@@ -629,6 +629,12 @@ async fn download_and_install(app: AppHandle, candidate: UpdateCandidate) {
         inner.status.error = None;
     }
     changed(&app);
+    if crate::pet::suspend(&app).await.is_err() {
+        app.state::<UpdateState>().fail(INSTALL_ERROR);
+        crate::pet::resume(&app);
+        changed(&app);
+        return;
+    }
     let install_app = app.clone();
     let _result = tauri::async_runtime::spawn_blocking(move || {
         let app_state = install_app.state::<AppState>();
@@ -651,43 +657,58 @@ async fn download_and_install(app: AppHandle, candidate: UpdateCandidate) {
         commands::finish_update_and_resume(&resume_app);
     })
     .await;
+    crate::pet::resume(&app);
     commands::changed(&app, crate::tray::Poke::Status);
     changed(&app);
 }
 
 #[tauri::command]
-pub fn update_status(app: AppHandle) -> UpdateStatus {
-    app.state::<UpdateState>().status()
+pub fn update_status(caller: WebviewWindow) -> crate::remote::CmdResult<UpdateStatus> {
+    crate::commands::require_main(&caller)?;
+    Ok(caller.app_handle().state::<UpdateState>().status())
 }
 
 #[tauri::command]
-pub async fn check_update(app: AppHandle) -> UpdateStatus {
-    check(&app, false).await
+pub async fn check_update(
+    app: AppHandle,
+    caller: WebviewWindow,
+) -> crate::remote::CmdResult<UpdateStatus> {
+    commands::require_main(&caller)?;
+    Ok(check(&app, false).await)
 }
 
 #[tauri::command]
-pub async fn set_auto_check_updates(app: AppHandle, enabled: bool) -> UpdateStatus {
+pub async fn set_auto_check_updates(
+    app: AppHandle,
+    caller: WebviewWindow,
+    enabled: bool,
+) -> crate::remote::CmdResult<UpdateStatus> {
+    commands::require_main(&caller)?;
     let fallback_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    Ok(tauri::async_runtime::spawn_blocking(move || {
         let status = app.state::<UpdateState>().set_auto_check(enabled);
         changed(&app);
         status
     })
     .await
-    .unwrap_or_else(|_| fallback_app.state::<UpdateState>().status())
+    .unwrap_or_else(|_| fallback_app.state::<UpdateState>().status()))
 }
 
 #[tauri::command]
-pub fn install_update(app: AppHandle) -> UpdateStatus {
+pub fn install_update(
+    app: AppHandle,
+    caller: WebviewWindow,
+) -> crate::remote::CmdResult<UpdateStatus> {
+    commands::require_main(&caller)?;
     let state = app.state::<UpdateState>();
     let (status, candidate) = {
         let mut inner = lock(&state.inner);
         if inner.status.phase.busy() {
-            return inner.status.clone();
+            return Ok(inner.status.clone());
         }
         let Some(candidate) = inner.candidate.clone() else {
             drop(inner);
-            return state.fail("请先检查有没有新版本");
+            return Ok(state.fail("请先检查有没有新版本"));
         };
         inner.status.phase = Phase::Downloading;
         inner.status.downloaded_bytes = 0;
@@ -697,7 +718,7 @@ pub fn install_update(app: AppHandle) -> UpdateStatus {
     };
     changed(&app);
     tauri::async_runtime::spawn(download_and_install(app.clone(), candidate));
-    status
+    Ok(status)
 }
 
 #[cfg(test)]

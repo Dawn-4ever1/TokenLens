@@ -345,6 +345,109 @@ export interface Quotas {
   subscriptions: SubscriptionQuota[];
 }
 
+export type PetSize = "small" | "medium" | "large";
+
+export type PetState =
+  | "attention"
+  | "exhausted"
+  | "paused"
+  | "celebrating"
+  | "thinking"
+  | "working"
+  | "sleeping"
+  | "idle";
+
+export type PetOneShot = "levelUp" | "firstToday" | "record";
+
+export type PetLevel = 1 | 2 | 3 | 4 | 5;
+
+export interface PetBadges {
+  quotaWarn: boolean;
+  offline: boolean;
+  paused: boolean;
+}
+
+export interface PetToday {
+  /** Includes cache reads, matching the dashboard Overview. */
+  totalTokens: number | null;
+  scope: "account" | "local";
+}
+
+export interface PetQuotaSummary {
+  tool: string;
+  label: string;
+  usedPercent: number;
+  resetsAt: string | null;
+}
+
+export interface PetGrowth {
+  xp: number;
+  level: PetLevel;
+  stage: string;
+  levelStartXp: number;
+  nextLevelXp: number | null;
+  activeDays: number;
+  currentStreak: number;
+  longestStreak: number;
+  todayXp: number;
+}
+
+/** Snapshot pushed from Rust to the pet window (`pet://snapshot`) and returned by `pet_snapshot` (D083). */
+export interface PetSnapshot {
+  character: string;
+  size: PetSize;
+  clickThrough: boolean;
+  bubbles: boolean;
+  hoverCard?: boolean;
+  state: PetState;
+  oneShot: PetOneShot | null;
+  badges: PetBadges;
+  today: PetToday;
+  quota: PetQuotaSummary | null;
+  growth: PetGrowth;
+  generatedAt: string;
+}
+
+export interface PetSettings {
+  enabled: boolean;
+  character: string;
+  size: PetSize;
+  bubbles: boolean;
+  hoverCard: boolean;
+  clickThrough: boolean;
+  macAllSpaces: boolean;
+}
+
+export interface PetSettingsPatch {
+  enabled?: boolean;
+  character?: string;
+  size?: PetSize;
+  bubbles?: boolean;
+  hoverCard?: boolean;
+  clickThrough?: boolean;
+  macAllSpaces?: boolean;
+  resetPosition?: boolean;
+  /** Characters offered in the native right-click menu. */
+  catalog?: { id: string; name: string }[];
+}
+
+/** Mirrors `rules` in the Rust `pet_growth` reply (pet/model.rs). */
+export interface PetGrowthRules {
+  attendanceXp: number;
+  streakStepXp: number;
+  streakCapXp: number;
+  /** Each reached day-total threshold adds its listed XP. */
+  tokenTiers: { threshold: number; xp: number }[];
+  sessionXp: number;
+  sessionCapPerDayXp: number;
+}
+
+export interface PetGrowthInfo extends PetGrowth {
+  sessionCount?: number;
+  highWaterXp?: number;
+  rules?: PetGrowthRules;
+}
+
 export type ApiErrorKind =
   | "not_paired"
   | "unauthorized"

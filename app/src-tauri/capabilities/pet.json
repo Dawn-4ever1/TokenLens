@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet",
+  "description": "The pet renderer may subscribe to snapshots, initiate window dragging, and request its native menu or dashboard.",
+  "windows": [
+    "pet"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-pet-start-drag",
+    "allow-pet-snapshot",
+    "allow-pet-open-dashboard",
+    "allow-pet-context-menu"
+  ]
+}

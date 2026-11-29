@@ -739,6 +739,7 @@ checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
 dependencies = [
  "chrono",
  "phf 0.12.1",
+ "serde",
 ]
 
 [[package]]
@@ -802,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "collector"
-version = "0.5.38"
+version = "0.5.39"
 dependencies = [
  "chrono",
  "clap",
@@ -821,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "collector-core"
-version = "0.5.38"
+version = "0.5.39"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -5814,7 +5815,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenlens-app"
-version = "0.5.38"
+version = "0.5.39"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5826,6 +5827,11 @@ dependencies = [
  "iana-time-zone",
  "keyring",
  "notify-rust",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
  "raw-window-handle",
  "serde",
  "serde_json",

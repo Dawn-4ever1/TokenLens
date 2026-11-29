@@ -29,8 +29,11 @@
 - **看清 Token 花在哪** — 输入、输出、缓存读取、缓存写入、推理分开计算；缓存读取通常占九成以上，不直接等于实际扣费。
 - **API 等价成本估算** — 按 LiteLLM、OpenRouter、models.dev 三份公开价格表每天刷新估算（明确标注非实际账单：订阅制与中转站价格可能相差很大；Qoder 保留原始 credits）。
 - **订阅额度一眼可见** — 左侧「额度」页显示 Codex、Claude Code 自己记在这台电脑上的 5 小时与本周额度、重置倒计时，用到 80% 变色提醒；只在本机按需读取，不联网、不读取登录信息、不上传。
+- **可选桌面宠物** — 在「宠物」页选一个喜欢的形象。活跃天数、会话和 Token 用量可积累经验，解锁五个成长阶段。点按小宠物看看它怎么回应。
 - **轻量后台常驻** — 基于 Tauri 2 的 Windows / macOS 托盘应用，仅在本地日志变化时读取，关闭窗口即释放界面内存；Mac 端可选在顶部状态栏显示今日总用量简写。
 - **应用内验签更新** — 优先检查 GitHub 正式版本，失败时回退至 `tokenlens.online` 已验证发布镜像（可在设置里关闭自动检查）；点「下载并更新」后才下载、验签并安装。
+
+<p align="center"><img src=".github/readme/lensy.webp" alt="TokenLens 原创桌面宠物小镜，有一只琥珀色镜眼。" width="120"></p>
 
 <table>
   <tr>
@@ -228,6 +231,7 @@ npm run test:e2e         # Chrome 界面自动化测试（Playwright，使用内
 
 - [tokscale](https://github.com/junhoyeo/tokscale)（`MIT`）— 解析本地 agent 日志与模型定价参考。
 - [TokenTracker](https://github.com/xiufengsun/TokenTracker)（`MIT`）— 界面配色思路参考。
+- 小镜是 TokenLens 的原创角色。第三方角色归各自权利方所有。角色归属与项目关系见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 各 agent 与模型厂商标志归各自版权所有者所有，仅用于区分工具来源，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 许可

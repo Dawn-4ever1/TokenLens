@@ -16,9 +16,9 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::collector::now_ms;
 use crate::commands::{self, AppState, AppStatus};
-use crate::format;
 use crate::remote;
 use crate::window;
+use crate::{format, pet};
 
 const TODAY: &str = "tray-today";
 const STATUS: &str = "tray-status";
@@ -39,6 +39,7 @@ pub enum Poke {
     Uploaded,
     /// Credentials changed: today's number belongs to another account.
     Paired,
+    Expired,
 }
 
 struct Items {
@@ -47,6 +48,8 @@ struct Items {
     sync: MenuItem<Wry>,
     pause: MenuItem<Wry>,
     autostart: CheckMenuItem<Wry>,
+    show_pet: CheckMenuItem<Wry>,
+    pet_passthrough: CheckMenuItem<Wry>,
 }
 
 pub struct Tray<R: tauri::Runtime> {
@@ -58,6 +61,9 @@ pub struct Tray<R: tauri::Runtime> {
 }
 
 pub fn poke<R: tauri::Runtime>(app: &AppHandle<R>, poke: Poke) {
+    if matches!(poke, Poke::Paired | Poke::Expired) {
+        pet::source_changed(app, poke == Poke::Expired);
+    }
     if let Some(tray) = app.try_state::<Tray<R>>() {
         let _ = tray
             .sender
@@ -69,6 +75,7 @@ pub fn poke<R: tauri::Runtime>(app: &AppHandle<R>, poke: Poke) {
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let none = None::<&str>;
+    let pet = pet::tray_settings(app);
     let items = Items {
         today: MenuItem::with_id(app, TODAY, "今日 —", false, none)?,
         status: MenuItem::with_id(app, STATUS, "读取中", false, none)?,
@@ -80,6 +87,22 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             "开机启动",
             !cfg!(debug_assertions),
             false,
+            none,
+        )?,
+        show_pet: CheckMenuItem::with_id(
+            app,
+            "pet-toggle",
+            "显示桌面宠物",
+            true,
+            pet.enabled,
+            none,
+        )?,
+        pet_passthrough: CheckMenuItem::with_id(
+            app,
+            "pet-pass",
+            "宠物鼠标穿透",
+            pet.enabled,
+            pet.click_through,
             none,
         )?,
     };
@@ -95,6 +118,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             &items.sync,
             &items.pause,
             &items.autostart,
+            &PredefinedMenuItem::separator(app)?,
+            &items.show_pet,
+            &items.pet_passthrough,
             &PredefinedMenuItem::separator(app)?,
             &quit,
         ],
@@ -149,6 +175,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 /// Every menu (tray and app menu) reports here.
 pub fn on_menu_event(app: &AppHandle, event: &MenuEvent) {
     let id = event.id().as_ref();
+    if pet::menu_event(app, id) {
+        return;
+    }
     match id {
         OPEN => window::open(app),
         crate::menu::CLOSE_WINDOW => window::close(app),
@@ -175,6 +204,7 @@ pub fn on_menu_event(app: &AppHandle, event: &MenuEvent) {
             if std::thread::Builder::new()
                 .name("quit".to_owned())
                 .spawn(move || {
+                    let _ = tauri::async_runtime::block_on(pet::suspend(&app));
                     window::close(&app);
                     app.state::<AppState>().collector.stop();
                     app.exit(0);
@@ -332,10 +362,26 @@ fn refresh_loop(app: &AppHandle, receiver: &Receiver<Poke>) {
     let mut zone: Option<Tz> = None;
     let mut fetched_at: Option<Instant> = None;
     let mut fetch_at = Instant::now();
+    let mut source = pet::revision(app);
     loop {
+        let revision = pet::revision(app);
         let status = commands::status(app);
-        let current_day = server_today(zone, Utc::now());
         let now = Instant::now();
+        if source != revision {
+            source = revision;
+            today = None;
+            today_day = None;
+            zone = None;
+            fetched_at = None;
+            // A new server may need the first upload; local already has its
+            // complete database and should switch immediately on logout.
+            fetch_at = if status.mode == Some("server") {
+                now + TODAY_MIN_GAP
+            } else {
+                now
+            };
+        }
+        let current_day = server_today(zone, Utc::now());
         if today_day.is_some_and(|day| day != current_day) {
             today = None;
             today_day = Some(current_day);
@@ -349,8 +395,6 @@ fn refresh_loop(app: &AppHandle, receiver: &Receiver<Poke>) {
                         today_day = Some(day);
                     }
                     None => {
-                        // The reply may have named another zone, so today's
-                        // date can differ from the one at the top of the loop.
                         if today_day != Some(server_today(zone, Utc::now())) {
                             today = None;
                         }
@@ -364,6 +408,11 @@ fn refresh_loop(app: &AppHandle, receiver: &Receiver<Poke>) {
             fetched_at = Some(now);
             fetch_at = now + TODAY_EVERY;
         }
+        if source != pet::revision(app) {
+            // Never publish an in-flight old account's reply after logout.
+            continue;
+        }
+        pet::tray_sample(app, source, server_today(zone, Utc::now()), today, &status);
         let items = &tray.items;
         let _ = items.today.set_text(today_line(today));
         #[cfg(target_os = "macos")]
@@ -383,6 +432,11 @@ fn refresh_loop(app: &AppHandle, receiver: &Receiver<Poke>) {
         });
         let _ = items.pause.set_enabled(status.paired);
         let _ = items.autostart.set_checked(status.autostart == Some(true));
+        let settings = pet::tray_settings(app);
+        let _ = items.show_pet.set_checked(settings.enabled);
+        let _ = items.pet_passthrough.set_checked(settings.click_through);
+        let _ = items.pet_passthrough.set_enabled(settings.enabled);
+
         let wait = LABEL_EVERY.min(fetch_at.saturating_duration_since(Instant::now()));
         let first = match receiver.recv_timeout(wait) {
             Ok(poke) => poke,
@@ -391,21 +445,9 @@ fn refresh_loop(app: &AppHandle, receiver: &Receiver<Poke>) {
         };
         // Coalesce bursts (one scan sends several lines).
         for poke in std::iter::once(first).chain(receiver.try_iter()) {
-            match poke {
-                Poke::Uploaded => {
-                    let earliest = fetched_at.map_or(now, |at| at + TODAY_MIN_GAP);
-                    fetch_at = fetch_at.min(earliest.max(Instant::now()));
-                }
-                Poke::Paired => {
-                    today = None;
-                    today_day = None;
-                    // Another server may draw its days in another zone.
-                    zone = None;
-                    fetched_at = None;
-                    // Asking before the first upload lands would show 0.
-                    fetch_at = Instant::now() + TODAY_MIN_GAP;
-                }
-                Poke::Status => {}
+            if poke == Poke::Uploaded {
+                let earliest = fetched_at.map_or(now, |at| at + TODAY_MIN_GAP);
+                fetch_at = fetch_at.min(earliest.max(Instant::now()));
             }
         }
     }

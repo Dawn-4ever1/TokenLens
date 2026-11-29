@@ -13,7 +13,7 @@ use collector_core::state::State;
 use collector_core::sync;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use usage_event::envelope::{FormFactor, PairClaimResponse, PairCodeResponse};
 
 use crate::collector::{self, Collector, Destination, Event, KEYCHAIN_ERROR, LOCAL_ERROR, Notify};
@@ -339,7 +339,7 @@ pub fn status<R: tauri::Runtime>(app: &AppHandle<R>) -> AppStatus {
 
 /// Tells the window (if open) and the tray that local state moved.
 pub fn changed<R: tauri::Runtime>(app: &AppHandle<R>, poke: Poke) {
-    let _ = app.emit(STATUS_EVENT, ());
+    let _ = app.emit_to(crate::window::MAIN, STATUS_EVENT, ());
     tray::poke(app, poke);
 }
 
@@ -347,7 +347,18 @@ fn notifier<R: tauri::Runtime>(app: &AppHandle<R>) -> Notify {
     let app = app.clone();
     Arc::new(move |event| {
         let poke = match event {
-            Event::Uploaded => Poke::Uploaded,
+            Event::Uploaded => {
+                crate::pet::uploaded(&app);
+                Poke::Uploaded
+            }
+            Event::Scanned => {
+                crate::pet::activity(&app);
+                Poke::Status
+            }
+            Event::QuotaScan => {
+                crate::pet::quota_activity(&app);
+                return;
+            }
             Event::Changed => Poke::Status,
         };
         changed(&app, poke);
@@ -492,7 +503,7 @@ pub(crate) fn handle_server_unauthorized<R: tauri::Runtime>(
         let _ = state.delete_account_session();
         clear_account_memory(&state);
     }
-    changed(app, Poke::Paired);
+    changed(app, Poke::Expired);
     // The rejected read keeps its error; this response already contains only
     // local state and cannot masquerade as the former cloud dashboard.
     Err(CommandError::new("unauthorized"))
@@ -754,7 +765,15 @@ fn token_ok(token: &str, prefix: &str) -> bool {
     token.starts_with(prefix) && token.len() <= 256 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
-async fn blocking<R: tauri::Runtime, T, F>(app: AppHandle<R>, work: F) -> CmdResult<T>
+pub fn require_main<R: tauri::Runtime>(caller: &WebviewWindow<R>) -> CmdResult<()> {
+    if caller.label() == crate::window::MAIN {
+        Ok(())
+    } else {
+        Err(CommandError::new("forbidden"))
+    }
+}
+
+pub async fn blocking<R: tauri::Runtime, T, F>(app: AppHandle<R>, work: F) -> CmdResult<T>
 where
     T: Send + 'static,
     F: FnOnce(&AppHandle<R>) -> CmdResult<T> + Send + 'static,
@@ -765,16 +784,20 @@ where
 }
 
 #[tauri::command]
-pub async fn app_status(app: AppHandle) -> CmdResult<AppStatus> {
+pub async fn app_status(caller: WebviewWindow) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, |app| Ok(status(app))).await
 }
 
 #[tauri::command]
 pub async fn dashboard_get(
-    app: AppHandle,
+    caller: WebviewWindow,
     path: String,
     query: Option<BTreeMap<String, String>>,
 ) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     let health_check = path == "health";
     let url = remote::dashboard_path(&path, &query.unwrap_or_default())?;
     blocking(app, move |app| {
@@ -806,13 +829,15 @@ pub async fn dashboard_get(
 
 #[tauri::command]
 pub async fn pair_device(
-    app: AppHandle,
+    caller: WebviewWindow,
     server: String,
     code: String,
     form_factor: FormFactor,
     name: String,
     autostart: bool,
 ) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     let name = clean_name(&name).ok_or(CommandError::new("bad_request"))?;
     let name = if name.is_empty() {
         default_display_name(this_platform(), form_factor)
@@ -834,7 +859,13 @@ pub async fn pair_device(
 
 /// Sends a short-lived sign-in code to the account's email (D049).
 #[tauri::command]
-pub async fn request_login_code(app: AppHandle, server: String, email: String) -> CmdResult<()> {
+pub async fn request_login_code(
+    caller: WebviewWindow,
+    server: String,
+    email: String,
+) -> CmdResult<()> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |_app| {
         crate::account::request_code(&server, &email)
     })
@@ -983,7 +1014,7 @@ fn complete_account_sign_in(
 /// syncing. A first sign-in creates the space on the server.
 #[tauri::command]
 pub async fn login_account(
-    app: AppHandle,
+    caller: WebviewWindow,
     server: String,
     email: String,
     code: String,
@@ -991,6 +1022,8 @@ pub async fn login_account(
     name: String,
     autostart: bool,
 ) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     let name = clean_name(&name).ok_or(CommandError::new("bad_request"))?;
     let name = if name.is_empty() {
         default_display_name(this_platform(), form_factor)
@@ -1082,7 +1115,9 @@ fn apply_account_refresh(
 
 /// Confirms the saved account session still works and caches its public profile.
 #[tauri::command]
-pub async fn refresh_account(app: AppHandle) -> CmdResult<Option<String>> {
+pub async fn refresh_account(caller: WebviewWindow) -> CmdResult<Option<String>> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, |app| {
         let state = app.state::<AppState>();
         let Some(session) = state.account_session() else {
@@ -1101,7 +1136,9 @@ pub async fn refresh_account(app: AppHandle) -> CmdResult<Option<String>> {
 
 /// Starts GitHub sign-in and returns only the short human code.
 #[tauri::command]
-pub async fn start_github_login(app: AppHandle, server: String) -> CmdResult<Value> {
+pub async fn start_github_login(caller: WebviewWindow, server: String) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| {
         let state = app.state::<AppState>();
         let start = crate::account::github_start(&server)?;
@@ -1127,12 +1164,14 @@ fn clear_if_matches(slot: &Mutex<Option<String>>, expected: &str) {
 /// switches the dashboard to the server, exactly like an email sign-in.
 #[tauri::command]
 pub async fn poll_github_login(
-    app: AppHandle,
+    caller: WebviewWindow,
     server: String,
     form_factor: FormFactor,
     name: String,
     autostart: bool,
 ) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     let name = clean_name(&name).ok_or(CommandError::new("bad_request"))?;
     let name = if name.is_empty() {
         default_display_name(this_platform(), form_factor)
@@ -1273,7 +1312,9 @@ fn browser_command(url: &str) -> std::io::Result<()> {
 /// Opens the GitHub verification page in the system browser. Only that one
 /// address is allowed, so this cannot become a general URL opener.
 #[tauri::command]
-pub async fn open_github_device_page(app: AppHandle, url: String) -> CmdResult<()> {
+pub async fn open_github_device_page(caller: WebviewWindow, url: String) -> CmdResult<()> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     if !github_device_url_allowed(&url) {
         return Err(CommandError::new("bad_request"));
     }
@@ -1286,7 +1327,9 @@ pub async fn open_github_device_page(app: AppHandle, url: String) -> CmdResult<(
 
 /// Starts Google sign-in and returns only the consent page to open (D051).
 #[tauri::command]
-pub async fn start_google_login(app: AppHandle, server: String) -> CmdResult<Value> {
+pub async fn start_google_login(caller: WebviewWindow, server: String) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| {
         let state = app.state::<AppState>();
         let start = crate::account::google_start(&server)?;
@@ -1300,12 +1343,14 @@ pub async fn start_google_login(app: AppHandle, server: String) -> CmdResult<Val
 /// and switches the dashboard to the server, exactly like an email sign-in.
 #[tauri::command]
 pub async fn poll_google_login(
-    app: AppHandle,
+    caller: WebviewWindow,
     server: String,
     form_factor: FormFactor,
     name: String,
     autostart: bool,
 ) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     let name = clean_name(&name).ok_or(CommandError::new("bad_request"))?;
     let name = if name.is_empty() {
         default_display_name(this_platform(), form_factor)
@@ -1352,7 +1397,9 @@ pub async fn poll_google_login(
 /// Opens the Google consent page in the system browser. Only that one host is
 /// allowed, so this cannot become a general URL opener.
 #[tauri::command]
-pub async fn open_google_auth_page(app: AppHandle, url: String) -> CmdResult<()> {
+pub async fn open_google_auth_page(caller: WebviewWindow, url: String) -> CmdResult<()> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     if !google_auth_url_allowed(&url) {
         return Err(CommandError::new("bad_request"));
     }
@@ -1365,7 +1412,9 @@ pub async fn open_google_auth_page(app: AppHandle, url: String) -> CmdResult<()>
 
 /// The space's persistent, replaceable pairing code. Requires a sign-in.
 #[tauri::command]
-pub async fn account_pair_code(app: AppHandle, rotate: bool) -> CmdResult<Value> {
+pub async fn account_pair_code(caller: WebviewWindow, rotate: bool) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| {
         let state = app.state::<AppState>();
         let session = state
@@ -1429,7 +1478,9 @@ fn logout_account_with<R: tauri::Runtime>(
 /// are separate from the session, so explicitly retire this cloud connection;
 /// otherwise its read token would keep exposing the account's other devices.
 #[tauri::command]
-pub async fn logout_account(app: AppHandle) -> CmdResult<AppStatus> {
+pub async fn logout_account(caller: WebviewWindow) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, |app| {
         logout_account_with(app, |server, session| {
             // Local sign-out must not wait for a slow or offline network. The
@@ -1443,11 +1494,13 @@ pub async fn logout_account(app: AppHandle) -> CmdResult<AppStatus> {
 /// Retry initialization if this computer's storage was temporarily unavailable.
 #[tauri::command]
 pub async fn use_local_mode(
-    app: AppHandle,
+    caller: WebviewWindow,
     form_factor: FormFactor,
     name: String,
     autostart: bool,
 ) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     let name = clean_name(&name).ok_or(CommandError::new("bad_request"))?;
     blocking(app, move |app| {
         let state = app.state::<AppState>();
@@ -1516,12 +1569,16 @@ fn remove_local_device_impl<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<
 }
 
 #[tauri::command]
-pub async fn remove_local_device(app: AppHandle) -> CmdResult<AppStatus> {
+pub async fn remove_local_device(caller: WebviewWindow) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, remove_local_device_impl).await
 }
 
 #[tauri::command]
-pub async fn unpair_device(app: AppHandle) -> CmdResult<AppStatus> {
+pub async fn unpair_device(caller: WebviewWindow) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, |app| {
         logout_account_with(app, |server, session| {
             spawn_logout(server.to_owned(), session.to_owned());
@@ -1531,27 +1588,37 @@ pub async fn unpair_device(app: AppHandle) -> CmdResult<AppStatus> {
 }
 
 #[tauri::command]
-pub async fn set_paused(app: AppHandle, paused: bool) -> CmdResult<AppStatus> {
+pub async fn set_paused(caller: WebviewWindow, paused: bool) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| apply_paused(app, paused)).await
 }
 
 #[tauri::command]
-pub async fn sync_now(app: AppHandle) -> CmdResult<AppStatus> {
+pub async fn sync_now(caller: WebviewWindow) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, restart_collector).await
 }
 
 #[tauri::command]
-pub async fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<AppStatus> {
+pub async fn set_autostart(caller: WebviewWindow, enabled: bool) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| apply_autostart(app, enabled)).await
 }
 
 #[tauri::command]
-pub async fn set_menu_bar_total(app: AppHandle, enabled: bool) -> CmdResult<AppStatus> {
+pub async fn set_menu_bar_total(caller: WebviewWindow, enabled: bool) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| apply_menu_bar_total(app, enabled)).await
 }
 
 #[tauri::command]
-pub async fn create_pair_code(app: AppHandle) -> CmdResult<Value> {
+pub async fn create_pair_code(caller: WebviewWindow) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, |app| {
         let state = app.state::<AppState>();
         let credentials = state.require_server()?;
@@ -1571,10 +1638,12 @@ fn pair_code_reply(reply: Value) -> Option<Value> {
 
 #[tauri::command]
 pub async fn rename_device(
-    app: AppHandle,
+    caller: WebviewWindow,
     device_id: String,
     display_name: String,
 ) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     if !remote::valid_device_id(&device_id) {
         return Err(CommandError::new("not_found"));
     }
@@ -1616,10 +1685,12 @@ fn save_device_form_factor<R: tauri::Runtime>(
 
 #[tauri::command]
 pub async fn set_device_form_factor(
-    app: AppHandle,
+    caller: WebviewWindow,
     device_id: String,
     form_factor: FormFactor,
 ) -> CmdResult<Value> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, move |app| {
         save_device_form_factor(app, device_id, form_factor)
     })
@@ -1627,7 +1698,9 @@ pub async fn set_device_form_factor(
 }
 
 #[tauri::command]
-pub async fn rotate_credentials(app: AppHandle) -> CmdResult<AppStatus> {
+pub async fn rotate_credentials(caller: WebviewWindow) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     blocking(app, |app| {
         let state = app.state::<AppState>();
         {
@@ -1661,7 +1734,9 @@ pub async fn rotate_credentials(app: AppHandle) -> CmdResult<AppStatus> {
 }
 
 #[tauri::command]
-pub async fn revoke_device(app: AppHandle, device_id: String) -> CmdResult<AppStatus> {
+pub async fn revoke_device(caller: WebviewWindow, device_id: String) -> CmdResult<AppStatus> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
     if !remote::valid_device_id(&device_id) {
         return Err(CommandError::new("not_found"));
     }

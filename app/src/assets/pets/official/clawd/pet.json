@@ -1,0 +1,81 @@
+{
+  "id": "clawd",
+  "displayName": "Clawd",
+  "description": "Anthropic 出品的 Clawd，使用 Claude 桌面应用内置的角色和动作帧。",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.png",
+  "cellWidth": 36,
+  "cellHeight": 39,
+  "tokenlens": {
+    "sleepRow": 11,
+    "pixelArt": true,
+    "anchors": {
+      "hatY": 107,
+      "eyeY": 123,
+      "neckY": 154
+    },
+    "attribution": {
+      "owner": "Anthropic, PBC",
+      "product": "Claude Code",
+      "kind": "upstream"
+    },
+    "tapClips": [
+      {
+        "label": "挥手",
+        "row": 12,
+        "frames": 17,
+        "fps": 12
+      },
+      {
+        "label": "开心摇摆",
+        "row": 15,
+        "frames": 40,
+        "fps": 12
+      },
+      {
+        "label": "小跳",
+        "row": 20,
+        "frames": 21,
+        "fps": 12
+      },
+      {
+        "label": "捂脸",
+        "row": 23,
+        "frames": 35,
+        "fps": 12
+      },
+      {
+        "label": "四处张望",
+        "row": 28,
+        "frames": 31,
+        "fps": 12
+      },
+      {
+        "label": "霹雳舞",
+        "row": 32,
+        "frames": 36,
+        "fps": 12
+      },
+      {
+        "label": "晕头转向",
+        "row": 37,
+        "frames": 41,
+        "fps": 12
+      },
+      {
+        "label": "欢呼",
+        "row": 43,
+        "frames": 23,
+        "fps": 12
+      },
+      {
+        "label": "盘腿冥想",
+        "row": 46,
+        "frames": 36,
+        "fps": 12
+      }
+    ]
+  },
+  "subtitle": "Claude Code · 原版 Clawd",
+  "rows": 51
+}

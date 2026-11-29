@@ -1,4 +1,7 @@
-import type { AppStatus, FormFactor, PairCode, Quotas, SpaceCode, UpdateStatus } from "./types";
+import type {
+  AppStatus, FormFactor, PairCode, PetGrowthInfo, PetSettings, PetSettingsPatch,
+  PetSnapshot, Quotas, SpaceCode, UpdateStatus,
+} from "./types";
 import { ApiError, type ApiErrorKind } from "./types";
 import type { Query } from "./range";
 
@@ -117,6 +120,13 @@ export const app = {
   setAutoCheckUpdates: (enabled: boolean) => call<UpdateStatus>("set_auto_check_updates", { enabled }),
   /** Local files only: no request leaves this computer (D082). */
   subscriptionQuotas: () => call<Quotas>("subscription_quotas"),
+  petSnapshot: () => call<PetSnapshot>("pet_snapshot"),
+  petSettings: () => call<PetSettings>("pet_settings"),
+  setPetSettings: (patch: PetSettingsPatch) => call<PetSettings>("set_pet_settings", { settings: patch }),
+  petGrowth: () => call<PetGrowthInfo>("pet_growth"),
+  resetPetGrowth: () => call<PetGrowthInfo>("reset_pet_growth"),
+  petOpenDashboard: () => call<void>("pet_open_dashboard"),
+  petContextMenu: () => call<void>("pet_context_menu"),
 };
 
 export function errorMessage(error: unknown): string {

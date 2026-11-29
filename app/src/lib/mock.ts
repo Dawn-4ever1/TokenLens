@@ -2,7 +2,8 @@
 // Tauri app (api.ts only imports it when not running inside Tauri, in dev).
 import type {
   AppStatus, Breakdown, Caveat, DeviceStatus, Devices, FilterOptions, Health, Heatmap,
-  Measures, Point, Precision, SessionDetail, SessionPage, SessionSummary, SessionTurn,
+  Measures, PetGrowthInfo, PetGrowthRules, PetSettings, PetSize, PetSnapshot, PetState,
+  Point, Precision, SessionDetail, SessionPage, SessionSummary, SessionTurn,
   Quotas, Slice, Subagent, Timeseries, UpdateStatus,
 } from "./types";
 import { ApiError } from "./types";
@@ -705,6 +706,166 @@ const state: AppStatus = {
   formFactor: "laptop",
 };
 
+const PET_SETTINGS_KEY = "tokenlens.mock.pet-settings";
+const PET_GROWTH_KEY = "tokenlens.mock.pet-growth";
+
+const DEFAULT_PET_SETTINGS: PetSettings = {
+  enabled: false,
+  character: "clawd",
+  size: "medium",
+  bubbles: true,
+  hoverCard: true,
+  clickThrough: false,
+  macAllSpaces: true,
+};
+
+const PET_GROWTH_RULES: PetGrowthRules = {
+  attendanceXp: 100,
+  streakStepXp: 10,
+  streakCapXp: 50,
+  tokenTiers: [
+    { threshold: 1, xp: 50 },
+    { threshold: 100_000, xp: 50 },
+    { threshold: 1_000_000, xp: 75 },
+  ],
+  sessionXp: 5,
+  sessionCapPerDayXp: 25,
+};
+
+const DEFAULT_PET_GROWTH: PetGrowthInfo = {
+  // Two streaks of 9 and 6 days, 48 sessions, and 15 / 8 / 4 days reaching the token tiers.
+  xp: 3590,
+  level: 3,
+  stage: "默契 · 搭档",
+  levelStartXp: 1600,
+  nextLevelXp: 4800,
+  activeDays: 15,
+  currentStreak: 6,
+  longestStreak: 9,
+  todayXp: 325,
+  sessionCount: 48,
+  highWaterXp: 3590,
+  rules: PET_GROWTH_RULES,
+};
+
+// Same as the Rust reset: everything through today is excluded, so all zero.
+const RESET_PET_GROWTH: PetGrowthInfo = {
+  xp: 0,
+  level: 1,
+  stage: "初见 · 幼苗",
+  levelStartXp: 0,
+  nextLevelXp: 400,
+  activeDays: 0,
+  currentStreak: 0,
+  longestStreak: 0,
+  todayXp: 0,
+  sessionCount: 0,
+  highWaterXp: 0,
+  rules: PET_GROWTH_RULES,
+};
+
+function readMockPetSettings(): PetSettings {
+  try {
+    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(PET_SETTINGS_KEY) : null;
+    if (!raw) return { ...DEFAULT_PET_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<PetSettings>;
+    const size: PetSize = parsed.size === "small" || parsed.size === "medium" || parsed.size === "large" ? parsed.size : DEFAULT_PET_SETTINGS.size;
+    return {
+      enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_PET_SETTINGS.enabled,
+      character: typeof parsed.character === "string" && parsed.character ? parsed.character : DEFAULT_PET_SETTINGS.character,
+      size,
+      bubbles: typeof parsed.bubbles === "boolean" ? parsed.bubbles : DEFAULT_PET_SETTINGS.bubbles,
+      hoverCard: typeof parsed.hoverCard === "boolean" ? parsed.hoverCard : DEFAULT_PET_SETTINGS.hoverCard,
+      clickThrough: typeof parsed.clickThrough === "boolean" ? parsed.clickThrough : DEFAULT_PET_SETTINGS.clickThrough,
+      macAllSpaces: typeof parsed.macAllSpaces === "boolean" ? parsed.macAllSpaces : DEFAULT_PET_SETTINGS.macAllSpaces,
+    };
+  } catch {
+    return { ...DEFAULT_PET_SETTINGS };
+  }
+}
+
+function writeMockPetSettings(next: PetSettings): void {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(PET_SETTINGS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
+
+function readMockPetGrowth(): PetGrowthInfo {
+  try {
+    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(PET_GROWTH_KEY) : null;
+    if (raw === "reset") return { ...RESET_PET_GROWTH, rules: PET_GROWTH_RULES };
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_PET_GROWTH, rules: PET_GROWTH_RULES };
+}
+
+function mockPetSnapshot(): PetSnapshot {
+  const settings = readMockPetSettings();
+  const growth = readMockPetGrowth();
+  const today = todayIn(TZ);
+  const todayEvents = events().filter((e) => localDate(e.ts) === today);
+  const todayTokens = todayEvents.reduce((sum, e) => sum + total(e), 0);
+  const quotas = mockQuotas(params.get("quota"));
+  let topQuota: PetSnapshot["quota"] = null;
+  for (const sub of quotas.subscriptions) {
+    if (sub.status !== "ok") continue;
+    for (const w of sub.windows) {
+      if (w.resetsAt && Date.parse(w.resetsAt) <= Date.now()) continue;
+      if (!topQuota || w.usedPercent > topQuota.usedPercent) {
+        topQuota = {
+          tool: sub.client,
+          label: w.minutes === 10080 ? (w.scope ? `本周 · ${w.scope}` : "本周") : "5 小时",
+          usedPercent: w.usedPercent,
+          resetsAt: w.resetsAt,
+        };
+      }
+    }
+  }
+  const paramState = params.get("pet-state") as PetState | null;
+  const derivedState: PetState = paramState
+    ?? (state.collector.paused ? "paused"
+      : topQuota && topQuota.usedPercent >= 100 ? "exhausted"
+        : todayTokens > 0 ? "idle" : "sleeping");
+  return {
+    character: settings.character,
+    size: settings.size,
+    clickThrough: settings.clickThrough,
+    bubbles: settings.bubbles,
+    hoverCard: settings.hoverCard,
+    state: derivedState,
+    oneShot: null,
+    badges: {
+      quotaWarn: Boolean(topQuota && topQuota.usedPercent >= 80),
+      offline: params.has("offline"),
+      paused: state.collector.paused,
+    },
+    today: {
+      totalTokens: todayTokens,
+      scope: state.mode === "server" ? "account" : "local",
+    },
+    quota: topQuota,
+    growth: {
+      xp: growth.xp,
+      level: growth.level,
+      stage: growth.stage,
+      levelStartXp: growth.levelStartXp,
+      nextLevelXp: growth.nextLevelXp,
+      activeDays: growth.activeDays,
+      currentStreak: growth.currentStreak,
+      longestStreak: growth.longestStreak,
+      todayXp: growth.todayXp,
+    },
+    generatedAt: iso(Date.now()),
+  };
+}
+
+let petSettingsState: PetSettings = readMockPetSettings();
+
 let pollCount = 0;
 let googlePollCount = 0;
 let googleOpenCount = 0;
@@ -722,6 +883,38 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       return { ...state, collector: { ...state.collector } };
     case "subscription_quotas":
       return mockQuotas(params.get("quota"));
+    case "pet_snapshot":
+      return mockPetSnapshot();
+    case "pet_settings":
+      petSettingsState = readMockPetSettings();
+      return { ...petSettingsState };
+    case "set_pet_settings": {
+      if (params.has("pet-error")) throw new ApiError("server");
+      // Same argument shape as the Rust command: { settings: { ...patch } }.
+      const raw = (args.settings && typeof args.settings === "object" ? args.settings : {}) as Record<string, unknown>;
+      petSettingsState = readMockPetSettings();
+      if (typeof raw.enabled === "boolean") petSettingsState.enabled = raw.enabled;
+      if (typeof raw.character === "string" && raw.character.trim()) petSettingsState.character = raw.character.trim();
+      if (raw.size === "small" || raw.size === "medium" || raw.size === "large") petSettingsState.size = raw.size;
+      if (typeof raw.bubbles === "boolean") petSettingsState.bubbles = raw.bubbles;
+      if (typeof raw.hoverCard === "boolean") petSettingsState.hoverCard = raw.hoverCard;
+      if (typeof raw.clickThrough === "boolean") petSettingsState.clickThrough = raw.clickThrough;
+      if (typeof raw.macAllSpaces === "boolean") petSettingsState.macAllSpaces = raw.macAllSpaces;
+      writeMockPetSettings(petSettingsState);
+      return { ...petSettingsState };
+    }
+    case "pet_growth":
+      return readMockPetGrowth();
+    case "reset_pet_growth":
+      try {
+        if (typeof sessionStorage !== "undefined") sessionStorage.setItem(PET_GROWTH_KEY, "reset");
+      } catch {
+        // ignore
+      }
+      return readMockPetGrowth();
+    case "pet_open_dashboard":
+    case "pet_context_menu":
+      return null;
     case "update_status":
       return { ...updateState };
     case "set_auto_check_updates":

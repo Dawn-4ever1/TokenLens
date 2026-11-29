@@ -1,0 +1,23 @@
+{
+  "id": "deepseek-whale",
+  "displayName": "DeepSeek 小鲸鱼",
+  "description": "致敬 DeepSeek 标志性翘尾微笑蓝鲸形象，平滑曲线绘制，游动摆尾、抱终端工作。",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.png",
+  "cellWidth": 120,
+  "cellHeight": 130,
+  "tokenlens": {
+    "sleepRow": 11,
+    "pixelArt": false,
+    "anchors": {
+      "hatY": 78,
+      "neckY": 164,
+      "eyeY": 130
+    },
+    "attribution": {
+      "owner": "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.",
+      "product": "DeepSeek",
+      "kind": "tribute"
+    }
+  }
+}

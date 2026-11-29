@@ -1,0 +1,25 @@
+{
+  "id": "codex",
+  "displayName": "Codex · Codey",
+  "subtitle": "OpenAI Codex · 默认宠物",
+  "description": "OpenAI Codex 官方演示中的蓝色机器人 Codey。",
+  "spriteVersionNumber": 1,
+  "spritesheetPath": "spritesheet.webp",
+  "columns": 8,
+  "rows": 9,
+  "cellWidth": 96,
+  "cellHeight": 104,
+  "tokenlens": {
+    "pixelArt": false,
+    "anchors": {
+      "hatY": 32,
+      "eyeY": 98,
+      "neckY": 142
+    },
+    "attribution": {
+      "owner": "OpenAI",
+      "product": "Codex",
+      "kind": "upstream"
+    }
+  }
+}

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::{Mutex, PoisonError};
 
-use tauri::{AppHandle, Manager, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(windows)]
 use crate::commands::AppState;
@@ -97,17 +97,27 @@ static CLOSE_NOTICE_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn open(app: &AppHandle) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || open_now(&handle));
+    let _ = app.run_on_main_thread(move || open_now(&handle, false));
 }
 
-fn open_now(app: &AppHandle) {
+pub fn open_pet_settings(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || open_now(&handle, true));
+}
+
+/// Must run on the main thread (the Windows pet menu calls it while its
+/// helper window still holds the foreground).
+pub(crate) fn open_now(app: &AppHandle, pet_settings: bool) {
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        if pet_settings {
+            let _ = app.emit_to(MAIN, "pet://open-settings", ());
+        }
         return;
     }
-    let Some(config) = app
+    let Some(mut config) = app
         .config()
         .app
         .windows
@@ -117,6 +127,10 @@ fn open_now(app: &AppHandle) {
     else {
         return;
     };
+    if pet_settings {
+        // Unlike a one-off event, the fragment survives the WebView boot.
+        config.url = WebviewUrl::App("index.html#pet".into());
+    }
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     #[cfg(windows)]
@@ -188,7 +202,7 @@ pub fn on_close_requested(app: &AppHandle) {
 /// macOS: the Dock icon is shown only while the window exists.
 pub fn on_destroyed(app: &AppHandle) {
     #[cfg(target_os = "macos")]
-    if app.webview_windows().is_empty() {
+    if app.get_webview_window(MAIN).is_none() {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
     #[cfg(not(target_os = "macos"))]

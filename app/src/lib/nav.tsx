@@ -1,15 +1,17 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isTauri } from "./api";
 import { useData } from "./data";
 import type { Filters } from "./range";
 import { usePersistent } from "./store";
 
-export type Page = "overview" | "trends" | "sessions" | "quota" | "devices" | "cloud" | "settings";
+export type Page = "overview" | "trends" | "sessions" | "quota" | "pet" | "devices" | "cloud" | "settings";
 
 export const PAGES: { key: Page; label: string }[] = [
   { key: "overview", label: "总览" },
   { key: "trends", label: "趋势" },
   { key: "sessions", label: "会话" },
   { key: "quota", label: "额度" },
+  { key: "pet", label: "宠物" },
   { key: "devices", label: "设备" },
   { key: "cloud", label: "云端" },
   { key: "settings", label: "设置" },
@@ -70,6 +72,33 @@ export function NavProvider({ children }: { children: ReactNode }) {
     },
     [filters, setFilters, setPage],
   );
+  // The pet's 「宠物设置…」 menu item opens the dashboard at `index.html#pet`,
+  // or sends `pet://open-settings` when the window already exists. Going
+  // through `go` restores any drilled-down filters, like a sidebar click.
+  const goRef = useRef(go);
+  goRef.current = go;
+  useEffect(() => {
+    if (import.meta.env.VITE_TOKENLENS_STAGE_PREVIEW === "1") goRef.current("pet");
+    if (typeof location !== "undefined" && location.hash === "#pet") {
+      goRef.current("pet");
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    if (!isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen("pet://open-settings", () => goRef.current("pet")).then((stop) => {
+          if (!active) stop();
+          else unlisten = stop;
+        }),
+      )
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
   const value = useMemo(() => ({ page, go, sessionKey, openSession: setSessionKey }), [page, go, sessionKey]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

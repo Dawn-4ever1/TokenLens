@@ -8,6 +8,7 @@ mod device;
 mod format;
 mod local;
 mod menu;
+mod pet;
 mod quota;
 mod remote;
 mod tray;
@@ -41,6 +42,14 @@ fn main() {
         }
         return;
     }
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if args.get(1).is_some_and(|arg| arg == "--render-pet-review") {
+        if let Err(error) = pet::render_review(args.get(2).map(std::path::Path::new)) {
+            eprintln!("pet review: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let background = args.iter().any(|arg| arg == BACKGROUND_ARG);
     // Local mode (D044) prices events with tokscale, which reads its catalogs
     // from `TOKSCALE_CONFIG_DIR`; scan workers always get their own value.
@@ -60,7 +69,12 @@ fn main() {
         .expect("the async runtime could not start");
     tauri::async_runtime::set(runtime.handle().clone());
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Tao's default startup activation can foreground an otherwise
+    // non-activating pet panel. An autostart/tray-only launch must not do that.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!background);
+    let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if !args.iter().any(|arg| arg == BACKGROUND_ARG) {
                 window::open(app);
@@ -74,6 +88,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
+                .with_denylist(&[pet::LABEL])
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -83,8 +98,9 @@ fn main() {
             {
                 window::on_close_requested(window.app_handle());
             }
-            if matches!(event, WindowEvent::Destroyed) && window.label() == window::MAIN {
-                window::on_destroyed(window.app_handle());
+            #[cfg(not(target_os = "macos"))]
+            if window.label() == pet::LABEL {
+                pet::on_native_event(window.app_handle(), event);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -119,6 +135,14 @@ fn main() {
             updater::install_update,
             updater::set_auto_check_updates,
             quota::subscription_quotas,
+            pet::pet_settings,
+            pet::set_pet_settings,
+            pet::pet_growth,
+            pet::reset_pet_growth,
+            pet::pet_snapshot,
+            pet::pet_open_dashboard,
+            pet::pet_context_menu,
+            pet::pet_start_drag,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -130,7 +154,9 @@ fn main() {
             let handle = app.handle().clone();
             let paths = config::Paths::resolve();
             app.manage(updater::UpdateState::load(&paths.state_dir));
+            app.manage(pet::PetState::load(paths.state_dir.clone()));
             app.manage(AppState::load(paths));
+            pet::start(&handle);
             tray::install(&handle)?;
             commands::initialize_autostart(&handle);
             commands::start_collector(&handle);
@@ -151,11 +177,231 @@ fn main() {
         } => api.prevent_exit(),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => window::open(app),
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } => {
+            // RunEvent is delivered after Tauri removes the destroyed label.
+            match label.as_str() {
+                window::MAIN => window::on_destroyed(app),
+                #[cfg(not(target_os = "macos"))]
+                pet::LABEL => pet::on_destroyed(app),
+                _ => {}
+            }
+        }
         RunEvent::Exit => {
+            #[cfg(target_os = "macos")]
+            pet::mac::close();
             if let Some(state) = app.try_state::<AppState>() {
                 state.collector.stop();
             }
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+    use tauri::WebviewWindowBuilder;
+    use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
+    use tauri::webview::InvokeRequest;
+
+    fn permissions(value: &Value) -> BTreeSet<&str> {
+        let entries = value["permissions"].as_array().unwrap();
+        let names: BTreeSet<_> = entries
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect();
+        assert_eq!(entries.len(), names.len());
+        names
+    }
+
+    /// The app commands listed in build.rs (the AppManifest).
+    fn manifest_commands() -> Vec<&'static str> {
+        include_str!("../build.rs")
+            .split_once("= &[")
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect()
+    }
+
+    #[test]
+    fn handler_manifest_and_capabilities_agree_and_have_no_wildcards() {
+        let (_, handlers) = include_str!("main.rs")
+            .split_once("tauri::generate_handler![")
+            .unwrap();
+        let handlers: BTreeSet<_> = handlers
+            .split_once(']')
+            .unwrap()
+            .0
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .map(|line| {
+                let (_, cmd) = line
+                    .trim_end_matches(',')
+                    .rsplit_once("::")
+                    .unwrap_or_else(|| panic!("unqualified handler entry: {line}"));
+                cmd
+            })
+            .collect();
+        let manifest: BTreeSet<_> = manifest_commands().into_iter().collect();
+        assert_eq!(handlers, manifest);
+        assert!(handlers.contains("dashboard_get"));
+
+        let parse = |src: &str| serde_json::from_str::<Value>(src).unwrap();
+        let main = parse(include_str!("../capabilities/default.json"));
+        let pet = parse(include_str!("../capabilities/pet.json"));
+        assert_eq!(main["windows"], serde_json::json!(["main"]));
+        assert_eq!(pet["windows"], serde_json::json!(["pet"]));
+        for capability in [&main, &pet] {
+            assert!(capability.get("remote").is_none());
+            assert!(capability.get("webviews").is_none());
+            assert!(capability.get("local").is_none());
+        }
+        let config = parse(include_str!("../tauri.conf.json"));
+        assert_eq!(
+            config["app"]["security"]["capabilities"],
+            serde_json::json!(["default", "pet"])
+        );
+        // The dashboard's pet page previews the same live snapshot.
+        let isolated = [
+            "pet_snapshot",
+            "pet_open_dashboard",
+            "pet_context_menu",
+            "pet_start_drag",
+        ];
+        let pet_only = ["pet_open_dashboard", "pet_context_menu", "pet_start_drag"];
+        let allow = |cmd: &str| format!("allow-{}", cmd.replace('_', "-"));
+        let expected_main: BTreeSet<_> = handlers
+            .into_iter()
+            .filter(|cmd| !pet_only.contains(cmd))
+            .map(allow)
+            .chain(
+                [
+                    "core:default",
+                    "core:window:allow-start-dragging",
+                    "clipboard-manager:allow-write-text",
+                ]
+                .map(str::to_owned),
+            )
+            .collect();
+        let expected_pet: BTreeSet<_> = isolated
+            .into_iter()
+            .map(allow)
+            .chain(["core:event:allow-listen", "core:event:allow-unlisten"].map(str::to_owned))
+            .collect();
+        assert_eq!(
+            permissions(&main),
+            expected_main.iter().map(String::as_str).collect()
+        );
+        assert_eq!(
+            permissions(&pet),
+            expected_pet.iter().map(String::as_str).collect()
+        );
+    }
+
+    #[test]
+    fn actual_tauri_acl_denies_dashboard_and_mutations_from_pet() {
+        let app = mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve("allowed");
+                true
+            })
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let pet = WebviewWindowBuilder::new(&app, "pet", Default::default())
+            .build()
+            .unwrap();
+        let local: tauri::Url = "http://127.0.0.1:1420".parse().unwrap();
+        let remote: tauri::Url = "https://evil.example".parse().unwrap();
+        let send = |window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+                    command: &str,
+                    url: &tauri::Url| {
+            get_ipc_response(
+                window,
+                InvokeRequest {
+                    cmd: command.to_owned(),
+                    url: url.clone(),
+                    body: Default::default(),
+                    headers: Default::default(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    invoke_key: INVOKE_KEY.to_owned(),
+                },
+            )
+        };
+        let ipc = |window: &tauri::WebviewWindow<tauri::test::MockRuntime>, command: &str| {
+            send(window, command, &local)
+        };
+        let isolated = [
+            "pet_snapshot",
+            "pet_open_dashboard",
+            "pet_context_menu",
+            "pet_start_drag",
+        ];
+        let commands = manifest_commands();
+        assert!(commands.len() > 30);
+        // Every app command: the pet reaches only its four, the dashboard
+        // reaches everything else, and a remote page reaches nothing.
+        for command in commands {
+            if command == "pet_snapshot" {
+                // Numbers only; the dashboard's pet page previews them.
+                assert!(ipc(&pet, command).is_ok(), "pet denied: {command}");
+                assert!(ipc(&main, command).is_ok(), "main denied: {command}");
+            } else {
+                let (allowed, denied) = if isolated.contains(&command) {
+                    (&pet, &main)
+                } else {
+                    (&main, &pet)
+                };
+                assert!(ipc(allowed, command).is_ok(), "denied: {command}");
+                assert!(
+                    ipc(denied, command).is_err(),
+                    "unexpectedly allowed: {command}"
+                );
+            }
+            for window in [&main, &pet] {
+                assert!(
+                    send(window, command, &remote).is_err(),
+                    "remote origin allowed: {command}"
+                );
+            }
+        }
+        // The second line of defence inside the command bodies.
+        assert!(crate::commands::require_main(&main).is_ok());
+        assert!(crate::commands::require_main(&pet).is_err());
+        assert!(crate::pet::require_pet(&main).is_err());
+        assert!(crate::pet::require_pet(&pet).is_ok());
+        // Plugin and core commands outside the pet capability stay closed.
+        for command in [
+            "plugin:clipboard-manager|write_text",
+            "plugin:updater|check",
+            "plugin:autostart|enable",
+            "plugin:window|close",
+            "plugin:window|set_focus",
+            "plugin:window|start_dragging",
+            "plugin:webview|create_webview_window",
+            "plugin:event|emit",
+            "plugin:event|emit_to",
+            "plugin:app|exit",
+        ] {
+            let error = ipc(&pet, command).expect_err(command);
+            assert!(
+                error.to_string().contains("not allowed"),
+                "{command}: {error}"
+            );
+        }
+    }
 }

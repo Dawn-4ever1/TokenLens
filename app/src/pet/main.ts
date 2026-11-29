@@ -1,0 +1,374 @@
+import "./pet.css";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { PetSnapshot } from "../lib/types";
+import { detectAtlasSpec, lookFrameForVector, type AtlasSpec } from "./atlas";
+import { getPetCatalog, resolvePetCharacter, type PetCharacter } from "./catalog";
+import {
+  BUBBLE_DURATION_MS,
+  HOVER_DELAY_MS,
+  nextTapIndex,
+  createPointerState,
+  evaluatePointerMove,
+  finishPointerGesture,
+  hoverCardLines,
+  oneShotSentence,
+  tapSentence,
+} from "./interactions";
+import { drawPetFrame, type CharacterBox } from "./overlays";
+import { createPetScheduler } from "./scheduler";
+
+interface PetDebugCalls {
+  openDashboard: number;
+  contextMenu: number;
+  startDragging: number;
+}
+
+declare global {
+  interface Window {
+    __petCalls?: PetDebugCalls;
+    __petApplySnapshot?: (snapshot: PetSnapshot) => void;
+    __petSchedulerStats?: () => { animating: boolean; pendingTimers: number; row: number; col: number };
+  }
+}
+
+const isTauri = (): boolean => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+function startTauriDragging(): void {
+  if (isTauri()) void invoke<void>("pet_start_drag").catch(() => undefined);
+}
+
+const SIZE_DIMENSIONS = {
+  small: { width: 102, height: 126 },
+  medium: { width: 136, height: 168 },
+  large: { width: 170, height: 210 },
+} as const;
+
+function boot(): void {
+  const root = document.getElementById("pet-root");
+  const canvas = document.getElementById("pet-canvas") as HTMLCanvasElement | null;
+  const bubbleEl = document.getElementById("pet-bubble");
+  const hoverEl = document.getElementById("pet-hover-card");
+  if (!root || !canvas || !bubbleEl || !hoverEl) return;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const calls: PetDebugCalls = { openDashboard: 0, contextMenu: 0, startDragging: 0 };
+  if (!isTauri()) window.__petCalls = calls;
+
+  let snapshot: PetSnapshot = {
+    character: "clawd",
+    size: "medium",
+    clickThrough: false,
+    bubbles: true,
+    hoverCard: true,
+    state: "idle",
+    oneShot: null,
+    badges: { quotaWarn: false, offline: false, paused: false },
+    today: { totalTokens: null, scope: "local" },
+    quota: null,
+    growth: { xp: 0, level: 1, stage: "初见 · 幼苗", levelStartXp: 0, nextLevelXp: 400, activeDays: 0, currentStreak: 0, longestStreak: 0, todayXp: 0 },
+    generatedAt: "",
+  };
+  let character: PetCharacter = resolvePetCharacter(snapshot.character);
+  let spec: AtlasSpec = detectAtlasSpec(character);
+  let currentImage: HTMLImageElement | null = null;
+  let loadedUrl: string | null = null;
+  let loadToken = 0;
+  let lastBox: CharacterBox = { x: 20, y: 58, w: 96, h: 104 };
+  let tapIndex = 0;
+  let lastGeneratedAt = "";
+
+  let bubbleTimer: number | null = null;
+  let hoverTimer: number | null = null;
+  let dragResetTimer: number | null = null;
+  let hovering = false;
+
+  const pointer = createPointerState();
+
+  const render = (row: number, col: number, sparkle: boolean): void => {
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(64, Math.round(rect.width || SIZE_DIMENSIONS[snapshot.size].width));
+    const cssH = Math.max(80, Math.round(rect.height || SIZE_DIMENSIONS[snapshot.size].height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    lastBox = drawPetFrame({
+      ctx,
+      width: cssW,
+      height: cssH,
+      image: currentImage,
+      character,
+      spec,
+      row,
+      col,
+      state: snapshot.state,
+      level: snapshot.growth.level,
+      badges: snapshot.badges,
+      sparkle,
+    });
+    Object.assign(root.dataset, {
+      state: snapshot.state,
+      character: character.id,
+      level: String(snapshot.growth.level),
+      row: String(row),
+      col: String(col),
+      quotaWarn: String(snapshot.badges.quotaWarn),
+      offline: String(snapshot.badges.offline),
+      paused: String(snapshot.badges.paused || snapshot.state === "paused"),
+      sparkle: String(sparkle),
+    });
+  };
+
+  const scheduler = createPetScheduler({
+    onFrame: (frame) => render(frame.row, frame.col, frame.sparkle),
+  });
+
+  if (!isTauri()) {
+    window.__petSchedulerStats = () => {
+      const f = scheduler.currentFrame();
+      return { animating: scheduler.isAnimating(), pendingTimers: scheduler.pendingTimers(), row: f.row, col: f.col };
+    };
+  }
+
+  const reducedMotionQuery = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const syncEnvironment = (): void => {
+    scheduler.setEnvironment({
+      hidden: document.hidden,
+      reducedMotion: Boolean(reducedMotionQuery?.matches),
+    });
+  };
+  document.addEventListener("visibilitychange", syncEnvironment);
+  reducedMotionQuery?.addEventListener("change", syncEnvironment);
+
+  const hideBubble = (): void => {
+    if (bubbleTimer !== null) {
+      clearTimeout(bubbleTimer);
+      bubbleTimer = null;
+    }
+    bubbleEl.hidden = true;
+    bubbleEl.textContent = "";
+  };
+
+  const showBubble = (text: string, durationMs = BUBBLE_DURATION_MS): void => {
+    if (!snapshot.bubbles) return;
+    hideHoverCard();
+    if (bubbleTimer !== null) clearTimeout(bubbleTimer);
+    bubbleEl.textContent = text;
+    bubbleEl.hidden = false;
+    bubbleTimer = window.setTimeout(() => {
+      bubbleTimer = null;
+      bubbleEl.hidden = true;
+    }, durationMs);
+  };
+
+  const hideHoverCard = (): void => {
+    if (hoverTimer !== null) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    hoverEl.hidden = true;
+  };
+
+  const showHoverCard = (): void => {
+    if (snapshot.hoverCard === false || pointer.dragging || !bubbleEl.hidden) return;
+    const [line1, line2] = hoverCardLines(snapshot);
+    hoverEl.textContent = "";
+    const first = document.createElement("div");
+    first.className = "pet-hover-line";
+    first.textContent = line1;
+    const second = document.createElement("div");
+    second.className = "pet-hover-line";
+    second.textContent = line2;
+    hoverEl.append(first, second);
+    hoverEl.hidden = false;
+  };
+
+  /** Decodes only the active character's spritesheet and discards the previous reference. */
+  const loadCharacterImage = (nextChar: PetCharacter): void => {
+    if (loadedUrl === nextChar.spritesheetUrl && currentImage) {
+      spec = detectAtlasSpec(nextChar, currentImage.naturalWidth, currentImage.naturalHeight);
+      return;
+    }
+    const token = ++loadToken;
+    if (loadedUrl !== nextChar.spritesheetUrl) tapIndex = 0;
+    loadedUrl = nextChar.spritesheetUrl;
+    currentImage = null;
+    spec = detectAtlasSpec(nextChar);
+
+    const img = new Image();
+    img.decoding = "async";
+    const finalize = (): void => {
+      if (token !== loadToken) return;
+      currentImage = img;
+      spec = detectAtlasSpec(nextChar, img.naturalWidth, img.naturalHeight);
+      scheduler.redraw();
+    };
+    img.onload = () => {
+      if (typeof img.decode === "function") {
+        img.decode().then(finalize, finalize);
+      } else {
+        finalize();
+      }
+    };
+    img.src = nextChar.spritesheetUrl;
+  };
+
+  const applySnapshot = (next: PetSnapshot): void => {
+    const isFreshUpdate = next.generatedAt !== lastGeneratedAt;
+    lastGeneratedAt = next.generatedAt;
+    snapshot = next;
+    character = resolvePetCharacter(next.character);
+
+    root.dataset.clickThrough = String(next.clickThrough);
+    root.dataset.size = next.size;
+    if (!next.bubbles) hideBubble();
+    if (next.hoverCard === false) hideHoverCard();
+
+    // In browser preview (not Tauri), keep the root sized to the logical pet window so tests match reality.
+    if (!isTauri()) {
+      const dims = SIZE_DIMENSIONS[next.size];
+      root.style.width = `${dims.width}px`;
+      root.style.height = `${dims.height}px`;
+    }
+
+    loadCharacterImage(character);
+    syncEnvironment();
+
+    const hasSparkle = next.oneShot === "levelUp" || next.state === "celebrating";
+    scheduler.setState(next.state, spec, {
+      sparkle: hasSparkle,
+      retriggerBurst: isFreshUpdate && (next.state === "working" || next.state === "thinking" || next.oneShot !== null),
+    });
+
+    if (isFreshUpdate && next.oneShot && next.bubbles) {
+      showBubble(oneShotSentence(next.oneShot, next), 3600);
+    }
+    if (!hoverEl.hidden) showHoverCard();
+  };
+
+  if (!isTauri()) window.__petApplySnapshot = applySnapshot;
+
+  const endDragVisual = (): void => {
+    if (dragResetTimer !== null) {
+      clearTimeout(dragResetTimer);
+      dragResetTimer = null;
+    }
+    root.dataset.dragging = "false";
+    scheduler.setDragging(null);
+  };
+
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    pointer.down = true;
+    pointer.startX = event.clientX;
+    pointer.startY = event.clientY;
+    pointer.dragging = false;
+    pointer.dragDirection = null;
+    hideHoverCard();
+  });
+
+  canvas.addEventListener("pointermove", (event) => {
+    if (pointer.down) {
+      const decision = evaluatePointerMove(pointer, event.clientX, event.clientY);
+      if (decision.direction && (decision.startedDrag || pointer.dragging)) {
+        root.dataset.dragging = "true";
+        scheduler.setDragging(decision.direction);
+      }
+      if (decision.startedDrag) {
+        calls.startDragging += 1;
+        startTauriDragging();
+        // Native OS drag can consume pointerup; ensure visual drag settles cleanly.
+        if (dragResetTimer !== null) clearTimeout(dragResetTimer);
+        dragResetTimer = window.setTimeout(() => {
+          pointer.down = false;
+          pointer.dragging = false;
+          pointer.dragDirection = null;
+          endDragVisual();
+        }, 1200);
+      }
+      return;
+    }
+
+    if (hovering && spec.version === 2) {
+      const rect = canvas.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const cx = lastBox.x + lastBox.w / 2;
+      const cy = lastBox.y + lastBox.h * 0.5;
+      const frame = lookFrameForVector(px - cx, py - cy, spec);
+      scheduler.setLookFrame(frame);
+    }
+  });
+
+  const handlePointerRelease = (): void => {
+    const { wasTap, wasDrag } = finishPointerGesture(pointer);
+    if (wasDrag) {
+      endDragVisual();
+      return;
+    }
+    if (wasTap && scheduler.triggerTapReaction(tapIndex)) {
+      const sentence = tapSentence(snapshot, tapIndex);
+      tapIndex = nextTapIndex(tapIndex, spec.tapClips?.length);
+      showBubble(sentence, BUBBLE_DURATION_MS);
+    }
+  };
+
+  canvas.addEventListener("pointerup", handlePointerRelease);
+  canvas.addEventListener("pointercancel", () => {
+    finishPointerGesture(pointer);
+    endDragVisual();
+  });
+
+  canvas.addEventListener("dblclick", (event) => {
+    event.preventDefault();
+    calls.openDashboard += 1;
+    if (isTauri()) void invoke<void>("pet_open_dashboard").catch(() => undefined);
+  });
+
+  canvas.addEventListener("pointerenter", () => {
+    hovering = true;
+    if (snapshot.hoverCard === false) return;
+    if (hoverTimer !== null) clearTimeout(hoverTimer);
+    hoverTimer = window.setTimeout(() => {
+      hoverTimer = null;
+      if (hovering) showHoverCard();
+    }, HOVER_DELAY_MS);
+  });
+
+  canvas.addEventListener("pointerleave", () => {
+    hovering = false;
+    hideHoverCard();
+    scheduler.setLookFrame(null);
+  });
+
+  canvas.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    hideHoverCard();
+    calls.contextMenu += 1;
+    // The bundled characters are known here; pass them so the native menu
+    // can offer them even if the dashboard never opened this session.
+    const catalog = getPetCatalog().map((item) => ({ id: item.id, name: item.name }));
+    if (isTauri()) void invoke<void>("pet_context_menu", { catalog }).catch(() => undefined);
+  });
+
+  window.addEventListener("resize", () => scheduler.redraw());
+
+  // Initial load: fetch snapshot once from Rust in Tauri, or render query snapshot in browser mode.
+  if (isTauri()) {
+    void invoke<PetSnapshot>("pet_snapshot")
+      .then((initial) => applySnapshot(initial))
+      .catch(() => applySnapshot(snapshot));
+    void listen<PetSnapshot>("pet://snapshot", (event) => applySnapshot(event.payload)).catch(() => undefined);
+  } else {
+    void import("./previewSnapshot").then(({ snapshotFromQuery }) => applySnapshot(snapshotFromQuery(location.search)));
+  }
+}
+
+boot();

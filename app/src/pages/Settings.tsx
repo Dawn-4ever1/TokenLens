@@ -1,4 +1,4 @@
-import { Check, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
+import { Check, ChevronRight, Monitor, Moon, RefreshCw, Sun } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { LoadError } from "@/components/common";
 import { collectorState } from "@/components/Shell";
@@ -7,10 +7,12 @@ import { Badge, Button, Card, Dialog, Segmented, StatusDot, Switch, cn } from "@
 import { app, errorMessage } from "@/lib/api";
 import { useData, useDashboard } from "@/lib/data";
 import { dateTime, duration, exact, relativeTime, shortId } from "@/lib/format";
+import { useNav } from "@/lib/nav";
 import { DIRECTIONS, useSettings, type Direction, type ThemeMode } from "@/lib/settings";
 import { useStatus } from "@/lib/status";
 import { updateInProgress, useUpdates } from "@/lib/updates";
 import type { AppStatus, Devices, Health } from "@/lib/types";
+import { usePetSettings } from "@/lib/petSettings";
 import { ConnectServer } from "./Pairing";
 
 const THEMES: { key: ThemeMode; label: ReactNode }[] = [
@@ -111,10 +113,52 @@ function Appearance() {
         />
       </Row>
       <MenuBarPreference />
+      <PetShortcut />
       <Row title="显示精确数字" hint={`Token 数显示每一位（如 ${exact(3531604092)}），而不是简写（3.53B）。在任意页面点一下 token 数也能切换`}>
         <Switch label="显示精确数字" checked={settings.exactNumbers} onChange={(exactNumbers) => update({ exactNumbers })} />
       </Row>
     </Card>
+  );
+}
+
+function PetShortcut() {
+  const { go } = useNav();
+  // Shared with the pet page; follows changes made from the tray or the pet's menu.
+  const { settings: pet, apply } = usePetSettings();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = async (enabled: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apply({ enabled });
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Row
+        title="桌面宠物"
+        hint="在桌面角落显示跟随用量变化的小宠物；可在「宠物」页挑选形象、查看成长和调整显示方式"
+      >
+        <Switch
+          label="桌面宠物开关"
+          checked={pet?.enabled ?? false}
+          disabled={!pet || busy}
+          onChange={(enabled) => void toggle(enabled)}
+        />
+        <Button size="sm" variant="ghost" onClick={() => go("pet")}>
+          前往宠物页
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+        </Button>
+      </Row>
+      {error && <p role="alert" className="pb-2 text-xs text-bad">{error}</p>}
+    </>
   );
 }
 

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420" />
+    <title>TokenLens Pet</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="pet-root">
+      <div id="pet-bubble" class="pet-popover" role="status" aria-live="polite" hidden></div>
+      <div id="pet-hover-card" class="pet-popover pet-hover-card" role="tooltip" hidden></div>
+      <canvas id="pet-canvas" aria-label="TokenLens 桌面宠物"></canvas>
+    </div>
+    <script type="module" src="/src/pet/main.ts"></script>
+  </body>
+</html>

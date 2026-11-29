@@ -1,0 +1,328 @@
+import type { PetTapClip } from "./catalog";
+import type { PetState } from "../lib/types";
+import { ATLAS_ROW, stateToRow, type AtlasSpec } from "./atlas";
+import { TAP_REACTION_COUNT } from "./interactions";
+
+export interface SchedulerFrame {
+  row: number;
+  col: number;
+  blinking: boolean;
+  sparkle: boolean;
+}
+
+export interface SchedulerClock {
+  now: () => number;
+  setTimeout: (fn: () => void, ms: number) => number;
+  clearTimeout: (id: number) => void;
+  random: () => number;
+}
+
+const DEFAULT_CLOCK: SchedulerClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms) as unknown as number,
+  clearTimeout: (id) => globalThis.clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+  random: () => Math.random(),
+};
+
+export interface SchedulerOptions {
+  clock?: SchedulerClock;
+  onFrame: (frame: SchedulerFrame) => void;
+  blinkMinMs?: number;
+  blinkMaxMs?: number;
+  blinkDurationMs?: number;
+}
+
+type OverrideKind = "tap" | "drag-left" | "drag-right" | "look";
+
+export interface PetScheduler {
+  isAnimating(): boolean;
+  pendingTimers(): number;
+  currentFrame(): SchedulerFrame;
+  setEnvironment(env: { hidden?: boolean; reducedMotion?: boolean }): void;
+  setState(state: PetState, spec: AtlasSpec, options?: { sparkle?: boolean; retriggerBurst?: boolean }): void;
+  /** Returns false when a higher-priority motion is playing. */
+  triggerTapReaction(index: number): boolean;
+  setDragging(direction: "left" | "right" | null): void;
+  setLookFrame(frame: { row: number; col: number } | null): void;
+  redraw(): void;
+  dispose(): void;
+}
+
+/**
+ * Power-saving sprite animation scheduler (Plan §5):
+ * - No permanent requestAnimationFrame loops.
+ * - idle / sleeping / paused draw a single frame then stop (0 fps).
+ * - idle blinks once every 8-14 s for 0.5 s then stops again.
+ * - State bursts and tap reactions play briefly then settle to 0 fps.
+ * - Hidden page or prefers-reduced-motion clears all timers immediately and draws a single static frame.
+ */
+export function createPetScheduler(options: SchedulerOptions): PetScheduler {
+  const clock = options.clock ?? DEFAULT_CLOCK;
+  const onFrame = options.onFrame;
+  const blinkMinMs = options.blinkMinMs ?? 8_000;
+  const blinkMaxMs = options.blinkMaxMs ?? 14_000;
+  const blinkDurationMs = options.blinkDurationMs ?? 500;
+
+  let spec: AtlasSpec = { version: 2, columns: 8, rows: 12, cellWidth: 192, cellHeight: 208, hasSleepRow: true };
+  let state: PetState = "idle";
+  let sparkle = false;
+  let hidden = false;
+  let reducedMotion = false;
+  let disposed = false;
+
+  let override: {
+    kind: OverrideKind;
+    row: number;
+    col: number;
+    stepMs: number;
+    endsAt: number | null;
+    nextRow?: number;
+    clip?: { data: PetTapClip; startedAt: number };
+  } | null = null;
+  let frameTimer: number | null = null;
+  let blinkTimer: number | null = null;
+  let blinkEndTimer: number | null = null;
+  let burstEndAt: number | null = null;
+  let activeRow = 0;
+  let activeCol = 0;
+  let frameIntervalMs = 0;
+
+  const clearAll = (): void => {
+    if (frameTimer !== null) {
+      clock.clearTimeout(frameTimer);
+      frameTimer = null;
+    }
+    if (blinkTimer !== null) {
+      clock.clearTimeout(blinkTimer);
+      blinkTimer = null;
+    }
+    if (blinkEndTimer !== null) {
+      clock.clearTimeout(blinkEndTimer);
+      blinkEndTimer = null;
+    }
+    burstEndAt = null;
+    frameIntervalMs = 0;
+  };
+
+  const emit = (blinking: boolean): void => {
+    onFrame({ row: activeRow, col: activeCol, blinking, sparkle });
+  };
+
+  const emitSettled = (): void => {
+    const mapped = stateToRow(state, spec);
+    if (override?.kind === "look") {
+      activeRow = override.row;
+      activeCol = override.col;
+    } else {
+      activeRow = mapped.row;
+      activeCol = mapped.settledFrame;
+    }
+    emit(false);
+  };
+
+  const scheduleBlink = (): void => {
+    if (disposed || hidden || reducedMotion) return;
+    const delay = Math.round(blinkMinMs + clock.random() * Math.max(0, blinkMaxMs - blinkMinMs));
+    blinkTimer = clock.setTimeout(() => {
+      blinkTimer = null;
+      if (disposed || hidden || reducedMotion || override || frameTimer !== null) return;
+      const mapped = stateToRow(state, spec);
+      if (!mapped.allowIdleBlink) return;
+      activeRow = mapped.row;
+      activeCol = Math.min(2, spec.columns - 1);
+      emit(true);
+      blinkEndTimer = clock.setTimeout(() => {
+        blinkEndTimer = null;
+        if (disposed || hidden || reducedMotion || override || frameTimer !== null) return;
+        activeRow = mapped.row;
+        activeCol = mapped.settledFrame;
+        emit(false);
+        scheduleBlink();
+      }, blinkDurationMs);
+    }, delay);
+  };
+
+  const stepFrame = (): void => {
+    if (disposed || hidden || reducedMotion || frameIntervalMs <= 0) return;
+    frameTimer = clock.setTimeout(() => {
+      frameTimer = null;
+      if (disposed || hidden || reducedMotion) return;
+      if (burstEndAt !== null && clock.now() >= burstEndAt) {
+        const wasOverride = override !== null;
+        override = null;
+        sparkle = false;
+        if (wasOverride) {
+          startState(false);
+        } else {
+          const mapped = stateToRow(state, spec);
+          activeRow = mapped.row;
+          activeCol = mapped.settledFrame;
+          frameIntervalMs = 0;
+          burstEndAt = null;
+          emit(false);
+          if (mapped.allowIdleBlink) scheduleBlink();
+        }
+        return;
+      }
+      if (override?.clip) {
+        const { data, startedAt } = override.clip;
+        const frame = Math.min(data.frames - 1, Math.floor((clock.now() - startedAt) / frameIntervalMs));
+        activeRow = data.row + Math.floor(frame / spec.columns);
+        activeCol = frame % spec.columns;
+      } else if (override?.nextRow !== undefined) {
+        activeRow = override.nextRow;
+      } else {
+        activeCol = (activeCol + 1) % spec.columns;
+      }
+      emit(false);
+      stepFrame();
+    }, frameIntervalMs);
+  };
+
+  const startState = (allowBurst: boolean): void => {
+    if (disposed) return;
+    clearAll();
+    const mapped = stateToRow(state, spec);
+    if (hidden || reducedMotion) {
+      sparkle = false;
+      emitSettled();
+      return;
+    }
+    if (override?.kind === "look") {
+      activeRow = override.row;
+      activeCol = override.col;
+      emit(false);
+      return;
+    }
+    if (allowBurst && mapped.animated && mapped.fps > 0 && mapped.burstMs && mapped.burstMs > 0) {
+      activeRow = mapped.row;
+      activeCol = 0;
+      frameIntervalMs = Math.max(50, Math.round(1000 / mapped.fps));
+      burstEndAt = clock.now() + mapped.burstMs;
+      emit(false);
+      stepFrame();
+      return;
+    }
+    activeRow = mapped.row;
+    activeCol = mapped.settledFrame;
+    sparkle = false;
+    emit(false);
+    if (mapped.allowIdleBlink) scheduleBlink();
+  };
+
+  const startOverride = (): void => {
+    if (!override) return;
+    clearAll();
+    activeRow = override.row;
+    activeCol = override.col;
+    frameIntervalMs = override.stepMs;
+    burstEndAt = override.endsAt;
+    emit(false);
+    stepFrame();
+  };
+
+  return {
+    isAnimating: () => frameTimer !== null,
+    pendingTimers: () => (frameTimer !== null ? 1 : 0) + (blinkTimer !== null ? 1 : 0) + (blinkEndTimer !== null ? 1 : 0),
+    currentFrame: () => ({ row: activeRow, col: activeCol, blinking: blinkEndTimer !== null, sparkle }),
+    setEnvironment(env) {
+      const nextHidden = env.hidden ?? hidden;
+      const nextReduced = env.reducedMotion ?? reducedMotion;
+      if (nextHidden === hidden && nextReduced === reducedMotion) return;
+      hidden = nextHidden;
+      reducedMotion = nextReduced;
+      if (hidden || reducedMotion) {
+        clearAll();
+        sparkle = false;
+        override = override?.kind === "look" ? override : null;
+        emitSettled();
+      } else {
+        startState(false);
+      }
+    },
+    setState(nextState, nextSpec, opts) {
+      const changed = nextState !== state;
+      state = nextState;
+      if (override?.kind === "tap" && spec.tapClips !== nextSpec.tapClips) override = null;
+      spec = nextSpec;
+      sparkle = Boolean(opts?.sparkle);
+      if (override) {
+        if (nextState === "celebrating" || opts?.sparkle) override = null;
+        else if (override.kind !== "look") return;
+      }
+      startState(changed || Boolean(opts?.retriggerBurst) || Boolean(opts?.sparkle));
+    },
+    triggerTapReaction(index) {
+      if (disposed || hidden || override?.kind === "drag-left" || override?.kind === "drag-right") return false;
+      if (!override && state === "celebrating" && burstEndAt !== null) return false;
+      if (reducedMotion) return true;
+      const now = clock.now();
+      const clips = spec.tapClips;
+      if (clips?.length) {
+        const data = clips[index % clips.length]!;
+        const stepMs = Math.round(1000 / data.fps);
+        override = { kind: "tap", row: data.row, col: 0, stepMs, endsAt: now + stepMs * data.frames, clip: { data, startedAt: now } };
+        startOverride();
+        return true;
+      }
+      const slot = index % TAP_REACTION_COUNT;
+      if (slot === 2 && spec.version === 2 && spec.rows > ATLAS_ROW.lookB) {
+        // Gaze starts at up and proceeds clockwise in the bundled v2 atlas.
+        // Column 4 of the second/first row looks left/right, respectively.
+        override = { kind: "tap", row: ATLAS_ROW.lookB, nextRow: ATLAS_ROW.lookA, col: 4, stepMs: 300, endsAt: now + 600 };
+      } else {
+        const row = slot === 0 ? ATLAS_ROW.waving : slot === 1 ? ATLAS_ROW.jumping : ATLAS_ROW.review;
+        const stepMs = slot === 0 ? 111 : slot === 1 ? 100 : 125;
+        override = { kind: "tap", row, col: 0, stepMs, endsAt: now + stepMs * spec.columns };
+      }
+      startOverride();
+      return true;
+    },
+    setDragging(direction) {
+      if (disposed) return;
+      if (!direction) {
+        if (override?.kind === "drag-left" || override?.kind === "drag-right") {
+          override = null;
+          startState(false);
+        }
+        return;
+      }
+      const kind: OverrideKind = direction === "left" ? "drag-left" : "drag-right";
+      const row = direction === "left" ? ATLAS_ROW.runningLeft : ATLAS_ROW.runningRight;
+      if (override?.kind === kind) return;
+      if (hidden || reducedMotion) {
+        override = { kind, row, col: 0, stepMs: 0, endsAt: null };
+        clearAll();
+        activeRow = row;
+        activeCol = 0;
+        emit(false);
+        return;
+      }
+      override = { kind, row, col: 0, stepMs: 100, endsAt: null };
+      startOverride();
+    },
+    setLookFrame(frame) {
+      if (disposed) return;
+      if (!frame) {
+        if (override?.kind === "look") {
+          override = null;
+          startState(false);
+        }
+        return;
+      }
+      if ((override && override.kind !== "look") || frameTimer !== null) return;
+      clearAll();
+      override = { kind: "look", row: frame.row, col: frame.col, stepMs: 0, endsAt: null };
+      activeRow = frame.row;
+      activeCol = frame.col;
+      emit(false);
+    },
+    redraw() {
+      if (!disposed) emit(blinkEndTimer !== null);
+    },
+    dispose() {
+      disposed = true;
+      clearAll();
+    },
+  };
+}

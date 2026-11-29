@@ -21,6 +21,12 @@ export default defineConfig({
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari15",
     sourcemap: false,
     chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        pet: fileURLToPath(new URL("./pet.html", import.meta.url)),
+      },
+    },
   },
   test: {
     environment: "jsdom",

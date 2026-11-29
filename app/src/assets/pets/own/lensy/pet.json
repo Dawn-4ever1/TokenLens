@@ -1,0 +1,18 @@
+{
+  "id": "lensy",
+  "displayName": "小镜",
+  "description": "TokenLens 的原创小伙伴，眨着一只暖橙色镜头眼。",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.png",
+  "cellWidth": 120,
+  "cellHeight": 130,
+  "tokenlens": {
+    "sleepRow": 11,
+    "pixelArt": false,
+    "anchors": {
+      "hatY": 52,
+      "neckY": 158,
+      "eyeY": 108
+    }
+  }
+}

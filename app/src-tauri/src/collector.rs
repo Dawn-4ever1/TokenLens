@@ -45,6 +45,10 @@ pub struct Live {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Changed,
+    /// New or updated usage was recorded by the finished scan.
+    Scanned,
+    /// A successful local scan recorded changes for Claude Code or Codex.
+    QuotaScan,
     /// New numbers reached the server.
     Uploaded,
 }
@@ -593,6 +597,13 @@ impl ScanSync for Fanout {
         duration: Duration,
     ) -> Recorded {
         let mut recorded = self.local.record_scan(full, counts, &changed, duration);
+        if recorded.line.ok
+            && changed
+                .iter()
+                .any(|event| matches!(event.client.as_str(), "claude" | "codex"))
+        {
+            (self.notify)(Event::QuotaScan);
+        }
         let status_changed = {
             let mut live = lock(&self.live);
             if !recorded.line.ok && live.last_error.as_deref() != Some(QUEUE_ERROR) {
@@ -806,7 +817,17 @@ fn apply(live: &mut Live, value: &Value, now: i64, viewing_server: bool) -> Opti
         } else {
             live.last_error = Some(SCAN_ERROR.to_owned());
         }
-        return Some(Event::Changed);
+        let changed = ["new", "updated"].iter().any(|name| {
+            value
+                .get(name)
+                .and_then(Value::as_u64)
+                .is_some_and(|count| count > 0)
+        });
+        return Some(if ok && changed {
+            Event::Scanned
+        } else {
+            Event::Changed
+        });
     }
     if value.get("state").and_then(Value::as_str) == Some("seed") {
         if !ok {
@@ -1359,6 +1380,20 @@ mod tests {
         );
         assert_eq!(live.last_scan_at, Some(9));
         assert_eq!(live.last_error, None);
+    }
+
+    #[test]
+    fn only_successful_scans_with_added_or_updated_events_signal_pet_activity() {
+        let mut live = Live::default();
+        for (ok, new, updated, expected) in [
+            (true, 1, 0, Event::Scanned),
+            (true, 0, 1, Event::Scanned),
+            (true, 0, 0, Event::Changed),
+            (false, 1, 0, Event::Changed),
+        ] {
+            let line = json!({"scan": "triggered", "ok": ok, "new": new, "updated": updated});
+            assert_eq!(apply(&mut live, &line, 1, false), Some(expected));
+        }
     }
 
     #[test]

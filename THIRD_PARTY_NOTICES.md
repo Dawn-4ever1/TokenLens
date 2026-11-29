@@ -56,3 +56,7 @@ licensed under the MIT License.
 
 The colour approach follows TokenTracker's `DESIGN.md`
 (https://github.com/xiufengsun/TokenTracker, MIT).
+
+## Desktop pets
+
+Clawd (Anthropic), Codey (OpenAI), and the DeepSeek whale are third-party characters or marks. Their artwork is excluded from the TokenLens MIT license. See [pet artwork sources](app/src/assets/pets/official/NOTICE.md).
