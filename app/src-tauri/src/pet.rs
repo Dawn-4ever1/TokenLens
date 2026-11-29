@@ -1000,7 +1000,8 @@ pub async fn pet_context_menu(
         // the pet may be hidden, suspended or recreated (same label) while it
         // waits or while the menu is open; only that session may be acted on.
         let lifetime = {
-            let data = lock(&app.state::<PetState>().data);
+            let state = app.state::<PetState>();
+            let data = lock(&state.data);
             if !data.open {
                 return Ok(());
             }
