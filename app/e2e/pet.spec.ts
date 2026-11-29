@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import { snapshotFromQuery } from "../src/pet/previewSnapshot";
 
 interface PetDebugWindow extends Window {
+  __petApplySnapshot?: (snapshot: ReturnType<typeof snapshotFromQuery>) => void;
   __petCalls?: { openDashboard: number; contextMenu: number; startDragging: number };
   __petSchedulerStats?: () => { animating: boolean; pendingTimers: number; row: number; col: number };
 }
@@ -128,6 +130,124 @@ test("pet.html renders every state, overlays, levels and transparent canvas with
   expect(styles.domText).not.toMatch(/tls_|bearer|secret|tdi_|tdr_|计费/i);
   expect(styles.cookies).toBe("");
   expect(errors).toEqual([]);
+});
+
+test("the Lv.5 crown is part of Clawd's sleep, jump and breakdance frames", async ({ page }) => {
+  await page.setViewportSize({ width: 220, height: 240 });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/pet.html?state=sleeping&level=5&character=clawd&bubbles=0&hoverCard=0");
+  const root = page.locator("#pet-root");
+  const canvas = page.locator("#pet-canvas");
+  await expect(root).toHaveAttribute("data-row", "11");
+  await expect(root).toHaveAttribute("data-crowned", "true");
+
+  async function colors() {
+    return canvas.evaluate((element: HTMLCanvasElement) => {
+      const { width, height } = element;
+      const data = element.getContext("2d")!.getImageData(0, 0, width, height).data;
+      let goldCount = 0;
+      let goldX = 0;
+      let goldY = 0;
+      let goldInGutter = 0;
+      let bodyTop = height;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const pixel = (y * width + x) * 4;
+          if (data[pixel + 3]! < 220) continue;
+          const r = data[pixel]!, g = data[pixel + 1]!, b = data[pixel + 2]!;
+          if (r >= 237 && g >= 166 && g <= 207 && b >= 42 && b <= 106) {
+            if (x < width * 0.17 || x >= width * 0.83) goldInGutter++;
+            goldCount++;
+            goldX += x;
+            goldY += y;
+          }
+          if (r > 205 && r < 230 && g > 105 && g < 135 && b > 70 && b < 110) {
+            bodyTop = Math.min(bodyTop, y);
+          }
+        }
+      }
+      return {
+        goldCount, goldInGutter,
+        crownX: goldX * element.clientWidth / width / Math.max(1, goldCount),
+        crownY: goldY * element.clientHeight / height / Math.max(1, goldCount),
+        bodyTop: bodyTop * element.clientHeight / height,
+      };
+    });
+  }
+
+  const sleeping = await colors();
+  expect(sleeping.goldCount).toBeGreaterThan(10);
+  expect(sleeping.goldInGutter).toBe(0);
+  expect(sleeping.crownY).toBeLessThan(sleeping.bodyTop);
+
+  const awake = snapshotFromQuery("?state=idle&level=5&character=clawd&bubbles=0&hoverCard=0");
+  await page.evaluate((s) => (window as PetDebugWindow).__petApplySnapshot?.(s), awake);
+  await expect(root).toHaveAttribute("data-row", "0");
+  const idle = await colors();
+  const tap = async () => canvas.click({ position: { x: 68, y: 115 } });
+  for (const row of [12, 15, 20]) {
+    await tap();
+    await expect(root).toHaveAttribute("data-row", String(row));
+  }
+  await expect.poll(async () => {
+    const frame = await colors();
+    return frame.bodyTop < idle.bodyTop - 6 && frame.crownY < idle.crownY - 6 &&
+      frame.goldCount > 10 && frame.goldInGutter === 0;
+  }, { intervals: [15, 20, 25], timeout: 3000 }).toBe(true);
+
+  for (const row of [23, 28, 32]) {
+    await tap();
+    await expect(root).toHaveAttribute("data-row", String(row));
+  }
+  await expect.poll(async () => {
+    const frame = await colors();
+    return frame.crownX > idle.crownX + 12 && frame.goldCount > 10 && frame.goldInGutter === 0;
+  }, { intervals: [15, 20, 25], timeout: 3000 }).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("each bundled pet loads crowned art only at Lv.5 and falls back if the image is unavailable", async ({ page, browser, baseURL }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/pet.html?level=4&character=clawd");
+  const root = page.locator("#pet-root");
+  await expect(root).toHaveAttribute("data-level", "4");
+  const apply = async (id: string, level: number) => {
+    const snap = snapshotFromQuery("?state=idle&level=" + level + "&character=" + id);
+    await page.evaluate((s) => (window as PetDebugWindow).__petApplySnapshot?.(s), snap);
+    await expect(root).toHaveAttribute("data-character", id);
+    await expect(root).toHaveAttribute("data-level", String(level));
+  };
+  for (const id of ["clawd", "lensy", "deepseek-whale", "codex"]) {
+    await apply(id, 5);
+    await expect(root).toHaveAttribute("data-crowned", "true");
+    await apply(id, 4);
+    await expect(root).toHaveAttribute("data-crowned", "false");
+  }
+  // A fresh context prevents an already decoded image from satisfying
+  // the load even when the HTTP request is blocked.
+  const offline = await browser.newContext({ reducedMotion: "reduce" });
+  try {
+    let rejected = 0;
+    await offline.route((url) => url.pathname.endsWith("/clawd/crown.png"), (route) => {
+      // The Vite import module uses the same path as the image request.
+      if (route.request().resourceType() !== "image") return route.continue();
+      rejected++;
+      return route.abort();
+    });
+    const fallback = await offline.newPage();
+    await fallback.goto(new URL("/pet.html?level=5&character=clawd", baseURL).href);
+    await expect(fallback.locator("#pet-root")).toHaveAttribute("data-level", "5");
+    await expect.poll(() => rejected).toBeGreaterThan(0);
+    await expect(fallback.locator("#pet-root")).toHaveAttribute("data-crowned", "false");
+    await expect.poll(() => fallback.locator("#pet-canvas").evaluate((element: HTMLCanvasElement) => {
+      const data = element.getContext("2d")!.getImageData(0, 0, element.width, element.height).data;
+      return data.some((a, i) => i % 4 === 3 && a === 255 &&
+        data[i-3]! === 217 && data[i-2]! === 119 && data[i-1]! === 87);
+    })).toBe(true);
+  } finally {
+    await offline.close();
+  }
 });
 
 test("pet.html handles tap bubble rotation, hover 300ms card + v2 gaze, drag, dblclick and right-click", async ({ page }) => {
@@ -298,7 +418,8 @@ test("dashboard centers the painted sprite and plays the tap cycle with bubbles 
     const pixels = element.getContext("2d")!.getImageData(0, 0, width, height).data;
     let left = width, right = -1, top = height, bottom = -1;
     for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
+      // Exclude the side gutters, where independent badges can be opaque.
+      for (let x = Math.ceil(width * 0.17); x < width * 0.83; x++) {
         if (pixels[(y * width + x) * 4 + 3]! < 245) continue;
         left = Math.min(left, x);
         right = Math.max(right, x);

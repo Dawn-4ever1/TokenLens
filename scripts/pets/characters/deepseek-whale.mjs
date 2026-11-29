@@ -852,6 +852,23 @@ export const WHALE_STATE_ROWS = [
   }],
 ];
 
+// The crown follows the same rig as the head. Each guide describes both ends
+// of its attachment line in the existing cell's coordinate system.
+export function whaleCrownGuides() {
+  return WHALE_STATE_ROWS.map(([, makePose]) =>
+    Array.from({ length: WHALE_COLUMNS }, (_, i) => {
+      const pose = makePose(i);
+      const rig = makeRig(WHALE_CELL_WIDTH, WHALE_CELL_HEIGHT, pose);
+      const point = (x) => {
+        const [px, py] = rig.map(x, 3.0);
+        return [pose.mirror ? WHALE_CELL_WIDTH - px : px, py];
+      };
+      const points = [point(17 - 3.5), point(17 + 3.5)];
+      return pose.mirror ? points.reverse() : points;
+    }),
+  );
+}
+
 export function renderWhaleAtlas(cellWidth = WHALE_CELL_WIDTH, cellHeight = WHALE_CELL_HEIGHT) {
   const rows = WHALE_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: WHALE_COLUMNS }, (_, i) => renderWhaleFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight)),

@@ -93,7 +93,10 @@ struct Drag {
 
 impl ViewState {
     fn new(settings: Settings, snapshot: PetSnapshot, reduced: bool) -> Self {
-        let sprite = Sprite::load(render::character(&snapshot.character));
+        let sprite = Sprite::load(
+            render::character(&snapshot.character),
+            snapshot.growth.level,
+        );
         let motion = render::motion(snapshot.state, sprite.atlas);
         let burst = (motion.fps > 0 && !reduced).then(|| (Instant::now(), motion));
         Self {
@@ -841,8 +844,12 @@ pub(super) fn snapshot(snapshot: PetSnapshot) {
     let now = Instant::now();
     let mut data = view.ivars().state.borrow_mut();
     let spec = render::character(&snapshot.character);
-    if data.sprite.spec.id != spec.id {
-        data.sprite = Sprite::load(spec);
+    let character_changed = data.sprite.spec.id != spec.id;
+    let crown_changed = (snapshot.growth.level == 5) != (data.snapshot.growth.level == 5);
+    if character_changed || crown_changed {
+        data.sprite = Sprite::load(spec, snapshot.growth.level);
+    }
+    if character_changed {
         data.tap_reaction = None;
         data.tap_index = 0;
     }

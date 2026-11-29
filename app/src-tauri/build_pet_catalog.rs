@@ -154,6 +154,15 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
             };
             let path = out.join(format!("pet-{id}.{extension}"));
             fs::write(&path, read_checked(&source_sheet)?)?;
+            let crown = dir.join("crown.png");
+            let crown_sheet = if let Some(source) = real(&crown, &inside, false)? {
+                watch.push(crown);
+                let output = out.join(format!("pet-{id}-crown.png"));
+                fs::write(&output, read_checked(&source)?)?;
+                format!("Some(include_bytes!({output:?}))")
+            } else {
+                "None".to_string()
+            };
             if source == "own" && id == "lensy" && dir.file_name() == Some("lensy".as_ref()) {
                 has_lensy = true;
             }
@@ -176,24 +185,14 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
             let columns = number("columns", 8);
             let width = number("cellWidth", 192);
             let height = number("cellHeight", 208);
-            let anchor = |key: &str, point: &str, x: f64, y: f64| {
-                let custom = &json["anchors"][point];
-                extras["anchors"][key]
+            let badge_y = |point: &str, fallback: f64| {
+                json["anchors"][point]["y"]
                     .as_f64()
-                    .filter(|v| (0.0..208.0).contains(v) && *v != 0.0)
-                    .map_or(
-                        (
-                            custom["x"].as_f64().unwrap_or(x),
-                            custom["y"].as_f64().unwrap_or(y),
-                        ),
-                        |px| (0.5, px / 208.0),
-                    )
+                    .filter(|y| (0.0..=1.0).contains(y))
+                    .unwrap_or(fallback)
             };
-            let head = anchor("hatY", "headTop", 0.5, 0.24);
-            let neck = anchor("neckY", "neck", 0.5, 0.76);
-            let eyes = anchor("eyeY", "eyes", 0.5, 0.52);
-            let right = anchor("", "badgeRight", 0.83, 0.24);
-            let left = anchor("", "badgeLeft", 0.17, 0.26);
+            let right_y = badge_y("badgeRight", 0.24);
+            let left_y = badge_y("badgeLeft", 0.26);
             let pixels = extras["pixelArt"].as_bool().unwrap_or(false);
             let mut tap_clips = String::new();
             if let Some(clips) = extras["tapClips"].as_array() {
@@ -221,7 +220,7 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                 }
             }
             let entry = format!(
-                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}] }}, head: {head:?}, neck: {neck:?}, eyes: {eyes:?}, right: {right:?}, left: {left:?} }},"
+                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}] }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
             );
             entries.push((rank, id, entry));
         }

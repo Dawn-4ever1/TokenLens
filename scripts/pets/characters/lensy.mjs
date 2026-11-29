@@ -1053,6 +1053,23 @@ export const LENSY_STATE_ROWS = [
   }],
 ];
 
+// The crown follows the same rig as the head. Each guide describes both ends
+// of its attachment line in the existing cell's coordinate system.
+export function lensyCrownGuides() {
+  return LENSY_STATE_ROWS.map(([, makePose]) =>
+    Array.from({ length: LENSY_COLUMNS }, (_, i) => {
+      const pose = makePose(i);
+      const rig = makeRig(LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT, pose);
+      const point = (x) => {
+        const [px, py] = rig.mapBody(x, 32.4);
+        return [pose.mirror ? LENSY_CELL_WIDTH - px : px, py];
+      };
+      const points = [point(60 - 8), point(60 + 8)];
+      return pose.mirror ? points.reverse() : points;
+    }),
+  );
+}
+
 export function renderLensyAtlas(cellWidth = LENSY_CELL_WIDTH, cellHeight = LENSY_CELL_HEIGHT) {
   const rows = LENSY_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: LENSY_COLUMNS }, (_, i) =>

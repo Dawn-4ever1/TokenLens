@@ -77,6 +77,7 @@ export interface PetCharacter {
   attribution?: PetAttribution;
   anchors: PetAnchors;
   spritesheetUrl: string;
+  crownSpritesheetUrl?: string;
   tapClips?: readonly PetTapClip[];
   /** Nearest-neighbour upscaling (crisp pixel art). */
   pixelArt?: boolean;
@@ -185,6 +186,7 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
         anchors: mergeAnchors(anchorsFromExtras(raw)),
         pixelArt: Boolean(raw.tokenlens?.pixelArt),
         spritesheetUrl,
+        crownSpritesheetUrl: sheetMap[metaPath.replace(/pet\.json$/, "crown.png")],
       });
     }
     return out;
@@ -202,7 +204,7 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
 
 // Vite resolves missing folders to an empty map, so deleting official/ requires zero code changes.
 const ownMeta = import.meta.glob<PetManifestRaw>("../assets/pets/own/*/pet.json", { eager: true, import: "default" });
-const ownSheets = import.meta.glob<string>("../assets/pets/own/*/spritesheet.{png,webp}", {
+const ownSheets = import.meta.glob<string>("../assets/pets/own/*/{spritesheet.png,spritesheet.webp,crown.png}", {
   eager: true,
   query: "?no-inline",
   import: "default",
@@ -211,7 +213,7 @@ const officialMeta = import.meta.glob<PetManifestRaw>("../assets/pets/official/*
   eager: true,
   import: "default",
 });
-const officialSheets = import.meta.glob<string>("../assets/pets/official/*/spritesheet.{png,webp}", {
+const officialSheets = import.meta.glob<string>("../assets/pets/official/*/{spritesheet.png,spritesheet.webp,crown.png}", {
   eager: true,
   query: "?no-inline",
   import: "default",

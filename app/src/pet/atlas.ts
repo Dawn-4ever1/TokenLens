@@ -111,7 +111,8 @@ export function lookFrameForVector(dx: number, dy: number, spec: AtlasSpec): { r
   if (spec.version < 2 || spec.rows < 11) return null;
   if (Math.hypot(dx, dy) < 2) return null;
   const twoPi = Math.PI * 2;
-  const angle = (Math.atan2(dy, dx) + twoPi) % twoPi;
+  // Start at straight up and advance clockwise, matching the atlas and Mac renderer.
+  const angle = (Math.atan2(dx, -dy) + twoPi) % twoPi;
   const sector = Math.round(angle / (twoPi / 16)) % 16;
   return {
     row: sector < 8 ? ATLAS_ROW.lookA : ATLAS_ROW.lookB,
@@ -122,4 +123,33 @@ export function lookFrameForVector(dx: number, dy: number, spec: AtlasSpec): { r
 /** Body scale grows from 0.92x at Lv.1 to 1.0x at Lv.2+. */
 export function levelBodyScale(level: PetLevel): number {
   return level <= 1 ? 0.92 : 1;
+}
+
+/** A level-five atlas has the same rows and columns as its base art. */
+export function petSpriteUrl(character: PetCharacter, level: PetLevel): string {
+  return (level === 5 && character.crownSpritesheetUrl) || character.spritesheetUrl;
+}
+
+function loadImage(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.decoding = "async";
+    image.onerror = () => resolve(null);
+    image.onload = () => {
+      if (typeof image.decode === "function") void image.decode().then(() => resolve(image), () => resolve(null));
+      else resolve(image);
+    };
+    image.src = url;
+  });
+}
+
+export async function loadPetSprite(character: PetCharacter, url: string) {
+  if (url === character.crownSpritesheetUrl) {
+    const image = await loadImage(url);
+    if (image?.naturalWidth === character.columns * character.cellWidth &&
+        image.naturalHeight === character.rows * character.cellHeight) {
+      return { image, crowned: true };
+    }
+  }
+  return { image: await loadImage(character.spritesheetUrl), crowned: false };
 }

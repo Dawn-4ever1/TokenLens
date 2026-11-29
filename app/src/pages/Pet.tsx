@@ -17,6 +17,8 @@ import {
   ATLAS_ROW,
   detectAtlasSpec,
   frameRect,
+  loadPetSprite,
+  petSpriteUrl,
   type AtlasSpec,
 } from "@/pet/atlas";
 
@@ -54,10 +56,10 @@ const SHOW_STAGE_PREVIEW = import.meta.env.VITE_TOKENLENS_STAGE_PREVIEW === "1";
 
 const LEVEL_MILESTONES: { level: PetLevel; stage: string; minXp: number; look: string }[] = [
   { level: 1, stage: "初见 · 幼苗", minXp: 0, look: "0.92× 体型" },
-  { level: 2, stage: "熟悉 · 学徒", minXp: 400, look: "小嫩芽" },
-  { level: 3, stage: "默契 · 搭档", minXp: 1600, look: "小围巾" },
-  { level: 4, stage: "资深 · 大师", minXp: 4800, look: "小眼镜" },
-  { level: 5, stage: "传奇 · 老友", minXp: 12000, look: "星冠 + 光晕" },
+  { level: 2, stage: "熟悉 · 学徒", minXp: 400, look: "嫩芽徽记" },
+  { level: 3, stage: "默契 · 搭档", minXp: 1600, look: "围巾徽记" },
+  { level: 4, stage: "资深 · 大师", minXp: 4800, look: "眼镜徽记" },
+  { level: 5, stage: "传奇 · 老友", minXp: 12000, look: "戴星冠 + 光晕" },
 ];
 
 /** Shown in the preview until the real growth read arrives. */
@@ -447,6 +449,8 @@ function PreviewStage({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const schedulerRef = useRef<PetScheduler | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
+  const crownedRef = useRef(false);
+  const spriteUrl = petSpriteUrl(character, level);
   const paintCenterRef = useRef<SpriteCenter | undefined>(undefined);
   const specRef = useRef<AtlasSpec>(detectAtlasSpec(character));
   const tapIndexRef = useRef(0);
@@ -511,6 +515,7 @@ function PreviewStage({
         col,
         state: previewState,
         level,
+        crowned: crownedRef.current,
         badges: previewSnapshot.badges,
         sparkle,
         previewCenter: paintCenterRef.current ?? { x: 0.5, y: 0.56 },
@@ -519,6 +524,7 @@ function PreviewStage({
       canvas.dataset.previewRow = String(row);
       canvas.dataset.previewCol = String(col);
       canvas.dataset.previewLoaded = String(imageRef.current !== null);
+      canvas.dataset.previewCrowned = String(crownedRef.current);
     },
     [character, level, previewSnapshot.badges, previewState],
   );
@@ -544,28 +550,24 @@ function PreviewStage({
     };
   }, []);
 
+  useEffect(() => { tapIndexRef.current = 0; }, [character.id]);
+
   useEffect(() => {
     let alive = true;
     specRef.current = detectAtlasSpec(character);
     imageRef.current = null;
+    crownedRef.current = false;
     paintCenterRef.current = undefined;
-    tapIndexRef.current = 0;
-    const img = new Image();
-    img.decoding = "async";
-    const done = () => {
-      if (!alive) return;
-      imageRef.current = img;
-      specRef.current = detectAtlasSpec(character, img.naturalWidth, img.naturalHeight);
-      paintCenterRef.current = measurePreviewCenter(img, specRef.current);
+    void loadPetSprite(character, spriteUrl).then(({ image, crowned }) => {
+      if (!alive || !image) return;
+      imageRef.current = image;
+      crownedRef.current = crowned;
+      specRef.current = detectAtlasSpec(character, image.naturalWidth, image.naturalHeight);
+      paintCenterRef.current = measurePreviewCenter(image, specRef.current);
       schedulerRef.current?.redraw();
-    };
-    img.onload = () => {
-      if (typeof img.decode === "function") img.decode().then(done, done);
-      else done();
-    };
-    img.src = character.spritesheetUrl;
+    });
     return () => { alive = false; };
-  }, [character]);
+  }, [character, spriteUrl]);
 
   useEffect(() => {
     schedulerRef.current?.setState(previewState, specRef.current, {

@@ -78,3 +78,11 @@ with Pillow installed. Each input is checked against its SHA-256 before conversi
 The Clawd Core animation table is in the signed Claude 6.28899.6 macOS app's renderer assets.
 The Codey file and rights information are listed in the pet artwork notice. Application builds use only the shipped atlases.
 \nClawd appends nine tap clips after the twelve standard rows. Each clip records the first row, frame count and source frame rate in `tokenlens.tapClips`. Extra cells repeat the final frame for packing and are excluded from playback.\n
+### Level 5 crowns
+
+Run `python3 scripts/pets/generate-crowns.py` after generating or replacing base art
+(Pillow 12+ and Node installed). The four `crown.png` files share the normal
+sheets' cell sizes, row order, and timings. The vector pets use their drawing rigs
+to locate the crown. Clawd's roll uses authored angles for each pose, and the
+upstream sheets use the visible head edge. The generator checks physical contact
+in every cell. Keep the base and crown sheets together when replacing artwork.

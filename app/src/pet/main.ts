@@ -2,7 +2,7 @@ import "./pet.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { PetSnapshot } from "../lib/types";
-import { detectAtlasSpec, lookFrameForVector, type AtlasSpec } from "./atlas";
+import { detectAtlasSpec, loadPetSprite, lookFrameForVector, petSpriteUrl, type AtlasSpec } from "./atlas";
 import { getPetCatalog, resolvePetCharacter, type PetCharacter } from "./catalog";
 import {
   BUBBLE_DURATION_MS,
@@ -74,7 +74,8 @@ function boot(): void {
   let character: PetCharacter = resolvePetCharacter(snapshot.character);
   let spec: AtlasSpec = detectAtlasSpec(character);
   let currentImage: HTMLImageElement | null = null;
-  let loadedUrl: string | null = null;
+  let requestedUrl: string | null = null;
+  let crowned = false;
   let loadToken = 0;
   let lastBox: CharacterBox = { x: 20, y: 58, w: 96, h: 104 };
   let tapIndex = 0;
@@ -110,6 +111,7 @@ function boot(): void {
       col,
       state: snapshot.state,
       level: snapshot.growth.level,
+      crowned,
       badges: snapshot.badges,
       sparkle,
     });
@@ -117,6 +119,7 @@ function boot(): void {
       state: snapshot.state,
       character: character.id,
       level: String(snapshot.growth.level),
+      crowned: String(crowned),
       row: String(row),
       col: String(col),
       quotaWarn: String(snapshot.badges.quotaWarn),
@@ -190,41 +193,31 @@ function boot(): void {
     hoverEl.hidden = false;
   };
 
-  /** Decodes only the active character's spritesheet and discards the previous reference. */
+  /** Decode only the current look. Ignore any load that finished after a switch. */
   const loadCharacterImage = (nextChar: PetCharacter): void => {
-    if (loadedUrl === nextChar.spritesheetUrl && currentImage) {
-      spec = detectAtlasSpec(nextChar, currentImage.naturalWidth, currentImage.naturalHeight);
-      return;
-    }
+    const url = petSpriteUrl(nextChar, snapshot.growth.level);
+    if (requestedUrl === url) return;
     const token = ++loadToken;
-    if (loadedUrl !== nextChar.spritesheetUrl) tapIndex = 0;
-    loadedUrl = nextChar.spritesheetUrl;
+    requestedUrl = url;
     currentImage = null;
+    crowned = false;
     spec = detectAtlasSpec(nextChar);
-
-    const img = new Image();
-    img.decoding = "async";
-    const finalize = (): void => {
+    void loadPetSprite(nextChar, url).then(({ image, crowned: wearingCrown }) => {
       if (token !== loadToken) return;
-      currentImage = img;
-      spec = detectAtlasSpec(nextChar, img.naturalWidth, img.naturalHeight);
+      currentImage = image;
+      crowned = wearingCrown;
+      if (image) spec = detectAtlasSpec(nextChar, image.naturalWidth, image.naturalHeight);
       scheduler.redraw();
-    };
-    img.onload = () => {
-      if (typeof img.decode === "function") {
-        img.decode().then(finalize, finalize);
-      } else {
-        finalize();
-      }
-    };
-    img.src = nextChar.spritesheetUrl;
+    });
   };
 
   const applySnapshot = (next: PetSnapshot): void => {
     const isFreshUpdate = next.generatedAt !== lastGeneratedAt;
     lastGeneratedAt = next.generatedAt;
     snapshot = next;
-    character = resolvePetCharacter(next.character);
+    const nextCharacter = resolvePetCharacter(next.character);
+    if (nextCharacter.id !== character.id) tapIndex = 0;
+    character = nextCharacter;
 
     root.dataset.clickThrough = String(next.clickThrough);
     root.dataset.size = next.size;

@@ -70,12 +70,10 @@ pub(super) struct CharacterSpec {
     pub id: &'static str,
     pub name: &'static str,
     sheet: &'static [u8],
+    crown_sheet: Option<&'static [u8]>,
     atlas: Atlas,
-    head: Point,
-    neck: Point,
-    eyes: Point,
-    right: Point,
-    left: Point,
+    right_y: f64,
+    left_y: f64,
 }
 
 include!(concat!(env!("OUT_DIR"), "/pet_catalog.rs"));
@@ -97,16 +95,26 @@ pub(super) struct Sprite {
     pub atlas: Atlas,
     image: Option<objc2::rc::Retained<CGImage>>,
     cropped: Option<(Frame, CFRetained<CGImage>)>,
+    crowned: bool,
 }
 
 impl Sprite {
-    pub(super) fn load(spec: &'static CharacterSpec) -> Self {
-        let image = NSBitmapImageRep::initWithData(
-            NSBitmapImageRep::alloc(),
-            &NSData::with_bytes(spec.sheet),
-        )
-        .and_then(|rep| rep.CGImage());
+    pub(super) fn load(spec: &'static CharacterSpec, level: u8) -> Self {
+        let decode = |sheet| {
+            NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &NSData::with_bytes(sheet))
+                .and_then(|rep| rep.CGImage())
+        };
         let mut atlas = spec.atlas;
+        let crown = if level == 5 {
+            spec.crown_sheet.and_then(decode).filter(|image| {
+                atlas.columns.checked_mul(atlas.width) == Some(CGImage::width(Some(image)))
+                    && atlas.rows.checked_mul(atlas.height) == Some(CGImage::height(Some(image)))
+            })
+        } else {
+            None
+        };
+        let crowned = crown.is_some();
+        let image = crown.or_else(|| decode(spec.sheet));
         if let Some(image) = &image {
             let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
             atlas.width = (w / atlas.columns).max(1);
@@ -125,6 +133,7 @@ impl Sprite {
             atlas,
             image,
             cropped: None,
+            crowned,
         }
     }
 
@@ -259,12 +268,15 @@ pub(super) fn motion(state: State, atlas: Atlas) -> Motion {
     Motion { row, fps, millis }
 }
 
+// Keep the complete sprite cell between the two side gutters.
+const GUTTER_RATIO: f64 = 0.17;
+
 pub(super) fn body(size: CGSize, atlas: Atlas, level: u8) -> CGRect {
     let scale = if level <= 1 { 0.92 } else { 1.0 };
     let aspect = atlas.width as f64 / atlas.height as f64;
     let h = (size.height * 0.62)
         .max(24.0)
-        .min((size.width * 0.78).max(24.0) / aspect)
+        .min(size.width * (1. - 2. * GUTTER_RATIO) / aspect)
         * scale;
     let w = h * aspect;
     rect((size.width - w) / 2.0, size.height - 6.0 - h, w, h)
@@ -488,6 +500,98 @@ fn popover(c: &Canvas<'_>, size: CGSize, s: &PetSnapshot, content: Popover<'_>, 
     }
 }
 
+fn growth_badge(c: &Canvas<'_>, center: Point, radius: f64, level: u8) {
+    if level <= 1 {
+        return;
+    }
+    let rim = if level >= 5 { 0xf5bd38 } else { 0xad9e89 };
+    c.disc(center, radius, (0x28231f, 1.), Some((rim, 1.1)));
+    let u = radius / 26.;
+    let at = |(x, y), dx, dy| (x + dx * u, y + dy * u);
+    let polygon = |p, shape: &[(f64, f64)], color, edge, width| {
+        c.begin(at(p, shape[0].0, shape[0].1));
+        for &(x, y) in &shape[1..] {
+            c.line(at(p, x, y));
+        }
+        c.finish(color, edge, width);
+    };
+    match level {
+        2 => {
+            for (color, width) in [
+                (0x2b4d25, (3.2 * u).max(2.)),
+                (0x62b554, (1.8 * u).max(1.2)),
+            ] {
+                c.begin(at(center, 0., 9.));
+                c.quad(at(center, -1., 0.), at(center, 0., -6.));
+                c.stroke(color, width);
+                CGContext::stroke_path(c.0);
+            }
+            for d in [-1., 1.] {
+                c.begin(at(center, 0., -3.));
+                c.quad(at(center, d * 10., -11.), at(center, d * 12., -2.));
+                c.quad(at(center, d * 5., 1.), at(center, 0., -3.));
+                c.finish(0x5cbf4e, 0x254a20, (1.4 * u).max(1.));
+            }
+        }
+        3 => {
+            let p = at(center, 0., -4.5);
+            let lw = (1.4 * u).max(1.);
+            polygon(
+                p,
+                &[(8., 2.5), (17., 3.5), (14., 17.5), (6., 15.5)],
+                0xc84630,
+                0x5c1b10,
+                lw,
+            );
+            polygon(
+                p,
+                &[(-22., -4.5), (22., -4.5), (22., 4.5), (-22., 4.5)],
+                0xe0583c,
+                0x5c1b10,
+                lw,
+            );
+            c.fill_rect(rect(p.0 - 10. * u, p.1 - 3. * u, 4. * u, 6. * u), 0xf9d69b);
+            c.fill_rect(rect(p.0 + 8. * u, p.1 + 9.5 * u, 7. * u, 2.5 * u), 0xf9d69b);
+        }
+        4 => {
+            let p = center;
+            for dx in [-11.5, 11.5] {
+                c.disc(
+                    at(p, dx, 0.),
+                    9. * u,
+                    (0x526471, 1.),
+                    Some((0xe2edf2, (2.2 * u).max(1.5))),
+                );
+                c.disc(at(p, dx - 3., -3.), 2. * u, (0xffffff, 0.72), None);
+            }
+            c.begin(at(p, -2.5, 0.));
+            c.line(at(p, 2.5, 0.));
+            c.stroke(0xe2edf2, (2. * u).max(1.5));
+            CGContext::stroke_path(c.0);
+        }
+        5.. => {
+            let crown = at(center, 0., 5.);
+            polygon(
+                crown,
+                &[
+                    (-14., 3.),
+                    (-16., -9.),
+                    (-6., -3.),
+                    (0., -13.),
+                    (6., -3.),
+                    (16., -9.),
+                    (14., 3.),
+                ],
+                0xf5bd38,
+                0x7a4f0a,
+                (1.6 * u).max(1.2),
+            );
+            c.disc(at(crown, 0., -1.5), 2.2 * u, (0xfff5d6, 1.), None);
+        }
+        _ => {}
+    }
+}
+
 pub(super) struct Scene<'a> {
     pub snapshot: &'a PetSnapshot,
     pub frame: Frame,
@@ -553,99 +657,22 @@ pub(super) fn draw(cg: &CGContext, size: CGSize, sprite: &mut Sprite, scene: Sce
     }
 
     let spec = sprite.spec;
-    let sleep_drop = if s.state == State::Sleeping && sprite.atlas.sleep {
-        0.08
-    } else {
-        0.0
-    };
-    let at = |(x, y), dx, dy| (x + dx * u, y + dy * u);
-    let head = pt((spec.head.0, spec.head.1 + sleep_drop));
-    let polygon = |p, shape: &[(f64, f64)], color, edge, width| {
-        c.begin(at(p, shape[0].0, shape[0].1));
-        for &(x, y) in &shape[1..] {
-            c.line(at(p, x, y));
-        }
-        c.finish(color, edge, width);
-    };
-    match level {
-        2 => {
-            for (color, width) in [
-                (0x2b4d25, (3.2 * u).max(2.)),
-                (0x62b554, (1.8 * u).max(1.2)),
-            ] {
-                c.begin(at(head, 0., 4.));
-                c.quad(at(head, -1., -5.), at(head, 0., -11.));
-                c.stroke(color, width);
-                CGContext::stroke_path(c.0);
-            }
-            for d in [-1., 1.] {
-                c.begin(at(head, 0., -8.));
-                c.quad(at(head, d * 10., -16.), at(head, d * 12., -7.));
-                c.quad(at(head, d * 5., -4.), at(head, 0., -8.));
-                c.finish(0x5cbf4e, 0x254a20, (1.4 * u).max(1.));
-            }
-        }
-        3 => {
-            let p = pt(spec.neck);
-            let lw = (1.4 * u).max(1.);
-            polygon(
-                p,
-                &[(8., 2.5), (17., 3.5), (14., 17.5), (6., 15.5)],
-                0xc84630,
-                0x5c1b10,
-                lw,
-            );
-            polygon(
-                p,
-                &[(-22., -4.5), (22., -4.5), (22., 4.5), (-22., 4.5)],
-                0xe0583c,
-                0x5c1b10,
-                lw,
-            );
-            c.fill_rect(rect(p.0 - 10. * u, p.1 - 3. * u, 4. * u, 6. * u), 0xf9d69b);
-            c.fill_rect(rect(p.0 + 8. * u, p.1 + 9.5 * u, 7. * u, 2.5 * u), 0xf9d69b);
-        }
-        4 => {
-            let p = pt(spec.eyes);
-            for dx in [-11.5, 11.5] {
-                c.disc(
-                    at(p, dx, 0.),
-                    9. * u,
-                    (0xebf8ff, 0.28),
-                    Some((0x26201b, (2.2 * u).max(1.5))),
-                );
-                c.disc(at(p, dx - 3., -3.), 2. * u, (0xffffff, 0.72), None);
-            }
-            c.begin(at(p, -2.5, 0.));
-            c.line(at(p, 2.5, 0.));
-            c.stroke(0x26201b, (2. * u).max(1.5));
-            CGContext::stroke_path(c.0);
-        }
-        5.. => {
-            polygon(
-                head,
-                &[
-                    (-14., 3.),
-                    (-16., -9.),
-                    (-6., -3.),
-                    (0., -13.),
-                    (6., -3.),
-                    (16., -9.),
-                    (14., 3.),
-                ],
-                0xf5bd38,
-                0x7a4f0a,
-                (1.6 * u).max(1.2),
-            );
-            c.disc(at(head, 0., -1.5), 2.2 * u, (0xfff5d6, 1.), None);
-        }
-        _ => {}
+    let gutter = size.width * GUTTER_RATIO;
+    let marker_u = gutter / 26.;
+    if !sprite.crowned {
+        growth_badge(
+            &c,
+            (gutter / 2., b.origin.y + h - gutter / 2.),
+            gutter * 0.39,
+            level,
+        );
     }
-    let right = pt(spec.right);
+    let at = |(x, y), dx, dy| (x + dx * marker_u, y + dy * marker_u);
+    let right = (size.width - gutter / 2., b.origin.y + h * spec.right_y);
     if s.state == State::Sleeping {
-        for (letter, dx, dy, sz) in [("z", -4., 4., 11.), ("Z", 6., -6., 14.)] {
+        for (letter, dx, dy, sz) in [("z", -3., 4., 10.), ("Z", 3., -6., 13.)] {
             let (x, y) = at(right, dx, dy);
-            let label = text(letter, (sz * u).round(), 0xf7f2e7, true, true);
+            let label = text(letter, (sz * marker_u).round(), 0xf7f2e7, true, true);
             let size = label.size();
             label.drawAtPoint(CGPoint::new(x - size.width / 2., y - size.height / 2.));
         }
@@ -654,39 +681,50 @@ pub(super) fn draw(cg: &CGContext, size: CGSize, sprite: &mut Sprite, scene: Sce
         c.begin(at(p, 0., -9.));
         c.bezier(at(p, 7., 0.), at(p, 7., 8.), at(p, 0., 8.));
         c.bezier(at(p, -7., 8.), at(p, -7., 0.), at(p, 0., -9.));
-        c.finish(0x52b6f5, 0x194366, (1.5 * u).max(1.2));
-        c.disc(at(p, -2., 2.), 1.8 * u, (0xe8f7ff, 1.), None);
+        c.finish(0x52b6f5, 0x194366, (1.5 * marker_u).max(1.2));
+        c.disc(at(p, -2., 2.), 1.8 * marker_u, (0xe8f7ff, 1.), None);
     }
-    let left = pt(spec.left);
+    let left = (gutter / 2., b.origin.y + h * spec.left_y);
     if s.badges.paused || s.state == State::Paused {
         c.disc(
             left,
-            9.5 * u,
+            9.5 * marker_u,
             (0x2b2622, 1.),
-            Some((0xf6f1e7, (1.5 * u).max(1.2))),
+            Some((0xf6f1e7, (1.5 * marker_u).max(1.2))),
         );
         for dx in [-3.6, 1.1] {
             c.fill_rect(
-                rect(left.0 + dx * u, left.1 - 4.2 * u, 2.5 * u, 8.4 * u),
+                rect(
+                    left.0 + dx * marker_u,
+                    left.1 - 4.2 * marker_u,
+                    2.5 * marker_u,
+                    8.4 * marker_u,
+                ),
                 0xf6f1e7,
             );
         }
     } else if s.badges.offline {
         c.disc(
             left,
-            9.5 * u,
+            9.5 * marker_u,
             (0x3c2a14, 1.),
-            Some((0xf3b04c, (1.6 * u).max(1.2))),
+            Some((0xf3b04c, (1.6 * marker_u).max(1.2))),
         );
-        c.stroke(0xf3b04c, (1.8 * u).max(1.4));
+        c.stroke(0xf3b04c, (1.8 * marker_u).max(1.4));
         CGContext::stroke_ellipse_in_rect(
             c.0,
-            rect(left.0 - 4. * u, left.1 - 4. * u, 8. * u, 8. * u),
+            rect(
+                left.0 - 4. * marker_u,
+                left.1 - 4. * marker_u,
+                8. * marker_u,
+                8. * marker_u,
+            ),
         );
         c.begin(at(left, -5., 5.));
         c.line(at(left, 5., -5.));
         CGContext::stroke_path(c.0);
     }
+    let at = |(x, y), dx, dy| (x + dx * u, y + dy * u);
     if scene.sparkle {
         for (fx, fy, r) in [(0.25, 0.07, 5.5), (0.75, 0.07, 6.2), (0.5, 0.01, 4.8)] {
             let p = pt((fx, fy));
@@ -775,7 +813,7 @@ pub(super) fn review(dir: &std::path::Path) -> std::io::Result<()> {
             let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(&cg, true);
             let old = NSGraphicsContext::currentContext();
             NSGraphicsContext::setCurrentContext(Some(&graphics));
-            let mut sprite = Sprite::load(character(&s.character));
+            let mut sprite = Sprite::load(character(&s.character), s.growth.level);
             if sprite.image.is_none() {
                 return Err(std::io::Error::other("decode review character"));
             }
@@ -892,6 +930,43 @@ mod build_pet_catalog;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_crown_loads_at_level_five_with_the_original_frame_grid() {
+        for spec in catalog() {
+            let base = Sprite::load(spec, 4);
+            let level_five = Sprite::load(spec, 5);
+            assert!(base.image.is_some(), "{}", spec.id);
+            assert!(!base.crowned);
+            assert_eq!(
+                level_five.crowned,
+                spec.crown_sheet.is_some(),
+                "{}",
+                spec.id
+            );
+            assert_eq!(level_five.atlas.rows, base.atlas.rows, "{}", spec.id);
+            assert_eq!(level_five.atlas.width, base.atlas.width, "{}", spec.id);
+            assert_eq!(level_five.atlas.height, base.atlas.height, "{}", spec.id);
+        }
+        assert!(Sprite::load(character("lensy"), 5).crowned);
+    }
+
+    #[test]
+    fn sprite_cells_leave_room_for_growth_and_status_in_all_sizes() {
+        for character in catalog() {
+            for size in [Size::Small, Size::Medium, Size::Large] {
+                let (width, height) = size.dimensions();
+                let gutter = width * GUTTER_RATIO;
+                let badge_edge = gutter * (0.5 + 0.39) + 1.1 / 2.;
+                for level in 1..=5 {
+                    let cell = body(CGSize::new(width, height), character.atlas, level);
+                    assert!(cell.origin.x > badge_edge, "{} {size:?}", character.id);
+                    assert!(cell.origin.x + cell.size.width < width - badge_edge);
+                    assert!(cell.origin.y >= 0. && cell.origin.y + cell.size.height < height);
+                }
+            }
+        }
+    }
 
     #[test]
     fn rows_rates_and_bursts_match_the_atlas_contract() {
