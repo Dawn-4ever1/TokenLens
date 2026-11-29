@@ -183,6 +183,11 @@ fn sum(lines: &[Value], sync: &str, field: &str) -> u64 {
 
 #[test]
 fn upload_restart_and_revoke() {
+    let time_zone = tokenlens_server::DEFAULT_TIME_ZONE;
+    // The oldest fixture starts one minute before the first write.
+    let first_day = (chrono::Utc::now() - chrono::Duration::minutes(1))
+        .with_timezone(&time_zone)
+        .date_naive();
     let server = Server::start();
     let paired = credentials::claim(
         &UreqTransport::new(),
@@ -270,12 +275,12 @@ fn upload_restart_and_revoke() {
         conn.count("SELECT CAST(round(sum(credits) * 100) AS INTEGER) FROM usage_events"),
         75
     );
-    let today = chrono::Local::now().date_naive().to_string();
+    let last_day = chrono::Utc::now().with_timezone(&time_zone).date_naive();
     let transport = UreqTransport::new();
     let summary = transport
         .get(
             &format!(
-                "{}/api/dashboard/summary?from={today}&to={today}",
+                "{}/api/dashboard/summary?from={first_day}&to={last_day}",
                 server.base
             ),
             Some(&paired.read_token),
