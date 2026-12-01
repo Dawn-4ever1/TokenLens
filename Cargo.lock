@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "collector"
-version = "0.5.43"
+version = "0.5.44"
 dependencies = [
  "chrono",
  "clap",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "collector-core"
-version = "0.5.43"
+version = "0.5.44"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -5826,7 +5826,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenlens-app"
-version = "0.5.43"
+version = "0.5.44"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5846,6 +5846,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "raw-window-handle",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

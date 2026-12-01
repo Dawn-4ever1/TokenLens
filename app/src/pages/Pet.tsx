@@ -36,7 +36,6 @@ const PET_STATES: { key: PetState; label: string; hint: string }[] = [
   { key: "paused", label: "暂停", hint: "后台采集已暂停" },
 ];
 import {
-  DEFAULT_FALLBACK_PET_ID,
   getPetCatalog,
   hasOfficialCharacters,
   resolvePetCharacter,
@@ -333,7 +332,7 @@ export function Pet() {
                 <div title={item.subtitle} className="mt-0.5 line-clamp-1 min-h-4 whitespace-pre-wrap break-words text-[11px] text-ink-3">{item.subtitle}</div>
                 <div className="mt-2 flex flex-wrap gap-1">
                   <Badge tone={item.source === "own" ? "primary" : "neutral"}>
-                    {item.source === "custom" ? "自定义" : item.source === "own" ? "自有" : item.attribution?.kind === "upstream" ? "原版形象" : "致敬形象"}
+                    {item.source === "custom" ? "自定义" : item.source === "own" ? "原创形象" : item.attribution?.kind === "upstream" ? "原版形象" : "致敬形象"}
                   </Badge>
                   {item.placeholder && <Badge tone="neutral">占位图</Badge>}
                 </div>
@@ -344,7 +343,7 @@ export function Pet() {
         <p data-testid="pet-attribution" className="mt-3 text-xs leading-5 text-ink-3">
           {showAttribution
             ? OFFICIAL_ATTRIBUTION_TEXT
-            : `当前仅包含 TokenLens 自有形象（如「${DEFAULT_FALLBACK_PET_ID === "lensy" ? "小镜" : DEFAULT_FALLBACK_PET_ID}」，MIT 许可）。`}
+            : "本版本内置的宠物均为原创形象。"}
         </p>
       </Card>
 

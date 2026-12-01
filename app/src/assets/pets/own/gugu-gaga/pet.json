@@ -1,0 +1,11 @@
+{
+  "id": "gugu-gaga",
+  "displayName": "咕咕嘎嘎",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.webp",
+  "cellWidth": 192,
+  "cellHeight": 208,
+  "tokenlens": {
+    "frameCounts": [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8]
+  }
+}

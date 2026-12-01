@@ -13,10 +13,11 @@
     <link rel="canonical" href="https://tokenlens.online/">
     <link rel="icon" type="image/svg+xml" href="/assets/tokenlens.svg">
     <link rel="preload" href="/assets/overview.webp" as="image" type="image/webp">
-    <link rel="stylesheet" href="/assets/site.css">
+    <link rel="stylesheet" href="/assets/site.css?v=page-field-1">
     <title>TokenLens · 看清 AI 编程的 Token 用量</title>
   </head>
-  <body>
+  <body class="product-page">
+    <canvas data-hero-field aria-hidden="true"></canvas>
     <a class="skip-link" href="#main">跳到主要内容</a>
     <svg class="svg-definitions" aria-hidden="true">
       <defs>
@@ -52,26 +53,28 @@
     </header>
 
     <main id="main">
-      <section class="hero container" aria-labelledby="hero-title">
-        <div class="hero-content">
-          <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span>为 AI 编程而生 · 开源桌面应用</p>
-          <h1 id="hero-title">看清 Token<br>究竟<span class="hero-highlight">花在哪里。</span></h1>
-          <p class="hero-copy">每一种工具、每一台电脑、每一次会话的 AI 用量，都放进一个清晰的看板。<br class="desktop-break">从总览到每一轮，让消耗不再只是一个总数。</p>
-          <div class="actions download-actions">
-            {{HERO_DOWNLOAD_BUTTONS}}
+      <section class="hero-stage" aria-labelledby="hero-title">
+        <div class="hero container">
+          <div class="hero-content">
+            <p class="eyebrow"><span class="status-dot" aria-hidden="true"></span>为 AI 编程而生 · 开源桌面应用</p>
+            <h1 id="hero-title">看清 Token<br>究竟<span class="hero-highlight">花在哪里。</span></h1>
+            <p class="hero-copy">每一种工具、每一台电脑、每一次会话的 AI 用量，都放进一个清晰的看板。<br class="desktop-break">从总览到每一轮，让消耗不再只是一个总数。</p>
+            <div class="actions download-actions">
+              {{HERO_DOWNLOAD_BUTTONS}}
+            </div>
+            <ul class="hero-note" aria-label="产品特点">
+              <li>本机使用，无需注册</li>
+              <li>Mac 与 Windows</li>
+              <li>MIT 开源</li>
+            </ul>
           </div>
-          <ul class="hero-note" aria-label="产品特点">
-            <li>本机使用，无需注册</li>
-            <li>Mac 与 Windows</li>
-            <li>MIT 开源</li>
-          </ul>
-        </div>
-        <div class="hero-visual">
-          <div class="hero-art" aria-hidden="true"></div>
-          <a class="product-shot hero-shot" href="#showcase" aria-label="查看 TokenLens 产品界面与功能">
-            <img src="/assets/overview.webp" alt="TokenLens 深色总览界面，展示 Tokens、成本、缓存命中率、会话、工具与模型分布和趋势。数字均为演示数据。" width="1600" height="1111" fetchpriority="high">
-          </a>
-          <p class="preview-caption"><span class="caption-dot" aria-hidden="true"></span>界面示意，数据为虚构<span class="caption-divider" aria-hidden="true">/</span>支持浅色与深色模式</p>
+          <div class="hero-visual">
+            <div class="hero-art" aria-hidden="true"></div>
+            <a class="product-shot hero-shot" href="#showcase" aria-label="查看 TokenLens 产品界面与功能">
+              <img src="/assets/overview.webp" alt="TokenLens 深色总览界面，展示 Tokens、成本、缓存命中率、会话、工具与模型分布和趋势。数字均为演示数据。" width="1600" height="1111" fetchpriority="high">
+            </a>
+            <p class="preview-caption"><span class="caption-dot" aria-hidden="true"></span>界面示意，数据为虚构<span class="caption-divider" aria-hidden="true">/</span>支持浅色与深色模式</p>
+          </div>
         </div>
       </section>
 
@@ -342,5 +345,6 @@
       </div>
       <div class="container footer-bottom"><span>© 2026 TokenLens · Dawn-4ever1</span><span>无追踪脚本 · 无 Cookie · 无第三方资源</span></div>
     </footer>
+    <script>{{HERO_FIELD_JS}}</script>
   </body>
 </html>

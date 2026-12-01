@@ -1,6 +1,6 @@
 [package]
 name = "tokenlens-app"
-version = "0.5.43"
+version = "0.5.44"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -25,6 +25,7 @@ getrandom = "0.4"
 iana-time-zone = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

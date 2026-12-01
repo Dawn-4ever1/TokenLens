@@ -116,7 +116,7 @@ export const app = {
   revokeDevice: (deviceId: string) => call<AppStatus>("revoke_device", { deviceId }),
   updateStatus: () => call<UpdateStatus>("update_status"),
   checkUpdate: () => call<UpdateStatus>("check_update"),
-  installUpdate: () => call<UpdateStatus>("install_update"),
+  installUpdate: (expectedVersion: string) => call<UpdateStatus>("install_update", { expectedVersion }),
   setAutoCheckUpdates: (enabled: boolean) => call<UpdateStatus>("set_auto_check_updates", { enabled }),
   /** Local files only: no request leaves this computer (D082). */
   subscriptionQuotas: () => call<Quotas>("subscription_quotas"),

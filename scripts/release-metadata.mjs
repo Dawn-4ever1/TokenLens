@@ -79,10 +79,20 @@ export function updateNotes(body) {
   return text;
 }
 
-export function createReleaseMetadata({ tag, repository, assetsDir, notes, pubDate, publicKey }) {
+// The tokenlens.online mirror rejects anything larger, then keeps serving the
+// previous version with no visible error. Read its limit from the server
+// source so the two cannot drift apart.
+export function mirrorAssetLimit(source) {
+  const match = /^pub const MAX_ASSET_BYTES: usize = (\d+) \* 1024 \* 1024;$/m.exec(source);
+  if (!match) throw new Error("Cannot read MAX_ASSET_BYTES from server/src/release_mirror.rs");
+  return Number(match[1]) * 1024 * 1024;
+}
+
+export function createReleaseMetadata({ tag, repository, assetsDir, notes, pubDate, publicKey, maxAssetBytes }) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Expected a stable vX.Y.Z tag");
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("Invalid repository");
   if (typeof notes !== "string" || !notes.trim()) throw new Error("Release notes are missing");
+  if (!Number.isSafeInteger(maxAssetBytes) || maxAssetBytes <= 0) throw new Error("Invalid mirror asset size limit");
   if (typeof pubDate !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(pubDate) || Number.isNaN(Date.parse(pubDate))) {
     throw new Error("Invalid publication date");
   }
@@ -95,6 +105,9 @@ export function createReleaseMetadata({ tag, repository, assetsDir, notes, pubDa
   for (const name of expected) {
     const stat = statSync(join(assetsDir, name));
     if (!stat.isFile() || stat.size === 0) throw new Error(`Empty or invalid Release asset: ${name}`);
+    if (stat.size > maxAssetBytes) {
+      throw new Error(`${name} is ${stat.size} bytes, over the ${maxAssetBytes}-byte tokenlens.online mirror limit; raise MAX_ASSET_BYTES in server/src/release_mirror.rs and deploy the server first`);
+    }
   }
   const platform = (file) => {
     const signature = readFileSync(join(assetsDir, `${file}.sig`), "utf8").trim();
@@ -127,7 +140,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!tag || !repository || !assetsDir || !notesFile) throw new Error("usage: node scripts/release-metadata.mjs <tag> <owner/repo> <assets-dir> <notes-file>");
     const config = JSON.parse(readFileSync(new URL("../app/src-tauri/tauri.conf.json", import.meta.url), "utf8"));
     if (`v${config.version}` !== tag) throw new Error("Tag differs from the app version");
-    const result = createReleaseMetadata({ tag, repository, assetsDir, notes: readFileSync(notesFile, "utf8"), pubDate: new Date().toISOString(), publicKey: config.plugins?.updater?.pubkey });
+    const maxAssetBytes = mirrorAssetLimit(readFileSync(new URL("../server/src/release_mirror.rs", import.meta.url), "utf8"));
+    const result = createReleaseMetadata({ tag, repository, assetsDir, notes: readFileSync(notesFile, "utf8"), pubDate: new Date().toISOString(), publicKey: config.plugins?.updater?.pubkey, maxAssetBytes });
     writeFileSync(join(assetsDir, "latest.json"), result.latest);
     writeFileSync(join(assetsDir, "SHA256SUMS.txt"), result.sums);
     console.log(`Verified both updater signatures; generated latest.json and SHA256SUMS.txt for ${tag}`);

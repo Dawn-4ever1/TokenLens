@@ -19,6 +19,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CHECK_ERROR: &str = "暂时连不上更新服务，请稍后再试";
+const MIRROR_BEHIND: &str = "更新源尚未同步到此版本，请稍后重试";
 const DOWNLOAD_ERROR: &str = "更新包没能下载完成，请稍后重试";
 const GITHUB_ORIGIN: &str = "https://github.com";
 const MIRROR_ORIGIN: &str = "https://tokenlens.online";
@@ -429,11 +430,106 @@ where
     }
 }
 
-async fn check(app: &AppHandle, automatic: bool) -> UpdateStatus {
+#[derive(Clone, Copy)]
+enum CheckRequest<'a> {
+    Automatic,
+    Manual,
+    Install(&'a str),
+}
+
+async fn latest_candidate(app: &AppHandle) -> Result<(Source, Option<UpdateCandidate>), ()> {
+    for address in [GITHUB_MANIFEST, MIRROR_MANIFEST] {
+        let endpoint = Url::parse(address).expect("compiled update endpoint");
+        let source = manifest_source(&endpoint).expect("compiled update source");
+        let Ok(updater) = app
+            .updater_builder()
+            .timeout(CHECK_TIMEOUT)
+            .endpoints(vec![endpoint])
+            .and_then(|builder| builder.build())
+        else {
+            continue;
+        };
+        match updater.check().await {
+            Ok(None) => return Ok((source, None)),
+            Ok(Some(update)) => {
+                if let Some(candidate) = UpdateCandidate::new(update).filter(|c| c.source == source)
+                {
+                    return Ok((source, Some(candidate)));
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    Err(())
+}
+
+fn finish_check(
+    inner: &mut Inner,
+    request: CheckRequest<'_>,
+    result: Result<(Source, Option<UpdateCandidate>), ()>,
+) -> Option<UpdateCandidate> {
+    let expected = match request {
+        CheckRequest::Install(version) => Some(version),
+        _ => None,
+    };
+    match result {
+        Ok((_, Some(candidate))) => {
+            let fresh = &candidate.update.version;
+            // A lagging mirror must not replace a newer offer the user already saw.
+            if expected.is_some_and(|version| {
+                semver::Version::parse(fresh).ok() < semver::Version::parse(version).ok()
+            }) {
+                inner.status.phase = Phase::Error;
+                inner.status.error = Some(MIRROR_BEHIND);
+                return None;
+            }
+            let confirmed = expected == Some(fresh.as_str());
+            inner.status.phase = if confirmed {
+                Phase::Downloading
+            } else {
+                Phase::Available
+            };
+            inner.status.version = Some(fresh.clone());
+            inner.status.notes = candidate.update.body.clone();
+            inner.status.error = None;
+            inner.status.downloaded_bytes = 0;
+            inner.status.total_bytes = None;
+            inner.candidate = Some(candidate.clone());
+            confirmed.then_some(candidate)
+        }
+        Ok((Source::Mirror, None)) if expected.is_some() => {
+            inner.status.phase = Phase::Error;
+            inner.status.error = Some(MIRROR_BEHIND);
+            None
+        }
+        Ok((_, None)) => {
+            inner.status.phase = Phase::Latest;
+            inner.status.version = None;
+            inner.status.notes = None;
+            inner.status.error = None;
+            inner.candidate = None;
+            None
+        }
+        Err(()) => {
+            inner.status.phase = Phase::Error;
+            inner.status.error = Some(CHECK_ERROR);
+            None
+        }
+    }
+}
+
+async fn check(app: &AppHandle, request: CheckRequest<'_>) -> UpdateStatus {
     let state = app.state::<UpdateState>();
     {
         let mut inner = lock(&state.inner);
-        if inner.status.phase.busy() || (automatic && !inner.status.auto_check) {
+        if inner.status.phase.busy()
+            || (matches!(request, CheckRequest::Automatic) && !inner.status.auto_check)
+        {
+            return inner.status.clone();
+        }
+        if let CheckRequest::Install(expected) = request
+            && (inner.status.version.as_deref() != Some(expected) || inner.candidate.is_none())
+        {
             return inner.status.clone();
         }
         inner.status.phase = Phase::Checking;
@@ -442,87 +538,16 @@ async fn check(app: &AppHandle, automatic: bool) -> UpdateStatus {
         inner.last_attempt = Some(Instant::now());
     }
     changed(app);
-    // No device id, credentials, analytics headers or user input is supplied.
-    let updater = app.updater_builder().timeout(CHECK_TIMEOUT).build();
-    let result = match updater {
-        Ok(_) => {
-            let mut checked = None;
-            let mut failed = false;
-            let mut invalid_manifest = false;
-            for endpoint in [GITHUB_MANIFEST, MIRROR_MANIFEST] {
-                let Ok(endpoint) = Url::parse(endpoint) else {
-                    continue;
-                };
-                let Some(source) = manifest_source(&endpoint) else {
-                    unreachable!("compiled update endpoints are allowlisted");
-                };
-                let endpoint_updater = app
-                    .updater_builder()
-                    .timeout(CHECK_TIMEOUT)
-                    .endpoints(vec![endpoint])
-                    .and_then(|builder| builder.build());
-                match endpoint_updater {
-                    Ok(endpoint_updater) => match endpoint_updater.check().await {
-                        Ok(Some(update))
-                            if download_source(&update.download_url) == Some(source) =>
-                        {
-                            match UpdateCandidate::new(update) {
-                                Some(candidate) => {
-                                    checked = Some(Some(candidate));
-                                    break;
-                                }
-                                None => invalid_manifest = true,
-                            }
-                        }
-                        Ok(None) => {
-                            checked = Some(None);
-                            break;
-                        }
-                        Ok(Some(_)) => {
-                            // A successful but invalid manifest is not selected;
-                            // the other fixed manifest may still be usable.
-                            invalid_manifest = true;
-                        }
-                        Err(_) => failed = true,
-                    },
-                    Err(_) => failed = true,
-                }
-            }
-            match checked {
-                Some(candidate) => Ok(candidate),
-                None if failed || invalid_manifest => Err(()),
-                None => Ok(None),
-            }
-        }
-        Err(_) => Err(()),
-    };
-    let status = {
+    let result = latest_candidate(app).await;
+    let (status, download) = {
         let mut inner = lock(&state.inner);
-        match result {
-            Ok(Some(candidate)) => {
-                inner.status.phase = Phase::Available;
-                inner.status.version = Some(candidate.update.version.clone());
-                inner.status.notes = candidate.update.body.clone();
-                inner.status.error = None;
-                inner.candidate = Some(candidate);
-            }
-            Ok(None) => {
-                inner.status.phase = Phase::Latest;
-                inner.status.version = None;
-                inner.status.notes = None;
-                inner.status.error = None;
-                inner.candidate = None;
-            }
-            // Never serialize or log plugin errors: they can contain URLs or
-            // local install paths. A known candidate survives a failed check.
-            _ => {
-                inner.status.phase = Phase::Error;
-                inner.status.error = Some(CHECK_ERROR);
-            }
-        }
-        inner.status.clone()
+        let download = finish_check(&mut inner, request, result);
+        (inner.status.clone(), download)
     };
     changed(app);
+    if let Some(candidate) = download {
+        tauri::async_runtime::spawn(download_and_install(app.clone(), candidate));
+    }
     status
 }
 
@@ -543,7 +568,7 @@ pub fn start_schedule(app: &AppHandle) {
                 )
             };
             if due {
-                check(&app, true).await;
+                check(&app, CheckRequest::Automatic).await;
             }
             // Timer only; no background network traffic while disabled. This
             // also notices re-enabling without keeping an extra OS thread.
@@ -674,7 +699,7 @@ pub async fn check_update(
     caller: WebviewWindow,
 ) -> crate::remote::CmdResult<UpdateStatus> {
     commands::require_main(&caller)?;
-    Ok(check(&app, false).await)
+    Ok(check(&app, CheckRequest::Manual).await)
 }
 
 #[tauri::command]
@@ -695,30 +720,13 @@ pub async fn set_auto_check_updates(
 }
 
 #[tauri::command]
-pub fn install_update(
+pub async fn install_update(
     app: AppHandle,
     caller: WebviewWindow,
+    expected_version: String,
 ) -> crate::remote::CmdResult<UpdateStatus> {
     commands::require_main(&caller)?;
-    let state = app.state::<UpdateState>();
-    let (status, candidate) = {
-        let mut inner = lock(&state.inner);
-        if inner.status.phase.busy() {
-            return Ok(inner.status.clone());
-        }
-        let Some(candidate) = inner.candidate.clone() else {
-            drop(inner);
-            return Ok(state.fail("请先检查有没有新版本"));
-        };
-        inner.status.phase = Phase::Downloading;
-        inner.status.downloaded_bytes = 0;
-        inner.status.total_bytes = None;
-        inner.status.error = None;
-        (inner.status.clone(), candidate)
-    };
-    changed(&app);
-    tauri::async_runtime::spawn(download_and_install(app.clone(), candidate));
-    Ok(status)
+    Ok(check(&app, CheckRequest::Install(&expected_version)).await)
 }
 
 #[cfg(test)]
@@ -1198,6 +1206,50 @@ mod tests {
             DOWNLOAD_ERROR
         );
         assert_eq!(state.fail(VERIFY_ERROR).error, Some(VERIFY_ERROR));
+    }
+
+    #[test]
+    fn install_click_downloads_only_the_rechecked_confirmed_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = UpdateState::load(dir.path());
+        let mut inner = lock(&state.inner);
+        let request = CheckRequest::Install("2.0.0");
+        for (fresh, phase, download) in [
+            ("2.0.0", Phase::Downloading, true),
+            ("2.0.1", Phase::Available, false),
+            ("1.10.99", Phase::Error, false),
+        ] {
+            inner.status.version = Some("2.0.0".into());
+            let mut candidate = restore_fixture(Source::Mirror);
+            candidate.update.version = fresh.into();
+            let result = finish_check(&mut inner, request, Ok((Source::Mirror, Some(candidate))));
+            assert_eq!(inner.status.phase, phase);
+            assert_eq!(result.is_some(), download);
+            assert_eq!(
+                inner.status.version.as_deref(),
+                Some(if phase == Phase::Error {
+                    "2.0.0"
+                } else {
+                    fresh
+                })
+            );
+        }
+        for result in [
+            Err(()),
+            Ok((Source::Mirror, None)),
+            Ok((Source::GitHub, None)),
+        ] {
+            let withdrawn = matches!(result, Ok((Source::GitHub, None)));
+            assert!(finish_check(&mut inner, request, result).is_none());
+            assert_eq!(
+                inner.status.phase,
+                if withdrawn {
+                    Phase::Latest
+                } else {
+                    Phase::Error
+                }
+            );
+        }
     }
 
     #[test]

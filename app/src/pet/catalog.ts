@@ -27,6 +27,8 @@ export interface PetTapClip {
 }
 
 export interface PetManifestExtras {
+  /** Populated cells per row in a Codex sheet with transparent trailing cells. */
+  frameCounts?: number[];
   tapClips?: PetTapClip[];
   /** Atlas row holding the sleeping loop (row 11 after the Codex v2 rows). */
   sleepRow?: number;
@@ -96,13 +98,11 @@ export const DEFAULT_ANCHORS: PetAnchors = {
 };
 
 function mergeAnchors(raw?: Partial<PetAnchors>): PetAnchors {
-  return {
-    headTop: raw?.headTop ?? DEFAULT_ANCHORS.headTop,
-    neck: raw?.neck ?? DEFAULT_ANCHORS.neck,
-    eyes: raw?.eyes ?? DEFAULT_ANCHORS.eyes,
-    badgeRight: raw?.badgeRight ?? DEFAULT_ANCHORS.badgeRight,
-    badgeLeft: raw?.badgeLeft ?? DEFAULT_ANCHORS.badgeLeft,
-  };
+  const anchors = { ...DEFAULT_ANCHORS };
+  for (const key of Object.keys(anchors) as (keyof PetAnchors)[]) {
+    anchors[key] = raw?.[key] ?? anchors[key];
+  }
+  return anchors;
 }
 
 /** Generator anchors are pixels from the top of a 192×208 cell, whatever size the atlas is stored at. */
@@ -128,7 +128,7 @@ function anchorsFromExtras(raw: PetManifestRaw, cellHeight: number = ANCHOR_CELL
 }
 
 function parseFolderId(path: string): string | null {
-  const match = path.match(/\/pets\/(?:own|official)\/([^/]+)\/pet\.json$/);
+  const match = path.match(/\/([^/]+)\/pet\.json$/);
   return match?.[1] ?? null;
 }
 
@@ -179,6 +179,7 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
         spriteVersionNumber: version,
         columns,
         rows,
+        frameCounts: raw.tokenlens?.frameCounts,
         tapClips,
         cellWidth: raw.cellWidth || 192,
         cellHeight,
@@ -205,18 +206,24 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
   return [...official, ...own].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
 }
 
-// Vite resolves missing folders to an empty map, so deleting official/ requires zero code changes.
-const ownMeta = import.meta.glob<PetManifestRaw>("../assets/pets/own/*/pet.json", { eager: true, import: "default" });
-const ownSheets = import.meta.glob<string>("../assets/pets/own/*/{spritesheet.png,spritesheet.webp,crown.png}", {
+// Short relative keys keep the floating window bundle small as the catalog grows.
+// Vite returns an empty map if official/ is removed.
+const ownMeta = import.meta.glob<PetManifestRaw>("./*/pet.json", {
+  base: "../assets/pets/own", eager: true, import: "default",
+});
+const ownSheets = import.meta.glob<string>("./*/{spritesheet.png,spritesheet.webp,crown.png}", {
+  base: "../assets/pets/own",
   eager: true,
   query: "?no-inline",
   import: "default",
 });
-const officialMeta = import.meta.glob<PetManifestRaw>("../assets/pets/official/*/pet.json", {
+const officialMeta = import.meta.glob<PetManifestRaw>("./*/pet.json", {
+  base: "../assets/pets/official",
   eager: true,
   import: "default",
 });
-const officialSheets = import.meta.glob<string>("../assets/pets/official/*/{spritesheet.png,spritesheet.webp,crown.png}", {
+const officialSheets = import.meta.glob<string>("./*/{spritesheet.png,spritesheet.webp,crown.png}", {
+  base: "../assets/pets/official",
   eager: true,
   query: "?no-inline",
   import: "default",

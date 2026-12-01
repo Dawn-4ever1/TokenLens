@@ -84,9 +84,11 @@ cannot expose the port to the internet.
 
 `/` and `/privacy` are static pages compiled into the server; their stylesheet
 and logo are under `server/public/`. They do not provide a browser dashboard,
-require a login, set cookies, run JavaScript or load third-party resources.
+require a login, set cookies or load third-party resources. The homepage CSP
+allows the bundled particle animation by its SHA-256 hash. The privacy page
+and the optional operator page use the script-free policy.
 The public page, stylesheet, logo and four fixed demo-screenshot asset routes stay public; `/stats/{token}` is an optional
-operator-only page with the same CSP, enabled only when `TOKENLENS_STATS_TOKEN`
+operator-only page enabled only when `TOKENLENS_STATS_TOKEN`
 is set. It shows aggregate daily page and download counts; no IP, user agent,
 referrer or cookie is stored. The API, account and dashboard boundaries stay as
 before. The home page reads standard browser platform hints to put the Mac or

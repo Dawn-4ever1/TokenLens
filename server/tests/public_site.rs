@@ -3,8 +3,10 @@
 
 mod common;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::Harness;
 use reqwest::{Method, StatusCode, header, redirect::Policy};
+use sha2::{Digest, Sha256};
 
 #[tokio::test]
 async fn pages_and_their_assets_are_public_static_and_csp_restricted() {
@@ -37,6 +39,11 @@ async fn pages_and_their_assets_are_public_static_and_csp_restricted() {
             .expect("CSP");
         assert!(csp.contains("default-src 'none'"), "{csp}");
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        let script_policy = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src"))
+            .map(str::to_owned);
         assert_eq!(
             response
                 .headers()
@@ -54,10 +61,18 @@ async fn pages_and_their_assets_are_public_static_and_csp_restricted() {
         assert!(response.headers().get(header::SET_COOKIE).is_none());
         let body = response.text().await.expect("body");
         if path == "/" {
+            let (_, tail) = body.split_once("<script>").expect("homepage animation");
+            let (script, _) = tail.split_once("</script>").expect("closed script");
+            let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+            assert_eq!(script_policy, Some(format!("script-src 'sha256-{hash}'")));
+            assert_eq!(body.matches("<script").count(), 1);
             assert!(body.contains(
                 "class=\"nav-download\" href=\"https://github.com/Dawn-4ever1/TokenLens\" rel=\"noopener noreferrer\">GitHub <span aria-hidden=\"true\">↗</span></a>"
             ));
             assert!(!body.contains("href=\"#download-title\">下载应用"));
+        } else {
+            assert!(script_policy.is_none());
+            assert!(!body.contains("<script"));
         }
         assert!(body.contains(expected), "{path}");
         if path == "/assets/tokenlens.svg" {
@@ -174,7 +189,7 @@ async fn the_home_page_puts_the_visitors_desktop_download_first_without_scripts(
         }
         assert!(body.contains("href=\"/downloads/latest/windows\""));
         assert!(body.contains("href=\"/downloads/latest/macos\""));
-        assert!(!body.contains("<script"));
+        assert_eq!(body.matches("<script").count(), 1);
         assert!(!body.contains("{{"));
     }
 }

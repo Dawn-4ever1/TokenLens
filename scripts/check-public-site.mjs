@@ -51,8 +51,30 @@ for (const [name, type, options] of [
           cookies: document.cookie,
         }));
         if (result.width > width) throw new Error(`${name} ${width} ${path}: overflow ${result.width}`);
-        if (result.scripts || result.cookies) throw new Error(`${path}: scripts or cookies found`);
+        if (result.scripts !== (path === "/" ? 1 : 0) || result.cookies) throw new Error(`${path}: unexpected scripts or cookies`);
         if (path === "/") {
+          if (width === 1200) {
+            const canvas = page.locator("canvas[data-hero-field]");
+            await page.locator(".site-footer").scrollIntoViewIfNeeded();
+            const coversViewport = await canvas.evaluate(el => {
+              const rect = el.getBoundingClientRect();
+              return getComputedStyle(el).position === "fixed" && rect.top === 0 &&
+                Math.abs(rect.height - innerHeight) < 2;
+            });
+            if (!coversViewport) throw new Error(`${name}: particle field must cover the viewport at the footer`);
+            const frame = () => canvas.evaluate((el) => el.toDataURL());
+            const start = await frame();
+            await page.waitForFunction((start) => document.querySelector("[data-hero-field]").toDataURL() !== start, start, { timeout: 3000, polling: 100 });
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await page.mouse.move(250, 150);
+            await page.waitForTimeout(150);
+            const resting = await frame();
+            await page.mouse.move(420, 190);
+            await page.waitForTimeout(180);
+            if (await frame() !== resting) throw new Error(`${name}: reduced-motion field must stay still`);
+            await page.emulateMedia({ reducedMotion: "no-preference" });
+            await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+          }
           const nav = page.locator(".site-nav .nav-download");
           if (await nav.textContent() !== "GitHub ↗") throw new Error("Top navigation must say GitHub");
           if (await nav.getAttribute("href") !== "https://github.com/Dawn-4ever1/TokenLens") throw new Error("Top navigation must link to the public GitHub project");
@@ -96,7 +118,7 @@ for (const [name, type, options] of [
       ["macos", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/605.1.15"],
       ["windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"],
     ]) {
-      const page = await browser.newPage({ userAgent, viewport: { width: 1440, height: 1000 } });
+      const page = await browser.newPage({ javaScriptEnabled: false, userAgent, viewport: { width: 1440, height: 1000 } });
       const response = await page.goto(`${base}/`, { waitUntil: "networkidle" });
       if (response?.status() !== 200) throw new Error(`${name} ${platform}: HTTP ${response?.status()}`);
       for (const candidate of ["macos", "windows"]) {
@@ -112,7 +134,7 @@ for (const [name, type, options] of [
         }
       }
       const scripts = await page.locator("script").count();
-      if (scripts) throw new Error(`${name} ${platform}: platform selection must not add scripts`);
+      if (scripts !== 1) throw new Error(`${name} ${platform}: expected only the decorative hero script`);
       if (screenshots && platform === "macos") {
         await page.screenshot({ path: join(screenshots, `${name}-1440-index-macos.png`), fullPage: true });
       }
@@ -123,4 +145,4 @@ for (const [name, type, options] of [
     await browser.close();
   }
 }
-console.log(`Public pages passed ${checks.length} viewport/platform/page checks; matching desktop downloads come first, with no overflow, scripts, cookies or third-party resources.`);
+console.log(`Public pages passed ${checks.length} viewport/platform/page checks; platform downloads work with JavaScript disabled, only the homepage uses a script, and no cookies or third-party resources were found.`);

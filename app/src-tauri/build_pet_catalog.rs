@@ -183,6 +183,20 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                 || number("rows", 0) >= 12;
             let rows = number("rows", if v2 { if sleep { 12 } else { 11 } } else { 9 });
             let columns = number("columns", 8);
+            let frame_counts = if let Some(value) = extras.get("frameCounts") {
+                let counts: Vec<u8> = serde_json::from_value(value.clone())?;
+                let mut padded = [1_u8; 12];
+                if counts.len() as u64 != rows
+                    || counts.len() > padded.len()
+                    || counts.iter().any(|&n| n == 0 || u64::from(n) > columns)
+                {
+                    return Err(invalid("invalid pet frame counts"));
+                }
+                padded[..counts.len()].copy_from_slice(&counts);
+                format!("Some({padded:?})")
+            } else {
+                String::from("None")
+            };
             let width = number("cellWidth", 192);
             let height = number("cellHeight", 208);
             let badge_y = |point: &str, fallback: f64| {
@@ -220,7 +234,7 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                 }
             }
             let entry = format!(
-                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}], frame_counts: None }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
+                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}], frame_counts: {frame_counts} }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
             );
             entries.push((rank, id, entry));
         }

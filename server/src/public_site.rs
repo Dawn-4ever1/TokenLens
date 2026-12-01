@@ -1,12 +1,16 @@
 //! Public product and privacy pages. These files are compiled into the server
 //! and served only from explicit GET routes: no directory traversal, fallback
-//! to the dashboard, account cookies, JavaScript, or third-party resources.
+//! to the dashboard, account cookies, or third-party resources. Only the home
+//! page permits the compiled-in pointer animation, by its exact script hash.
 //! The home page uses standard browser platform hints only to put the matching
 //! installer first and emphasize it; both download choices remain available.
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 use crate::http::AppState;
 use crate::site_stats::{self, DailyCounts, DayRow};
@@ -20,6 +24,17 @@ const TRENDS: &[u8] = include_bytes!("../public/assets/trends.webp");
 const SESSION_DETAIL: &[u8] = include_bytes!("../public/assets/session-detail.webp");
 const DEVICES: &[u8] = include_bytes!("../public/assets/devices.webp");
 const CSP: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self'; style-src 'self'";
+// HTML parsers normalize line endings before checking inline script hashes.
+static HERO_FIELD: LazyLock<String> = LazyLock::new(|| {
+    include_str!("../public/hero-field.js")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+});
+static HOME_CSP: LazyLock<header::HeaderValue> = LazyLock::new(|| {
+    let hash = STANDARD.encode(Sha256::digest(HERO_FIELD.as_bytes()));
+    header::HeaderValue::from_str(&format!("{CSP}; script-src 'sha256-{hash}'"))
+        .expect("base64 SHA-256 is a valid header")
+});
 
 fn page(content: &str, content_type: &'static str, cache: &'static str) -> Response {
     let mut response = (
@@ -79,9 +94,13 @@ async fn render_index(headers: HeaderMap) -> Response {
     };
     let content = INDEX
         .replace("{{HERO_DOWNLOAD_BUTTONS}}", &hero_downloads)
-        .replace("{{BOTTOM_DOWNLOAD_BUTTONS}}", &bottom_downloads);
-    debug_assert!(!content.contains("{{"), "unrendered download placeholder");
+        .replace("{{BOTTOM_DOWNLOAD_BUTTONS}}", &bottom_downloads)
+        .replace("{{HERO_FIELD_JS}}", HERO_FIELD.as_str());
+    debug_assert!(!content.contains("{{HERO_") && !content.contains("{{BOTTOM_"));
     let mut response = page(&content, "text/html; charset=utf-8", "public, max-age=300");
+    response
+        .headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, HOME_CSP.clone());
     // The default Windows recommendation is also the conservative no-script
     // fallback. Caches must not serve that variant to recognized Mac browsers.
     response.headers_mut().insert(
@@ -425,7 +444,7 @@ mod tests {
             assert!(body.contains("/downloads/latest/windows"));
             assert!(body.contains("/downloads/latest/macos"));
             assert!(!body.contains("{{"));
-            assert!(!body.contains("<script"));
+            assert_eq!(body.matches("<script").count(), 1);
         }
     }
 
@@ -454,8 +473,9 @@ mod tests {
         assert!(PRIVACY.contains("应用不读取这些工具的登录凭据"));
         assert!(PRIVACY.contains("不保存 IP 地址、浏览器标识、来源页面或 Cookie"));
         assert!(PRIVACY.contains("没有「一键删除账号及全部云端历史」入口"));
+        assert!(!PRIVACY.contains("<script"));
+        assert!(!HERO_FIELD.to_ascii_lowercase().contains("</script"));
         for page in [INDEX, PRIVACY] {
-            assert!(!page.contains("<script"));
             assert!(!page.contains("googletagmanager"));
             assert!(!page.contains("google-analytics"));
         }

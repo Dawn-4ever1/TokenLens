@@ -218,7 +218,7 @@ test("each bundled pet loads crowned art only at Lv.5 and falls back if the imag
     await expect(root).toHaveAttribute("data-character", id);
     await expect(root).toHaveAttribute("data-level", String(level));
   };
-  for (const id of ["clawd", "lensy", "deepseek-whale", "codex"]) {
+  for (const id of ["clawd", "lensy", "deepseek-whale", "codex", "gugu-gaga"]) {
     await apply(id, 5);
     await expect(root).toHaveAttribute("data-crowned", "true");
     await apply(id, 4);
@@ -521,13 +521,17 @@ test("pet settings persist across reload, Mac-only toggle hides on Windows, grow
   expect(errors).toEqual([]);
 });
 
-test("gallery selects upstream and adapted artwork without changing growth", async ({ page }) => {
+test("gallery selects original, upstream and adapted artwork without changing growth", async ({ page }) => {
   await openDashboardPet(page);
   const gallery = page.getByTestId("pet-gallery");
   const canvas = page.getByTestId("pet-preview-canvas");
   const progress = await page.getByTestId("pet-growth-summary").innerText();
-  for (const id of ["codex", "deepseek-whale", "clawd", "lensy"]) {
+  for (const id of ["codex", "deepseek-whale", "clawd", "lensy", "gugu-gaga"]) {
     const option = gallery.locator('[data-pet-character="' + id + '"]');
+    if (id === "gugu-gaga") {
+      await expect(option).toContainText("咕咕嘎嘎");
+      await expect(option).toContainText("原创形象");
+    }
     if (id === "codex" || id === "clawd") await expect(option).toContainText("原版形象");
     await option.click();
     await expect(option).toHaveAttribute("aria-checked", "true");
@@ -535,6 +539,24 @@ test("gallery selects upstream and adapted artwork without changing growth", asy
     await expect(canvas).toHaveAttribute("data-preview-loaded", "true");
     await expect(page.getByTestId("pet-growth-summary")).toHaveText(progress, { useInnerText: true });
   }
+  await page.reload();
+  await expect(gallery.locator('[data-pet-character="gugu-gaga"]')).toHaveAttribute("aria-checked", "true");
+});
+
+test("咕咕嘎嘎 waves through its four populated frames", async ({ page }) => {
+  await page.goto("/pet.html?state=idle&character=gugu-gaga&level=5");
+  const root = page.locator("#pet-root");
+  await expect(root).toHaveAttribute("data-crowned", "true");
+  await page.clock.install();
+  const canvas = page.locator("#pet-canvas");
+  await canvas.dispatchEvent("pointerdown", { button: 0, clientX: 10, clientY: 10 });
+  await canvas.dispatchEvent("pointerup", { button: 0, clientX: 10, clientY: 10 });
+  for (const col of [0, 1, 2, 3]) {
+    await expect(root).toHaveAttribute("data-row", "3");
+    await expect(root).toHaveAttribute("data-col", String(col));
+    await page.clock.runFor(111);
+  }
+  await expect(root).toHaveAttribute("data-row", "0");
 });
 
 test("Clawd cycles through nine real clips on desktop and previews a named move", async ({ page }) => {
@@ -558,11 +580,12 @@ test("Clawd cycles through nine real clips on desktop and previews a named move"
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "3");
 });
 
-test("when official/ characters are absent, gallery shows only lensy and preserves settings/level", async ({ page }) => {
+test("when official/ characters are absent, gallery keeps both originals and preserves settings/level", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   const errors = await openDashboardPet(page, { query: "?server&pet-own-only" });
   const cards = page.getByTestId("pet-gallery").locator('[role="radio"]');
-  await expect(cards).toHaveCount(1);
+  await expect(cards).toHaveCount(2);
+  await expect(cards.filter({ hasText: "咕咕嘎嘎" })).toContainText("原创形象");
   await expect(cards.first()).toHaveAttribute("data-pet-character", "lensy");
   await expect(cards.first()).toHaveAttribute("aria-checked", "true");
   await expect(page.getByText(/已自动回退为「小镜」/)).toBeVisible();

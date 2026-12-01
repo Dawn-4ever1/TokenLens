@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createReleaseMetadata, updateNotes, verifyUpdaterSignature } from "./release-metadata.mjs";
+import { createReleaseMetadata, mirrorAssetLimit, updateNotes, verifyUpdaterSignature } from "./release-metadata.mjs";
 
 const encode = (text) => Buffer.from(text).toString("base64");
 
@@ -38,7 +38,7 @@ function fixture(t, signedVersion = "0.4.0") {
     writeFileSync(join(assetsDir, name), data);
     if (name !== "TokenLens_0.4.0_aarch64.dmg") writeFileSync(join(assetsDir, `${name}.sig`), `${synthetic.signature(data, false, signedVersion)}\n`);
   }
-  return { tag: "v0.4.0", repository: "owner/repo", assetsDir, notes: "## 本版变化\n\nRelease notes as plain text\n<script>not executed</script>\n\n## 下载\n\n| a | b |", pubDate: "2026-11-12T00:00:00Z", publicKey: synthetic.key, windows, mac };
+  return { tag: "v0.4.0", repository: "owner/repo", assetsDir, notes: "## 本版变化\n\nRelease notes as plain text\n<script>not executed</script>\n\n## 下载\n\n| a | b |", pubDate: "2026-11-12T00:00:00Z", publicKey: synthetic.key, maxAssetBytes: 1024 * 1024, windows, mac };
 }
 
 test("Minisign matches the upstream prehashed test vector", () => {
@@ -90,6 +90,22 @@ test("a valid older signed package cannot be published as a newer Release", (t) 
 test("accepts a signed version with an equivalent v prefix", (t) => {
   const input = fixture(t, "v0.4.0");
   assert.equal(createReleaseMetadata(input).manifest.version, "0.4.0");
+});
+
+test("an asset over the mirror limit prevents publication", (t) => {
+  const input = fixture(t);
+  const size = Math.max(...readdirSync(input.assetsDir).map((name) => statSync(join(input.assetsDir, name)).size));
+  assert.equal(createReleaseMetadata({ ...input, maxAssetBytes: size }).manifest.version, "0.4.0");
+  assert.throws(() => createReleaseMetadata({ ...input, maxAssetBytes: size - 1 }), /over the \d+-byte tokenlens\.online mirror limit/);
+  assert.throws(() => createReleaseMetadata({ ...input, maxAssetBytes: undefined }), /Invalid mirror asset size limit/);
+});
+
+test("reads the mirror limit from the server source", () => {
+  const source = readFileSync(new URL("../server/src/release_mirror.rs", import.meta.url), "utf8");
+  const limit = mirrorAssetLimit(source);
+  // Current Mac packages are about 17 MB; keep clear headroom above them.
+  assert.ok(limit >= 32 * 1024 * 1024, `mirror limit ${limit} is too close to current package sizes`);
+  assert.throws(() => mirrorAssetLimit("pub const MAX_ASSET_BYTES: usize = 15_000_000;"), /Cannot read MAX_ASSET_BYTES/);
 });
 
 test("empty signatures prevent publication", (t) => {

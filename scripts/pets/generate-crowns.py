@@ -26,6 +26,7 @@ CLAWD_ROLL = (
 STYLE = {
     "clawd": (11.5, 6.3, 1),
     "lensy": (27., 15., 4),
+    "gugu-gaga": (24., 12., 4),
     "deepseek-whale": (24., 13., 4),
     "codex": (22., 12.5, 4),
 }
@@ -90,7 +91,7 @@ def projected_anchor(frame, character, row, col):
             if eye_span >= 5:
                 center = (min(p[0] for p in eyes) + max(p[0] for p in eyes)) / 2
     else:
-        # Codey's head is the broad blue silhouette in the upper third.
+        # Locate the head across the upper edge of the silhouette.
         highest = min(y for _, y in surface)
         head = [x for x, y in surface if y <= highest + 13]
         center = (min(head) + max(head)) / 2
@@ -164,8 +165,9 @@ def bake(manifest, output, guides):
     if columns != 8 or rem_x or rem_y:
         raise ValueError(f"{character}: incompatible source grid")
     result = Image.new("RGBA", sprite.size)
+    frame_counts = config.get("tokenlens", {}).get("frameCounts", [columns] * rows)
     for row in range(rows):
-        for col in range(columns):
+        for col in range(frame_counts[row]):
             rect = (col*cw, row*ch, (col+1)*cw, (row+1)*ch)
             base = sprite.crop(rect)
             decorated, paint = crown_for(base, character, row, col, guides)
@@ -179,7 +181,7 @@ def bake(manifest, output, guides):
     path = output / manifest.parent.relative_to(ART) / "crown.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     result.save(path, optimize=True)
-    print(f"{character}: {columns*rows} composited frames; {result.width}x{result.height}; {path.stat().st_size} bytes")
+    print(f"{character}: {sum(frame_counts)} composited frames; {result.width}x{result.height}; {path.stat().st_size} bytes")
 
 
 def main():

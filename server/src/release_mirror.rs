@@ -23,7 +23,11 @@ pub const DEFAULT_PUBLIC_BASE: &str = "https://tokenlens.online";
 pub const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ0MEVCRjZFMzI5QTBENTQKUldSVURab3licjhPMU9FYVV1clZsdWgzWXF5cWREZzVPQmMreGNBQ2E2VWVBRVFmaG81czM1Tk0K";
 pub const MANIFEST_FILE: &str = "latest.json";
 pub const SUMS_FILE: &str = "SHA256SUMS.txt";
-pub const MAX_ASSET_BYTES: usize = 15 * 1024 * 1024;
+/// Largest installer or updater archive the mirror accepts. The release
+/// workflow reads this line and refuses to publish a larger asset, so a
+/// growing package cannot silently freeze the mirror on an older version
+/// again (0.5.41's 16.3 MB Mac archive did that under the old 15 MiB cap).
+pub const MAX_ASSET_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_SUMS_BYTES: usize = 16 * 1024;
 pub const MAX_SIGNATURE_BYTES: usize = 16 * 1024;

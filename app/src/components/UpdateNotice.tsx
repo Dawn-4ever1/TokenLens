@@ -96,7 +96,9 @@ export function UpdateDialog() {
   if (!status?.version) return null;
   const progressing = updateInProgress(status);
   const startInstall = async () => {
-    const next = await install();
+    if (!status.version) return;
+    const next = await install(status.version);
+    if (next.phase === "latest") setDialogOpen(false);
     if (next.phase === "error") {
       // Failures belong only to Settings: no alert or system notification.
       setDialogOpen(false);
