@@ -263,8 +263,10 @@ impl ViewState {
             if let Some(f) = atlas.gaze(pointer.x - b.mid().x, pointer.y - b.mid().y) {
                 self.frame = f;
             }
-        } else if active && current.fps == 0 {
-            // A sleeping sprite already has closed eyes; use its brief shifted pose.
+        } else if active
+            && current.fps == 0
+            && let Some(pose) = atlas.blink_pose(current.row)
+        {
             if self.blink_end.is_some_and(|end| now >= end) {
                 self.blink_end = None;
             }
@@ -273,7 +275,7 @@ impl ViewState {
                 self.blink_end = Some(now + BLINK);
             }
             if let Some(end) = self.blink_end {
-                self.frame = atlas.frame(current.row, if current.row == 11 { 4 } else { 6 });
+                self.frame = pose;
                 until(end);
             } else {
                 let at = *self.blink_at.get_or_insert_with(|| now + blink_delay());
@@ -837,21 +839,28 @@ pub(crate) fn close() -> bool {
     true
 }
 
-pub(super) fn snapshot(snapshot: PetSnapshot) {
+pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::NativeSprite>) {
     let Some((_, view)) = PANEL.with_borrow(Clone::clone) else {
         return;
     };
     let now = Instant::now();
     let mut data = view.ivars().state.borrow_mut();
-    let spec = render::character(&snapshot.character);
-    let character_changed = data.sprite.spec.id != spec.id;
+    let custom = imported.and_then(Sprite::custom);
+    let character_changed = custom.is_some() || snapshot.character != data.snapshot.character;
     let crown_changed = (snapshot.growth.level == 5) != (data.snapshot.growth.level == 5);
-    if character_changed || crown_changed {
-        data.sprite = Sprite::load(spec, snapshot.growth.level);
+    if let Some(sprite) = custom {
+        data.sprite = sprite;
+    } else if character_changed || (crown_changed && !data.sprite.imported) {
+        data.sprite = Sprite::load(
+            render::character(&snapshot.character),
+            snapshot.growth.level,
+        );
     }
     if character_changed {
         data.tap_reaction = None;
         data.tap_index = 0;
+        data.blink_at = None;
+        data.blink_end = None;
     }
     if !snapshot.hover_card || snapshot.click_through {
         data.clear_hover();
@@ -862,7 +871,7 @@ pub(super) fn snapshot(snapshot: PetSnapshot) {
     let changed = snapshot.state != data.snapshot.state;
     let retrigger =
         matches!(snapshot.state, State::Thinking | State::Working) || snapshot.one_shot.is_some();
-    if changed || retrigger {
+    if changed || retrigger || (character_changed && data.sprite.imported) {
         let m = render::motion(snapshot.state, data.sprite.atlas);
         data.burst = (m.fps > 0 && data.can_animate()).then_some((now, m));
         if snapshot.state == State::Celebrating {

@@ -1,6 +1,7 @@
 //! T81: optional, read-only desktop pet. The renderer receives numbers and
 //! preferences, never dashboard responses, account details or credentials.
 mod history;
+mod import;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod model;
@@ -81,6 +82,7 @@ impl SettingsPatch {
                 catalog.len() <= 64
                     && catalog.iter().all(|item| {
                         model::slug(&item.id)
+                            && !import::reserved(&item.id)
                             && ids.insert(&item.id)
                             && !item.name.trim().is_empty()
                             && item.name.chars().count() <= 64
@@ -122,6 +124,8 @@ impl SettingsPatch {
 struct Data {
     prefs: Prefs,
     catalog: Vec<Character>,
+    imported: std::collections::BTreeMap<String, import::Pack>,
+    appearance_revision: u64,
     revision: u64,
     lifetime: u64,
     growth_revision: u64,
@@ -160,6 +164,8 @@ impl Data {
                 id: "lensy".into(),
                 name: "小镜".into(),
             }],
+            imported: Default::default(),
+            appearance_revision: 0,
             revision: 0,
             lifetime: 0,
             growth_revision: 0,
@@ -329,6 +335,7 @@ impl Data {
         .state();
         PetSnapshot {
             character: settings.character.clone(),
+            appearance_revision: self.appearance_revision,
             size: settings.size,
             click_through: settings.click_through,
             bubbles: settings.bubbles,
@@ -356,6 +363,7 @@ impl Data {
 pub struct PetState {
     data: Mutex<Data>,
     dir: PathBuf,
+    imports: Mutex<import::Store>,
     wake: Notify,
     closed: Notify,
     #[cfg(not(target_os = "macos"))]
@@ -367,8 +375,12 @@ pub struct PetState {
 
 impl PetState {
     pub fn load(dir: PathBuf) -> Self {
+        let imports = import::Store::new(&dir);
+        let mut data = Data::new(Prefs::load(&dir));
+        data.imported = imports.catalog();
         Self {
-            data: Mutex::new(Data::new(Prefs::load(&dir))),
+            data: Mutex::new(data),
+            imports: Mutex::new(imports),
             dir,
             wake: Notify::new(),
             closed: Notify::new(),
@@ -384,9 +396,42 @@ impl PetState {
         if data.prefs != next {
             next.save(&self.dir)
                 .map_err(|_| CommandError::new("server"))?;
+            if next.settings.character != data.prefs.settings.character {
+                data.appearance_revision = data.appearance_revision.wrapping_add(1);
+            }
             data.prefs = next;
         }
         Ok(())
+    }
+
+    fn commit_import(&self, key: &str, archive: &str) -> CmdResult<Settings> {
+        let store = self
+            .imports
+            .try_lock()
+            .map_err(|_| CommandError::new("pet_import_busy"))?;
+        let catalog_size = {
+            let data = lock(&self.data);
+            data.imported.len() - usize::from(data.imported.contains_key(key))
+        };
+        let (pack, created) = store.commit(key, archive, catalog_size)?;
+        let settings = {
+            let mut data = lock(&self.data);
+            let mut next = data.prefs.clone();
+            let previously_selected = next.settings.character == key;
+            next.settings.character = key.to_owned();
+            if self.save(&mut data, next).is_err() {
+                if created {
+                    store.undo_create(key);
+                }
+                return Err(CommandError::new("pet_pack_save"));
+            }
+            data.imported.insert(key.to_owned(), pack);
+            if previously_selected {
+                data.appearance_revision = data.appearance_revision.wrapping_add(1);
+            }
+            data.prefs.settings.clone()
+        };
+        Ok(settings)
     }
 
     fn prefs(&self) -> Prefs {
@@ -605,9 +650,19 @@ fn load_quota(app: &AppHandle, lifetime: u64) {
     state.wake.notify_one();
 }
 
+fn snapshot_changed(lifetime: u64, prior: Option<&(u64, PetSnapshot)>, next: &PetSnapshot) -> bool {
+    prior.is_none_or(|(prior_lifetime, snapshot)| {
+        let mut comparable = next.clone();
+        comparable.generated_at = snapshot.generated_at;
+        comparable != *snapshot || *prior_lifetime != lifetime
+    })
+}
+
 async fn reporter(app: AppHandle) {
     let state = app.state::<PetState>();
     let mut sent: Option<(u64, PetSnapshot)> = None;
+    #[cfg(target_os = "macos")]
+    let mut decoded_import = None;
     loop {
         let now = Instant::now();
         let utc = Utc::now();
@@ -615,6 +670,10 @@ async fn reporter(app: AppHandle) {
             let mut data = lock(&state.data);
             if !data.open {
                 sent = None;
+                #[cfg(target_os = "macos")]
+                {
+                    decoded_import = None;
+                }
                 (None, None, None, None)
             } else {
                 let mut next: Option<Instant> = None;
@@ -685,11 +744,7 @@ async fn reporter(app: AppHandle) {
                 }
                 let needs_emit = std::mem::take(&mut data.activity_pulse)
                     || snapshot.one_shot.is_some()
-                    || sent.as_ref().is_none_or(|(life, prior)| {
-                        let mut comparable = snapshot.clone();
-                        comparable.generated_at = prior.generated_at;
-                        comparable != *prior || *life != data.lifetime
-                    });
+                    || snapshot_changed(data.lifetime, sent.as_ref(), &snapshot);
                 (
                     next,
                     needs_emit.then_some((data.lifetime, snapshot)),
@@ -703,11 +758,37 @@ async fn reporter(app: AppHandle) {
             let _ = app.emit_to(LABEL, SNAPSHOT, &snapshot);
             #[cfg(target_os = "macos")]
             {
+                let appearance = (lifetime, snapshot.appearance_revision);
+                let imported = if !import::reserved(&snapshot.character) {
+                    decoded_import = None;
+                    None
+                } else if decoded_import != Some(appearance) {
+                    let dir = state.dir.clone();
+                    let id = snapshot.character.clone();
+                    let sprite = tauri::async_runtime::spawn_blocking(move || {
+                        import::Store::new(&dir).native_sprite(&id).ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    decoded_import = sprite.as_ref().map(|_| appearance);
+                    sprite
+                } else {
+                    None
+                };
                 let handle = app.clone();
                 let snapshot = snapshot.clone();
                 let _ = app.run_on_main_thread(move || {
-                    if handle.state::<PetState>().session_is_open(lifetime) {
-                        mac::snapshot(snapshot);
+                    let state = handle.state::<PetState>();
+                    let current = {
+                        let data = lock(&state.data);
+                        data.open
+                            && data.lifetime == lifetime
+                            && data.appearance_revision == snapshot.appearance_revision
+                            && data.prefs.settings.character == snapshot.character
+                    };
+                    if current {
+                        mac::snapshot(snapshot, imported);
                     }
                 });
             }
@@ -866,6 +947,12 @@ fn apply_settings(app: &AppHandle, patch: SettingsPatch) -> CmdResult<Settings> 
     let (settings, changed) = {
         let mut data = lock(&state.data);
         let mut next = data.prefs.clone();
+        if let Some(id) = patch.character.as_deref()
+            && import::reserved(id)
+            && !data.imported.contains_key(id)
+        {
+            return Err(CommandError::new("pet_pack_missing"));
+        }
         patch.merge(&mut next);
         let changed = next != data.prefs;
         state.save(&mut data, next)?;
@@ -897,6 +984,87 @@ pub async fn set_pet_settings(
 ) -> CmdResult<Settings> {
     commands::require_main(&caller)?;
     commands::blocking(app, move |app| apply_settings(app, settings)).await
+}
+
+#[tauri::command]
+pub fn pet_import_catalog(caller: WebviewWindow) -> CmdResult<Vec<import::Pack>> {
+    commands::require_main(&caller)?;
+    let state = caller.state::<PetState>();
+    Ok(lock(&state.data).imported.values().cloned().collect())
+}
+
+#[tauri::command]
+pub async fn pet_import_archive_preview(
+    caller: WebviewWindow,
+    archive: String,
+) -> CmdResult<import::Preview> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), move |app| {
+        let state = app.state::<PetState>();
+        state
+            .imports
+            .try_lock()
+            .map_err(|_| CommandError::new("pet_import_busy"))?
+            .preview(&archive)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pet_import_archive_commit(
+    caller: WebviewWindow,
+    key: String,
+    archive: String,
+) -> CmdResult<Settings> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), move |app| {
+        let state = app.state::<PetState>();
+        let settings = state.commit_import(&key, &archive)?;
+        // The preference write is the commit point. Reconciliation is an
+        // asynchronous UI update and cannot undo that successful import.
+        let _ = reconcile(app, false);
+        let _ = app.emit_to(window::MAIN, SETTINGS, &settings);
+        tray::poke(app, tray::Poke::Status);
+        state.wake.notify_one();
+        Ok(settings)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pet_import_sprite(caller: WebviewWindow, key: String) -> CmdResult<import::WebSprite> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), move |app| {
+        let state = app.state::<PetState>();
+        if !lock(&state.data).imported.contains_key(&key) {
+            return Err(CommandError::new("pet_pack_missing"));
+        }
+        import::Store::new(&state.dir).web_sprite(&key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pet_selected_imported_sprite(caller: WebviewWindow) -> CmdResult<import::WebSprite> {
+    require_pet(&caller)?;
+    commands::blocking(caller.app_handle().clone(), |app| {
+        let state = app.state::<PetState>();
+        let (id, lifetime, revision) = {
+            let data = lock(&state.data);
+            let id = &data.prefs.settings.character;
+            if !data.open || !data.imported.contains_key(id) {
+                return Err(CommandError::new("pet_pack_missing"));
+            }
+            (id.clone(), data.lifetime, data.appearance_revision)
+        };
+        let sprite = import::Store::new(&state.dir).web_sprite(&id)?;
+        let data = lock(&state.data);
+        if !data.open || data.lifetime != lifetime || data.appearance_revision != revision {
+            return Err(CommandError::new("pet_pack_missing"));
+        }
+        Ok(sprite)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1071,7 +1239,12 @@ impl PetMenuItem {
                 enabled,
                 checked: Some(checked),
             } => MenuItemKind::Check(CheckMenuItem::with_id(
-                app, id, title, enabled, checked, none,
+                app,
+                id,
+                title.replace('&', "&&"),
+                enabled,
+                checked,
+                none,
             )?),
             Self::Item {
                 id,
@@ -1090,6 +1263,19 @@ impl PetMenuItem {
     }
 }
 
+fn imported_menu_label(name: &str) -> String {
+    const MAX_TITLE: usize = 40;
+    let label = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if label.is_empty() {
+        return "未命名的自定义形象".into();
+    }
+    if label.chars().count() <= MAX_TITLE {
+        return label;
+    }
+    let short: String = label.chars().take(MAX_TITLE - 1).collect();
+    format!("{}…", short.trim_end())
+}
+
 fn context_menu(app: &AppHandle) -> Vec<PetMenuItem> {
     use PetMenuItem::{Item, Separator, Submenu};
     let state = app.state::<PetState>();
@@ -1103,9 +1289,18 @@ fn context_menu(app: &AppHandle) -> Vec<PetMenuItem> {
         .catalog
         .iter()
         .map(|c| (c.id.as_str(), c.name.as_str()));
+    let catalog = catalog.map(|(id, name)| (id, name.to_owned())).chain(
+        data.imported
+            .values()
+            .map(|pack| (pack.key.as_str(), imported_menu_label(pack.name()))),
+    );
     let current = settings.character.as_str();
     #[cfg(target_os = "macos")]
-    let current = render::character(current).id;
+    let current = if data.imported.contains_key(current) {
+        current
+    } else {
+        render::character(current).id
+    };
     let item = |id: &str, title: &str, enabled| Item {
         id: id.to_owned(),
         title: title.to_owned(),
@@ -1130,7 +1325,7 @@ fn context_menu(app: &AppHandle) -> Vec<PetMenuItem> {
         Submenu {
             title: "切换形象",
             items: catalog
-                .map(|(id, name)| check(&format!("pet-character:{id}"), name, current == id))
+                .map(|(id, name)| check(&format!("pet-character:{id}"), &name, current == id))
                 .collect(),
         },
         Submenu {
@@ -1191,7 +1386,11 @@ pub fn menu_event(app: &AppHandle, id: &str) -> bool {
                 .catalog
                 .iter()
                 .any(|item| item.id == character);
-            if !known {
+            if !known
+                && !lock(&app.state::<PetState>().data)
+                    .imported
+                    .contains_key(character)
+            {
                 return true;
             }
             let app = app.clone();
@@ -1213,6 +1412,20 @@ pub fn menu_event(app: &AppHandle, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_menu_labels_are_single_line_and_bounded() {
+        assert_eq!(
+            imported_menu_label(" \t猫\r\n  &朋友 \u{2028} 月亮 "),
+            "猫 &朋友 月亮"
+        );
+        assert_eq!(imported_menu_label(" \n\t "), "未命名的自定义形象");
+        assert_eq!(imported_menu_label(&"猫".repeat(40)), "猫".repeat(40));
+        assert_eq!(
+            imported_menu_label(&"猫".repeat(41)),
+            format!("{}…", "猫".repeat(39))
+        );
+    }
 
     #[test]
     fn logout_switches_today_without_losing_the_high_water_mark() {

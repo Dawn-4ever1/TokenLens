@@ -10,10 +10,11 @@ use objc2_app_kit::{
     NSStringDrawingOptions, NSStrokeColorAttributeName, NSStrokeWidthAttributeName,
     NSTextAlignment,
 };
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGImage, CGInterpolationQuality,
-    CGLineCap, CGLineJoin, CGPath, CGPathDrawingMode,
+    CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext, CGDataProvider, CGGradient,
+    CGGradientDrawingOptions, CGImage, CGImageAlphaInfo, CGInterpolationQuality, CGLineCap,
+    CGLineJoin, CGPath, CGPathDrawingMode,
 };
 use objc2_foundation::{NSAttributedString, NSData, NSDictionary, NSNumber, NSString};
 
@@ -34,6 +35,7 @@ pub(super) struct Atlas {
     sleep: bool,
     pixels: bool,
     tap_clips: &'static [TapClip],
+    frame_counts: Option<[u8; 12]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,9 +45,16 @@ impl Atlas {
     pub(super) fn next_tap_index(self, index: usize) -> usize {
         (index + 1) % (TAP_REACTION_COUNT * self.tap_clips.len().max(1))
     }
+    fn frame_count(self, row: usize) -> usize {
+        self.frame_counts.map_or(self.columns, |counts| {
+            usize::from(counts[row.min(self.rows - 1)])
+        })
+    }
+
     fn frame_rect(self, Frame(row, col): Frame) -> CGRect {
+        let Frame(row, col) = self.frame(row, col);
         rect(
-            (col % self.columns * self.width) as f64,
+            (col * self.width) as f64,
             (row.min(self.rows - 1) * self.height) as f64,
             self.width as f64,
             self.height as f64,
@@ -53,7 +62,24 @@ impl Atlas {
     }
 
     pub(super) fn frame(self, row: usize, step: usize) -> Frame {
-        Frame(row, step % self.columns)
+        Frame(row, step % self.frame_count(row))
+    }
+
+    pub(super) fn blink_pose(self, row: usize) -> Option<Frame> {
+        let count = self.frame_count(row);
+        if count < 2 {
+            return None;
+        }
+        // Imported rows use the same midpoint as the WebView scheduler. The
+        // bundled sheets keep their dedicated blink and shifted sleep poses.
+        let column = if self.frame_counts.is_some() {
+            count / 2
+        } else if row == 11 {
+            4
+        } else {
+            6
+        };
+        Some(Frame(row, column.min(count - 1)))
     }
 
     pub(super) fn gaze(self, dx: f64, dy: f64) -> Option<Frame> {
@@ -62,7 +88,8 @@ impl Atlas {
         }
         // Top-down coordinates: the atlas starts at up, then rotates clockwise.
         let sector = ((dx.atan2(-dy) / (TAU / 16.0)).rem_euclid(16.0).round() as usize) % 16;
-        Some(Frame(9 + sector / 8, sector % 8))
+        let (row, col) = (9 + sector / 8, sector % 8);
+        (col < self.frame_count(row)).then_some(Frame(row, col))
     }
 }
 
@@ -91,9 +118,10 @@ pub(super) fn character(id: &str) -> &'static CharacterSpec {
 }
 
 pub(super) struct Sprite {
-    pub spec: &'static CharacterSpec,
+    spec: &'static CharacterSpec,
+    pub(super) imported: bool,
     pub atlas: Atlas,
-    image: Option<objc2::rc::Retained<CGImage>>,
+    image: Option<CFRetained<CGImage>>,
     cropped: Option<(Frame, CFRetained<CGImage>)>,
     crowned: bool,
 }
@@ -130,11 +158,58 @@ impl Sprite {
         }
         Self {
             spec,
+            imported: false,
             atlas,
-            image,
+            image: image.map(Into::into),
             cropped: None,
             crowned,
         }
+    }
+
+    pub(super) fn custom(imported: super::import::NativeSprite) -> Option<Self> {
+        use super::import::{CELL_HEIGHT, CELL_WIDTH, COLUMNS};
+        let (width, height) = imported.pixels.dimensions();
+        let bytes = CFData::from_bytes(imported.pixels.as_raw());
+        let provider = CGDataProvider::with_cf_data(Some(&bytes))?;
+        let space = CGColorSpace::new_device_rgb()?;
+        // SAFETY: the provider owns validated, tightly packed RGBA bytes.
+        // The null decode array selects the default channel mapping.
+        let image = unsafe {
+            CGImage::new(
+                width as usize,
+                height as usize,
+                8,
+                32,
+                width as usize * 4,
+                Some(&space),
+                CGBitmapInfo(CGImageAlphaInfo::Last.0),
+                Some(&provider),
+                std::ptr::null(),
+                true,
+                CGColorRenderingIntent::RenderingIntentDefault,
+            )
+        }?;
+        let rows = imported.pack.frames.len();
+        let mut frame_counts = [1; 12];
+        frame_counts[..rows].copy_from_slice(&imported.pack.frames);
+        Some(Self {
+            spec: character("lensy"),
+            imported: true,
+            atlas: Atlas {
+                columns: COLUMNS,
+                rows,
+                width: CELL_WIDTH as usize,
+                height: CELL_HEIGHT as usize,
+                v2: imported.pack.version() == 2,
+                sleep: rows == 12,
+                pixels: false,
+                tap_clips: &[],
+                frame_counts: Some(frame_counts),
+            },
+            image: Some(image),
+            cropped: None,
+            crowned: false,
+        })
     }
 
     fn draw(&mut self, cg: &CGContext, b: CGRect, frame: Frame) -> bool {
@@ -212,7 +287,7 @@ impl TapMotion {
             fps,
             millis: 0,
         };
-        motion.millis = motion.period().as_millis() as u64 * atlas.columns as u64;
+        motion.millis = motion.period().as_millis() as u64 * atlas.frame_count(row) as u64;
         Self::Row(motion)
     }
 
@@ -746,6 +821,7 @@ pub(super) fn fixture() -> PetSnapshot {
     use super::model::{Badges, Growth, Scope, Today};
     PetSnapshot {
         character: "lensy".into(),
+        appearance_revision: 0,
         size: Size::Medium,
         click_through: false,
         bubbles: true,
@@ -930,6 +1006,22 @@ mod build_pet_catalog;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_blinks_use_the_midpoint_of_each_populated_row() {
+        let mut counts = [1; 12];
+        counts[0] = 6;
+        counts[11] = 4;
+        let mut atlas = Atlas {
+            frame_counts: Some(counts),
+            ..character("lensy").atlas
+        };
+        assert_eq!(atlas.blink_pose(0), Some(Frame(0, 3)));
+        assert_eq!(atlas.blink_pose(11), Some(Frame(11, 2)));
+        counts[0] = 1;
+        atlas.frame_counts = Some(counts);
+        assert_eq!(atlas.blink_pose(0), None);
+    }
 
     #[test]
     fn embedded_crown_loads_at_level_five_with_the_original_frame_grid() {

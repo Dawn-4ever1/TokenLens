@@ -293,6 +293,29 @@ describe("0 fps power-saving scheduler", () => {
     scheduler.dispose();
   });
 
+  it("ends imported waving at the last occupied frame and wraps other rows within occupied slots", () => {
+    const fake = createFakeClock();
+    const frames: SchedulerFrame[] = [];
+    const scheduler = createPetScheduler({ clock: fake.clock, onFrame: (frame) => frames.push(frame) });
+    const custom = {
+      ...spec,
+      rows: 11,
+      hasSleepRow: false,
+      frameCounts: [7, 2, 8, 4, 5, 8, 6, 2, 6, 8, 8],
+    };
+    scheduler.setState("idle", custom);
+    scheduler.triggerTapReaction(0);
+    fake.advance(443);
+    expect(frames.filter(({ row }) => row === ATLAS_ROW.waving).map(({ col }) => col)).toEqual([0, 1, 2, 3]);
+    fake.advance(1);
+    expect(scheduler.currentFrame()).toMatchObject({ row: ATLAS_ROW.idle, col: 0 });
+    scheduler.setDragging("right");
+    fake.advance(200);
+    expect(scheduler.currentFrame()).toMatchObject({ row: ATLAS_ROW.runningRight, col: 0 });
+    expect(frameRect(custom, ATLAS_ROW.idle, 6).sx).toBe(6 * custom.cellWidth);
+    scheduler.dispose();
+  });
+
   it("keeps drag and celebration ahead of taps and skips tap motion with reduced motion", () => {
     const fake = createFakeClock();
     const scheduler = createPetScheduler({ clock: fake.clock, onFrame: () => {} });

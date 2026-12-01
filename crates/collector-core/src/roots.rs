@@ -396,6 +396,16 @@ impl RootMap {
     }
 
     fn client_for_with_case(&self, path: &Path, case_insensitive: bool) -> Option<(&str, bool)> {
+        self.matching_root(path, case_insensitive)
+            .map(|(_, client, metadata_only)| (client, metadata_only))
+    }
+
+    pub(crate) fn usage_root_for(&self, path: &Path) -> Option<(&str, &Path)> {
+        let (root, client, metadata_only) = self.matching_root(path, cfg!(windows))?;
+        (!metadata_only).then_some((client, root))
+    }
+
+    fn matching_root(&self, path: &Path, case_insensitive: bool) -> Option<(&Path, &str, bool)> {
         if self
             .ignored
             .iter()
@@ -417,7 +427,7 @@ impl RootMap {
                 }
             })
             .max_by_key(|(root, _, _, _)| root.components().count())
-            .map(|(_, client, metadata_only, _)| {
+            .map(|(root, client, metadata_only, _)| {
                 let is_openclaw_index = client == "openclaw"
                     && path
                         .file_name()
@@ -430,7 +440,7 @@ impl RootMap {
                             }
                         });
                 let is_metadata = *metadata_only || is_openclaw_index;
-                (client.as_str(), is_metadata)
+                (root.as_path(), client.as_str(), is_metadata)
             })
     }
 }

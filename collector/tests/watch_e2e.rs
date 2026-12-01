@@ -1,10 +1,11 @@
 //! End-to-end: `watch` on a synthetic home must end with exactly the snapshot
 //! a single uncached full scan produces.
 
-use std::io::{BufRead, BufReader};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -130,4 +131,103 @@ fn worker_nonzero_exit_is_reported_without_touching_the_snapshot() {
     // Numbers only: no path fragment of the temporary home is printed.
     let name = temp.path().file_name().unwrap().to_string_lossy();
     assert!(!text.contains(name.as_ref()));
+}
+
+#[test]
+fn watch_reads_a_held_open_codex_log() {
+    let temp = tempfile::tempdir().expect("home");
+    let log = paths(temp.path()).codex;
+    let mut initial = codex_header();
+    initial.push(codex_count(100, 100));
+    append(&log, &initial);
+    // The manual macOS negative control uses a probe interval longer than
+    // the test. Native FSEvents should not see the held-open append.
+    let interval = std::env::var("TOKENLENS_TEST_HELD_OPEN_PROBE_INTERVAL_MS")
+        .unwrap_or_else(|_| "1000".to_owned());
+    let mut child = Command::new(BIN)
+        .args(["watch", "--home"])
+        .arg(temp.path())
+        .args(["--probe-interval-ms", &interval])
+        .args(["--debounce-ms", "200", "--cooldown-ms", "300"])
+        .args(["--exit-after-secs", "10"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("watch");
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let line = serde_json::from_str::<Value>(&line.unwrap()).expect("JSON line");
+            let _ = sender.send((Instant::now(), line));
+        }
+    });
+    let mut ready = receiver.iter();
+    let full = ready.next().unwrap().1;
+    assert_eq!(full["scan"], "full");
+    assert_eq!(full["ok"], true);
+    assert_eq!(full["events"], 1);
+    let roots = ready.next().unwrap().1;
+    assert_eq!(roots["watch"], "roots");
+    assert_eq!(roots["roots"], 1);
+    assert_eq!(ready.next().unwrap().1["probeFiles"], 1);
+
+    let mut writer = OpenOptions::new().append(true).open(&log).unwrap();
+    let appended_at = Instant::now();
+    writeln!(writer, "{}", codex_count(250, 150)).unwrap();
+    writer.flush().unwrap();
+
+    assert!(child.wait().unwrap().success());
+    reader.join().unwrap();
+    let lines: Vec<_> = receiver.try_iter().collect();
+    let scan = lines
+        .iter()
+        .find(|(_, line)| line["scan"] == "triggered" && line["new"] == 1)
+        .expect("append scanned while file is still open");
+    assert_eq!(scan.1["ok"], true);
+    assert_eq!(scan.1["clients"], 1);
+    assert!(scan.0.saturating_duration_since(appended_at) < Duration::from_secs(6));
+
+    let summary = &lines.last().unwrap().1["summary"];
+    assert_eq!(summary["failures"], 0);
+    assert_eq!(summary["snapshotEvents"], 2);
+    let full = full_scan_digest(temp.path());
+    assert_eq!(summary["snapshotEvents"], full["event_count"]);
+    assert_eq!(summary["keySetSha256"], full["key_set_sha256"]);
+    assert_eq!(summary["valueSha256"], full["value_sha256"]);
+
+    // An open handle can be detected by inotify as well as by the probe.
+    // The macOS positive case specifically demonstrates the probe trigger.
+    if cfg!(target_os = "macos") {
+        assert!(summary["probeTriggers"].as_u64().unwrap() >= 1);
+    }
+    drop(writer);
+}
+
+#[test]
+fn watch_probes_an_idle_log_without_triggering() {
+    let temp = tempfile::tempdir().expect("home");
+    let mut initial = codex_header();
+    initial.push(codex_count(100, 100));
+    append(&paths(temp.path()).codex, &initial);
+    let output = Command::new(BIN)
+        .args(["watch", "--home"])
+        .arg(temp.path())
+        .args(["--probe-interval-ms", "300", "--exit-after-secs", "4"])
+        .output()
+        .expect("watch");
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("rollout-synthetic-codex-session"));
+    let lines: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["scan"], "full");
+    assert_eq!(lines[0]["ok"], true);
+    assert!(lines.iter().any(|line| line["probeFiles"] == 1));
+    let summary = &lines.last().unwrap()["summary"];
+    assert_eq!(summary["probeFiles"], 1);
+    assert_eq!(summary["probeTriggers"], 0);
+    assert_eq!(summary["triggeredScans"], 0);
 }

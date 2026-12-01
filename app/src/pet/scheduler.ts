@@ -1,6 +1,6 @@
 import type { PetTapClip } from "./catalog";
 import type { PetState } from "../lib/types";
-import { ATLAS_ROW, stateToRow, type AtlasSpec } from "./atlas";
+import { ATLAS_ROW, rowFrameCount, stateToRow, type AtlasSpec } from "./atlas";
 import { TAP_REACTION_COUNT } from "./interactions";
 
 export interface SchedulerFrame {
@@ -122,14 +122,15 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
 
   const scheduleBlink = (): void => {
     if (disposed || hidden || reducedMotion) return;
+    const mapped = stateToRow(state, spec);
+    const count = rowFrameCount(spec, mapped.row);
+    if (!mapped.allowIdleBlink || count < 2) return;
     const delay = Math.round(blinkMinMs + clock.random() * Math.max(0, blinkMaxMs - blinkMinMs));
     blinkTimer = clock.setTimeout(() => {
       blinkTimer = null;
       if (disposed || hidden || reducedMotion || override || frameTimer !== null) return;
-      const mapped = stateToRow(state, spec);
-      if (!mapped.allowIdleBlink) return;
       activeRow = mapped.row;
-      activeCol = Math.min(2, spec.columns - 1);
+      activeCol = spec.frameCounts ? Math.floor(count / 2) : Math.min(2, count - 1);
       emit(true);
       blinkEndTimer = clock.setTimeout(() => {
         blinkEndTimer = null;
@@ -172,7 +173,7 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
       } else if (override?.nextRow !== undefined) {
         activeRow = override.nextRow;
       } else {
-        activeCol = (activeCol + 1) % spec.columns;
+        activeCol = (activeCol + 1) % rowFrameCount(spec, activeRow);
       }
       emit(false);
       stepFrame();
@@ -243,7 +244,7 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
     setState(nextState, nextSpec, opts) {
       const changed = nextState !== state;
       state = nextState;
-      if (override?.kind === "tap" && spec.tapClips !== nextSpec.tapClips) override = null;
+      if (override?.kind === "tap" && (spec.tapClips !== nextSpec.tapClips || spec.frameCounts !== nextSpec.frameCounts)) override = null;
       spec = nextSpec;
       sparkle = Boolean(opts?.sparkle);
       if (override) {
@@ -266,14 +267,15 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
         return true;
       }
       const slot = index % TAP_REACTION_COUNT;
-      if (slot === 2 && spec.version === 2 && spec.rows > ATLAS_ROW.lookB) {
+      if (slot === 2 && spec.version === 2 && spec.rows > ATLAS_ROW.lookB &&
+          rowFrameCount(spec, ATLAS_ROW.lookA) > 4 && rowFrameCount(spec, ATLAS_ROW.lookB) > 4) {
         // Gaze starts at up and proceeds clockwise in the bundled v2 atlas.
         // Column 4 of the second/first row looks left/right, respectively.
         override = { kind: "tap", row: ATLAS_ROW.lookB, nextRow: ATLAS_ROW.lookA, col: 4, stepMs: 300, endsAt: now + 600 };
       } else {
         const row = slot === 0 ? ATLAS_ROW.waving : slot === 1 ? ATLAS_ROW.jumping : ATLAS_ROW.review;
         const stepMs = slot === 0 ? 111 : slot === 1 ? 100 : 125;
-        override = { kind: "tap", row, col: 0, stepMs, endsAt: now + stepMs * spec.columns };
+        override = { kind: "tap", row, col: 0, stepMs, endsAt: now + stepMs * rowFrameCount(spec, row) };
       }
       startOverride();
       return true;

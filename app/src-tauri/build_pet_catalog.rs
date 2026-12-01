@@ -127,7 +127,7 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
             };
             let id = leaf(&json["id"])
                 .unwrap_or_else(|| dir.file_name().unwrap().to_string_lossy().into());
-            if !slug(&id) {
+            if !slug(&id) || id.starts_with("custom-") {
                 return Err(invalid("invalid native pet id"));
             }
             if !seen.insert(id.clone()) {
@@ -220,7 +220,7 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                 }
             }
             let entry = format!(
-                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}] }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
+                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}], frame_counts: None }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
             );
             entries.push((rank, id, entry));
         }

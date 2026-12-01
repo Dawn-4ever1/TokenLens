@@ -58,7 +58,7 @@ export interface PetManifestRaw {
   anchors?: Partial<PetAnchors>;
 }
 
-export type PetSource = "own" | "official";
+export type PetSource = "own" | "official" | "custom";
 
 export interface PetCharacter {
   id: string;
@@ -77,6 +77,8 @@ export interface PetCharacter {
   attribution?: PetAttribution;
   anchors: PetAnchors;
   spritesheetUrl: string;
+  thumbnailUrl?: string;
+  frameCounts?: readonly number[];
   crownSpritesheetUrl?: string;
   tapClips?: readonly PetTapClip[];
   /** Nearest-neighbour upscaling (crisp pixel art). */
@@ -156,6 +158,7 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
       const version: 1 | 2 = raw.spriteVersionNumber === 2 ? 2 : 1;
       const hasSleepRow = Boolean(raw.hasSleepRow || raw.tokenlens?.sleepRow === 11 || (raw.rows ?? 0) >= 12);
       const id = raw.id?.trim() || folder;
+      if (id.startsWith("custom-")) continue;
       const attribution = raw.attribution ?? raw.tokenlens?.attribution;
       const cellHeight = raw.cellHeight || 208;
       const columns = raw.columns || 8;

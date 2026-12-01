@@ -1,10 +1,13 @@
 import { Check, RotateCcw, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge, Button, Card, Dialog, Segmented, Skeleton, Switch, cn } from "@/components/ui";
-import { app, errorMessage } from "@/lib/api";
+import { app, errorMessage, isTauri } from "@/lib/api";
 import { usePetSettings } from "@/lib/petSettings";
 import { exact } from "@/lib/format";
 import { useStatus } from "@/lib/status";
+import { importedPetCatalog, importedPetSprite, petImportError } from "@/lib/petImport";
+import { importedCharacter, type ImportedPack } from "@/pet/imported";
+import { PetImportDialog } from "./PetImportDialog";
 import type {
   PetGrowthInfo,
   PetLevel,
@@ -89,11 +92,13 @@ function Row({ title, hint, children }: { title: string; hint?: ReactNode; child
 
 export function Pet() {
   const { status } = useStatus();
-  const catalog = useMemo(() => getPetCatalog(), []);
+  const [imported, setImported] = useState<ImportedPack[]>([]);
+  const [importOpen, setImportOpen] = useState(false);
+  const catalog = useMemo(() => [...getPetCatalog(), ...imported.map((pack) => importedCharacter(pack))], [imported]);
   const showAttribution = useMemo(() => hasOfficialCharacters(catalog), [catalog]);
 
   // Settings load on their own so a slow growth read never blocks the switches.
-  const { settings, apply, reload } = usePetSettings();
+  const { settings, apply, reload, accept } = usePetSettings();
   const [growth, setGrowth] = useState<PetGrowthInfo | null>(null);
   const [snapshot, setSnapshot] = useState<PetSnapshot | null>(null);
   const [previewState, setPreviewState] = useState<PetState>("idle");
@@ -102,6 +107,18 @@ export function Pet() {
   const [error, setError] = useState<string | null>(null);
   const [positionResetNote, setPositionResetNote] = useState<string | null>(null);
   const [confirmResetGrowth, setConfirmResetGrowth] = useState(false);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    void importedPetCatalog().then((packs) => {
+      if (alive) setImported((current) => {
+        const known = new Set(current.map((pack) => pack.key));
+        return [...current, ...packs.filter((pack) => !known.has(pack.key))];
+      });
+    }).catch((reason) => { if (alive) setError(petImportError(reason)); });
+    return () => { alive = false; };
+  }, []);
 
   const loadGrowth = useCallback(async () => {
     setError(null);
@@ -273,6 +290,7 @@ export function Pet() {
       <Card
         title="形象画廊"
         subtitle="所有形象共用同一份成长进度；切换形象只换外观，不丢等级和设置"
+        action={isTauri() && <Button size="sm" onClick={() => setImportOpen(true)}>导入 ZIP</Button>}
         bodyClassName="pt-2"
       >
         {fellBack && (
@@ -296,6 +314,7 @@ export function Pet() {
                 aria-checked={selected}
                 data-pet-character={item.id}
                 disabled={busy}
+                aria-label={item.source === "custom" ? item.name.trim() || "自定义形象" : undefined}
                 onClick={() => void applyPatch({ character: item.id })}
                 className={cn(
                   "flex min-w-0 flex-col rounded-[var(--radius-control)] border bg-surface p-3 text-left transition-colors",
@@ -303,16 +322,18 @@ export function Pet() {
                 )}
               >
                 <div className="flex h-24 w-full items-center justify-center rounded-[var(--radius-small)] bg-surface-2/70">
-                  <PetThumb character={item} />
+                  {item.thumbnailUrl
+                    ? <img src={item.thumbnailUrl} width={72} height={78} alt="" className="h-[78px] w-[72px]" />
+                    : <PetThumb character={item} />}
                 </div>
                 <div className="mt-2.5 flex items-center justify-between gap-1.5">
-                  <span className="truncate text-[13px] font-medium text-ink">{item.name}</span>
+                  <span title={item.name} className="line-clamp-1 min-h-5 min-w-0 whitespace-pre-wrap break-words text-[13px] font-medium text-ink">{item.name}</span>
                   {selected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />}
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-ink-3">{item.subtitle}</div>
+                <div title={item.subtitle} className="mt-0.5 line-clamp-1 min-h-4 whitespace-pre-wrap break-words text-[11px] text-ink-3">{item.subtitle}</div>
                 <div className="mt-2 flex flex-wrap gap-1">
                   <Badge tone={item.source === "own" ? "primary" : "neutral"}>
-                    {item.source === "own" ? "自有" : item.attribution?.kind === "upstream" ? "原版形象" : "致敬形象"}
+                    {item.source === "custom" ? "自定义" : item.source === "own" ? "自有" : item.attribution?.kind === "upstream" ? "原版形象" : "致敬形象"}
                   </Badge>
                   {item.placeholder && <Badge tone="neutral">占位图</Badge>}
                 </div>
@@ -407,6 +428,15 @@ export function Pet() {
           </Button>
         </Row>
       </Card>
+
+      {importOpen && <PetImportDialog
+        onClose={() => setImportOpen(false)}
+        onImported={(pack, next) => {
+          setImported((current) => current.some(({ key }) => key === pack.key) ? current : [...current, pack]);
+          accept(next);
+          setImportOpen(false);
+        }}
+      />}
 
       <Dialog
         open={confirmResetGrowth}
@@ -558,14 +588,18 @@ function PreviewStage({
     imageRef.current = null;
     crownedRef.current = false;
     paintCenterRef.current = undefined;
-    void loadPetSprite(character, spriteUrl).then(({ image, crowned }) => {
+    const load = character.source === "custom"
+      ? importedPetSprite(character.id).then(({ spriteUrl }) =>
+          loadPetSprite({ ...character, spritesheetUrl: spriteUrl }, spriteUrl))
+      : loadPetSprite(character, spriteUrl);
+    void load.then(({ image, crowned }) => {
       if (!alive || !image) return;
       imageRef.current = image;
       crownedRef.current = crowned;
       specRef.current = detectAtlasSpec(character, image.naturalWidth, image.naturalHeight);
       paintCenterRef.current = measurePreviewCenter(image, specRef.current);
       schedulerRef.current?.redraw();
-    });
+    }).catch(() => undefined);
     return () => { alive = false; };
   }, [character, spriteUrl]);
 
@@ -637,7 +671,7 @@ function PreviewStage({
       <div className="flex min-w-0 flex-col gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-semibold text-ink">{character.name}</span>
+            <span className="min-w-0 max-w-full whitespace-pre-wrap break-words text-sm font-semibold text-ink">{character.name}</span>
             <Badge tone="primary">Lv.{level} · {stageName}</Badge>
           </div>
           <p className="mt-1 text-xs leading-5 text-ink-3">

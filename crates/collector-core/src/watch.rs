@@ -17,6 +17,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
 use crate::DateRange;
+use crate::probe::{HotFiles, Seed};
 use crate::roots::{RootMap, WatchRoot, watch_roots};
 use crate::schedule::{ScanKind, Scheduler, Timing};
 use crate::snapshot::{MergeStats, ScannedEvent, Scope, Snapshot};
@@ -85,7 +86,8 @@ pub struct WatchOptions {
 }
 
 pub enum Msg {
-    Change(String, bool),
+    Change(String, bool, Vec<PathBuf>),
+    ProbeSeed(Seed),
     WatchError,
     Done {
         kind: ScanKind,
@@ -115,6 +117,8 @@ pub struct WatchSummary {
     pub watched_roots: usize,
     pub watch_errors: u64,
     pub change_events: u64,
+    pub probe_files: usize,
+    pub probe_triggers: u64,
 }
 
 #[derive(Serialize)]
@@ -261,10 +265,9 @@ pub fn worker_env(command: &Command) -> Vec<(OsString, Option<OsString>)> {
 
 fn build_watcher(
     roots: &[WatchRoot],
-    ignored: &[PathBuf],
+    map: Arc<RootMap>,
     sender: Sender<Msg>,
 ) -> Result<RecommendedWatcher, ()> {
-    let map = RootMap::new(roots, ignored);
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         match result {
             Ok(event) => {
@@ -272,13 +275,17 @@ fn build_watcher(
                 if matches!(event.kind, EventKind::Access(_)) {
                     return;
                 }
-                let clients = event
-                    .paths
-                    .iter()
-                    .filter_map(|path| map.client_for(path))
-                    .collect::<BTreeSet<_>>();
-                for (client, metadata_only) in clients {
-                    let _ = sender.send(Msg::Change(client.to_owned(), metadata_only));
+                let mut clients = BTreeMap::<_, Vec<_>>::new();
+                for path in event.paths {
+                    if let Some((client, metadata_only)) = map.client_for(&path) {
+                        let paths = clients.entry((client, metadata_only)).or_default();
+                        if !metadata_only {
+                            paths.push(path);
+                        }
+                    }
+                }
+                for ((client, metadata_only), paths) in clients {
+                    let _ = sender.send(Msg::Change(client.to_owned(), metadata_only, paths));
                 }
             }
             Err(_) => {
@@ -328,6 +335,15 @@ fn build_watcher(
         return Err(());
     }
     Ok(watcher)
+}
+
+fn start_probe_seed(roots: &[WatchRoot], map: &Arc<RootMap>, sender: &Sender<Msg>) -> bool {
+    let (roots, map, sender) = (roots.to_vec(), Arc::clone(map), sender.clone());
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = sender.send(Msg::ProbeSeed(Seed::discover(&roots, &map)));
+        })
+        .is_ok()
 }
 
 fn print_line(out: &mut dyn Write, value: &impl Serialize) {
@@ -421,6 +437,12 @@ pub fn run(
     let mut summary = WatchSummary::default();
     let mut watcher: Option<RecommendedWatcher> = None;
     let mut roots: Vec<WatchRoot> = Vec::new();
+    let mut root_map = Arc::new(RootMap::default());
+    let mut hot_files = HotFiles::default();
+    let probe_interval = options.timing.probe_interval.max(Duration::from_millis(1));
+    let mut next_probe = started.checked_add(probe_interval);
+    let mut seeding = false;
+    let mut reseed_requested = false;
     let mut stopping = false;
     let stop_cancel = Arc::new(AtomicBool::new(false));
     loop {
@@ -433,6 +455,13 @@ pub fn run(
             scheduler.request_full(Instant::now());
         }
         let now = Instant::now();
+        if !stopping && next_probe.is_some_and(|due| now >= due) {
+            for client in hot_files.check(now) {
+                summary.probe_triggers += 1;
+                scheduler.on_change(now, &client, false);
+            }
+            next_probe = Instant::now().checked_add(probe_interval);
+        }
         if !stopping
             && !scheduler.is_running()
             && let Some(kind) = scheduler.poll(now)
@@ -455,19 +484,39 @@ pub fn run(
         if stopping && !scheduler.is_running() {
             break;
         }
-        let deadline = match (scheduler.next_deadline(), exit_at.filter(|_| !stopping)) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (left, right) => left.or(right),
-        };
+        let deadline = [
+            scheduler.next_deadline(),
+            exit_at.filter(|_| !stopping),
+            next_probe.filter(|_| !stopping),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let message = match deadline {
             Some(deadline) => receiver.recv_timeout(deadline.saturating_duration_since(now)),
             None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match message {
-            Ok(Msg::Change(client, metadata_only)) => {
+            Ok(Msg::Change(client, metadata_only, paths)) => {
                 summary.change_events += 1;
                 if !stopping {
-                    scheduler.on_change(Instant::now(), &client, metadata_only);
+                    let now = Instant::now();
+                    scheduler.on_change(now, &client, metadata_only);
+                    for path in paths {
+                        hot_files.observe(now, &root_map, path);
+                    }
+                }
+            }
+            Ok(Msg::ProbeSeed(seed)) => {
+                seeding = false;
+                if !stopping {
+                    hot_files.merge(Instant::now(), &root_map, seed);
+                    // A numeric readiness line allows testing held-open writes
+                    // after the first baselines have actually been installed.
+                    print_line(out, &serde_json::json!({ "probeFiles": hot_files.len() }));
+                    if std::mem::take(&mut reseed_requested) {
+                        seeding = start_probe_seed(&roots, &root_map, &sender);
+                    }
                 }
             }
             Ok(Msg::WatchError) => {
@@ -545,27 +594,38 @@ pub fn run(
                                 .collect::<BTreeSet<_>>();
                             let next = watch_roots(&options.home, options.use_env_roots, &detected);
                             scheduler.set_detected(detected);
-                            if watcher.is_none() || next != roots {
+                            let roots_changed = next != roots;
+                            if roots_changed {
+                                root_map = Arc::new(RootMap::new(&next, &options.ignored));
+                                hot_files.retain_roots(&root_map);
+                                roots = next;
+                            }
+                            if watcher.is_none() || roots_changed {
                                 // Build the new watcher before dropping the old one.
-                                let built = build_watcher(&next, &options.ignored, sender.clone());
+                                let built =
+                                    build_watcher(&roots, Arc::clone(&root_map), sender.clone());
                                 let ok = built.is_ok();
                                 watcher = built.ok();
-                                roots = if ok { next } else { Vec::new() };
                                 if ok {
                                     scheduler.on_watch_ok();
                                 } else {
                                     summary.watch_errors += 1;
                                     scheduler.on_watch_failed(Instant::now());
                                 }
-                                summary.watched_roots = roots.len();
+                                summary.watched_roots = if ok { roots.len() } else { 0 };
                                 print_line(
                                     out,
                                     &RootsLine {
                                         watch: "roots",
-                                        roots: roots.len(),
+                                        roots: summary.watched_roots,
                                         ok,
                                     },
                                 );
+                            }
+                            if seeding {
+                                reseed_requested = true;
+                            } else {
+                                seeding = start_probe_seed(&roots, &root_map, &sender);
                             }
                         }
                     }
@@ -610,6 +670,7 @@ pub fn run(
     summary.snapshot_events = snapshot.len();
     summary.key_set_sha256 = snapshot.key_set_sha256();
     summary.value_sha256 = snapshot.value_sha256();
+    summary.probe_files = hot_files.len();
     summary
 }
 
@@ -733,13 +794,15 @@ mod tests {
             },
         ];
         let (tx, _rx) = channel();
-        assert!(build_watcher(&roots, &[], tx.clone()).is_ok());
+        let map = Arc::new(RootMap::new(&roots, &[]));
+        assert!(build_watcher(&roots, map, tx.clone()).is_ok());
 
         let only_missing = vec![WatchRoot {
             client: "claude".into(),
             path: dir.path().join("missing"),
             metadata_only: false,
         }];
-        assert!(build_watcher(&only_missing, &[], tx).is_err());
+        let map = Arc::new(RootMap::new(&only_missing, &[]));
+        assert!(build_watcher(&only_missing, map, tx).is_err());
     }
 }

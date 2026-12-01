@@ -19,6 +19,7 @@ export const ATLAS_ROW = {
 
 export interface AtlasSpec {
   tapClips?: readonly PetTapClip[];
+  frameCounts?: readonly number[];
   version: 1 | 2;
   columns: number;
   rows: number;
@@ -49,7 +50,7 @@ export interface RowAnimationSpec {
 }
 
 export function detectAtlasSpec(
-  character: Pick<PetCharacter, "spriteVersionNumber" | "columns" | "rows" | "cellWidth" | "cellHeight" | "hasSleepRow" | "tapClips">,
+  character: Pick<PetCharacter, "spriteVersionNumber" | "columns" | "rows" | "cellWidth" | "cellHeight" | "hasSleepRow" | "tapClips" | "frameCounts">,
   naturalWidth?: number,
   naturalHeight?: number,
 ): AtlasSpec {
@@ -71,7 +72,7 @@ export function detectAtlasSpec(
   }
 
   const hasSleepRow = Boolean(character.hasSleepRow || rows >= 12);
-  return { version, columns, rows, cellWidth, cellHeight, hasSleepRow, ...(character.tapClips?.length ? { tapClips: character.tapClips } : {}) };
+  return { version, columns, rows, cellWidth, cellHeight, hasSleepRow, ...(character.tapClips?.length ? { tapClips: character.tapClips } : {}), ...(character.frameCounts ? { frameCounts: character.frameCounts } : {}) };
 }
 
 const STATE_MAP: Record<PetState, [row: number, fps: number, burstMs: number | null, blink?: boolean]> = {
@@ -92,9 +93,14 @@ export function stateToRow(state: PetState, spec: AtlasSpec): RowAnimationSpec {
   return { row, animated: fps > 0, fps, burstMs, settledFrame: 0, allowIdleBlink: Boolean(blink) };
 }
 
+export function rowFrameCount(spec: AtlasSpec, row: number): number {
+  return spec.frameCounts?.[row] ?? spec.columns;
+}
+
 export function frameRect(spec: AtlasSpec, row: number, col: number): SpriteRect {
   const safeRow = Math.max(0, Math.min(spec.rows - 1, Math.floor(row)));
-  const safeCol = Math.max(0, Math.min(spec.columns - 1, ((Math.floor(col) % spec.columns) + spec.columns) % spec.columns));
+  const count = rowFrameCount(spec, safeRow);
+  const safeCol = ((Math.floor(col) % count) + count) % count;
   return {
     sx: safeCol * spec.cellWidth,
     sy: safeRow * spec.cellHeight,
@@ -114,10 +120,9 @@ export function lookFrameForVector(dx: number, dy: number, spec: AtlasSpec): { r
   // Start at straight up and advance clockwise, matching the atlas and Mac renderer.
   const angle = (Math.atan2(dx, -dy) + twoPi) % twoPi;
   const sector = Math.round(angle / (twoPi / 16)) % 16;
-  return {
-    row: sector < 8 ? ATLAS_ROW.lookA : ATLAS_ROW.lookB,
-    col: sector % 8,
-  };
+  const row = sector < 8 ? ATLAS_ROW.lookA : ATLAS_ROW.lookB;
+  const col = sector % 8;
+  return col < rowFrameCount(spec, row) ? { row, col } : null;
 }
 
 /** Body scale grows from 0.92x at Lv.1 to 1.0x at Lv.2+. */

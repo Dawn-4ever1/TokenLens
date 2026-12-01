@@ -9,6 +9,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-pet-start-drag",
+    "allow-pet-selected-imported-sprite",
     "allow-pet-snapshot",
     "allow-pet-open-dashboard",
     "allow-pet-context-menu"

@@ -14,6 +14,7 @@ export function usePetSettings(): {
   settings: PetSettings | null;
   apply: (patch: PetSettingsPatch) => Promise<PetSettings>;
   reload: () => Promise<void>;
+  accept: (settings: PetSettings) => void;
 } {
   const [settings, setSettings] = useState<PetSettings | null>(null);
   // Bumped by every value we accept; a read only lands if nothing newer came in.
@@ -62,5 +63,5 @@ export function usePetSettings(): {
     [accept],
   );
 
-  return { settings, apply, reload };
+  return { settings, apply, reload, accept };
 }

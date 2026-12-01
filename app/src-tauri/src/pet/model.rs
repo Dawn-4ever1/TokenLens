@@ -376,6 +376,7 @@ impl Growth {
 #[serde(rename_all = "camelCase")]
 pub struct PetSnapshot {
     pub character: String,
+    pub appearance_revision: u64,
     pub size: Size,
     pub click_through: bool,
     pub bubbles: bool,

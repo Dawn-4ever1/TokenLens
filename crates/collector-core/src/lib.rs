@@ -3,6 +3,7 @@
 pub mod credentials;
 pub mod interactive;
 mod mapping;
+mod probe;
 pub mod qoder;
 mod qoder_ide;
 pub mod roots;

@@ -75,6 +75,7 @@ function boot(): void {
   let spec: AtlasSpec = detectAtlasSpec(character);
   let currentImage: HTMLImageElement | null = null;
   let requestedUrl: string | null = null;
+  let requestingImport: symbol | null = null;
   let crowned = false;
   let loadToken = 0;
   let lastBox: CharacterBox = { x: 20, y: 58, w: 96, h: 104 };
@@ -211,13 +212,40 @@ function boot(): void {
     });
   };
 
+  const requestImportedSprite = async (id: string, retry = true): Promise<void> => {
+    // Only this request can update or release the current selection's slot.
+    const request = Symbol();
+    requestingImport = request;
+    const imported = await import("./imported")
+      .then(({ loadSelectedImportedCharacter }) => requestingImport === request ? loadSelectedImportedCharacter(id) : null)
+      .catch(() => null);
+    if (requestingImport !== request) return;
+    requestingImport = null;
+    if (!imported) {
+      if (retry) void requestImportedSprite(id, false);
+      return;
+    }
+    character = imported;
+    tapIndex = 0;
+    loadCharacterImage(character);
+    scheduler.setState(snapshot.state, spec, { retriggerBurst: true, sparkle: snapshot.state === "celebrating" });
+  };
+
   const applySnapshot = (next: PetSnapshot): void => {
     const isFreshUpdate = next.generatedAt !== lastGeneratedAt;
+    const appearanceChanged = next.character !== snapshot.character || next.appearanceRevision !== snapshot.appearanceRevision;
     lastGeneratedAt = next.generatedAt;
     snapshot = next;
-    const nextCharacter = resolvePetCharacter(next.character);
-    if (nextCharacter.id !== character.id) tapIndex = 0;
-    character = nextCharacter;
+    const custom = isTauri() && next.character.startsWith("custom-");
+    if (appearanceChanged) requestingImport = null;
+    if (custom && !requestingImport && (appearanceChanged || next.character !== character.id)) {
+      void requestImportedSprite(next.character);
+    }
+    if (!custom || next.character !== character.id) {
+      const nextCharacter = resolvePetCharacter(next.character);
+      if (nextCharacter.id !== character.id) tapIndex = 0;
+      character = nextCharacter;
+    }
 
     root.dataset.clickThrough = String(next.clickThrough);
     root.dataset.size = next.size;
@@ -355,10 +383,14 @@ function boot(): void {
 
   // Initial load: fetch snapshot once from Rust in Tauri, or render query snapshot in browser mode.
   if (isTauri()) {
-    void invoke<PetSnapshot>("pet_snapshot")
-      .then((initial) => applySnapshot(initial))
-      .catch(() => applySnapshot(snapshot));
-    void listen<PetSnapshot>("pet://snapshot", (event) => applySnapshot(event.payload)).catch(() => undefined);
+    let receivedEvent = false;
+    void listen<PetSnapshot>("pet://snapshot", (event) => {
+      receivedEvent = true;
+      applySnapshot(event.payload);
+    }).catch(() => undefined).then(async () => {
+      const initial = await invoke<PetSnapshot>("pet_snapshot").catch(() => snapshot);
+      if (!receivedEvent) applySnapshot(initial);
+    });
   } else {
     void import("./previewSnapshot").then(({ snapshotFromQuery }) => applySnapshot(snapshotFromQuery(location.search)));
   }

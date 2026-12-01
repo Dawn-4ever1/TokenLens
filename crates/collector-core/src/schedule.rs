@@ -14,6 +14,7 @@ pub struct Timing {
     pub cooldown: Duration,
     pub full_interval: Duration,
     pub poll_interval: Duration,
+    pub probe_interval: Duration,
     pub backoff_initial: Duration,
     pub backoff_max: Duration,
 }
@@ -26,6 +27,7 @@ impl Default for Timing {
             cooldown: Duration::from_secs(30),
             full_interval: Duration::from_secs(3600),
             poll_interval: Duration::from_secs(300),
+            probe_interval: Duration::from_secs(30),
             backoff_initial: Duration::from_secs(60),
             backoff_max: Duration::from_secs(900),
         }

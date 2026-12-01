@@ -135,6 +135,11 @@ fn main() {
             updater::install_update,
             updater::set_auto_check_updates,
             quota::subscription_quotas,
+            pet::pet_import_catalog,
+            pet::pet_import_archive_preview,
+            pet::pet_import_archive_commit,
+            pet::pet_import_sprite,
+            pet::pet_selected_imported_sprite,
             pet::pet_settings,
             pet::set_pet_settings,
             pet::pet_growth,
@@ -278,8 +283,14 @@ mod permission_tests {
             "pet_open_dashboard",
             "pet_context_menu",
             "pet_start_drag",
+            "pet_selected_imported_sprite",
         ];
-        let pet_only = ["pet_open_dashboard", "pet_context_menu", "pet_start_drag"];
+        let pet_only = [
+            "pet_open_dashboard",
+            "pet_context_menu",
+            "pet_start_drag",
+            "pet_selected_imported_sprite",
+        ];
         let allow = |cmd: &str| format!("allow-{}", cmd.replace('_', "-"));
         let expected_main: BTreeSet<_> = handlers
             .into_iter()
@@ -350,10 +361,11 @@ mod permission_tests {
             "pet_open_dashboard",
             "pet_context_menu",
             "pet_start_drag",
+            "pet_selected_imported_sprite",
         ];
         let commands = manifest_commands();
         assert!(commands.len() > 30);
-        // Every app command: the pet reaches only its four, the dashboard
+        // Every app command: the pet reaches only its explicit set, the dashboard
         // reaches everything else, and a remote page reaches nothing.
         for command in commands {
             if command == "pet_snapshot" {

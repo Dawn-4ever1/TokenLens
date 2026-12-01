@@ -395,6 +395,7 @@ export interface PetGrowth {
 /** Snapshot pushed from Rust to the pet window (`pet://snapshot`) and returned by `pet_snapshot` (D083). */
 export interface PetSnapshot {
   character: string;
+  appearanceRevision?: number;
   size: PetSize;
   clickThrough: boolean;
   bubbles: boolean;

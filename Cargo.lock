@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "collector"
-version = "0.5.41"
+version = "0.5.42"
 dependencies = [
  "chrono",
  "clap",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "collector-core"
-version = "0.5.41"
+version = "0.5.42"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -2466,10 +2466,21 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
+]
+
+[[package]]
+name = "image-webp"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
 ]
 
 [[package]]
@@ -5815,7 +5826,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenlens-app"
-version = "0.5.41"
+version = "0.5.42"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5825,7 +5836,9 @@ dependencies = [
  "dirs 5.0.1",
  "getrandom 0.4.3",
  "iana-time-zone",
+ "image",
  "keyring",
+ "libc",
  "notify-rust",
  "objc2",
  "objc2-app-kit",
@@ -5835,6 +5848,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -5851,6 +5865,7 @@ dependencies = [
  "url",
  "usage-event",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -7565,6 +7580,7 @@ checksum = "e3476fd497ac8af5b1ec7b51acab7bef380f7e8dd8e0487595bafd839417a302"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",

@@ -146,6 +146,8 @@ struct WatchArgs {
     #[arg(long, hide = true, default_value_t = 300)]
     poll_interval_secs: u64,
     #[arg(long, hide = true)]
+    probe_interval_ms: Option<u64>,
+    #[arg(long, hide = true)]
     exit_after_secs: Option<u64>,
     /// Parse every scan without upstream's persistent source cache.
     #[arg(long, hide = true)]
@@ -315,6 +317,9 @@ fn watch_options(args: &WatchArgs) -> Result<WatchOptions, Box<dyn std::error::E
             cooldown: Duration::from_millis(args.cooldown_ms),
             full_interval: Duration::from_secs(args.full_interval_secs),
             poll_interval: Duration::from_secs(args.poll_interval_secs),
+            probe_interval: args
+                .probe_interval_ms
+                .map_or(Timing::default().probe_interval, Duration::from_millis),
             ..Timing::default()
         },
         worker_timeout: Duration::from_secs(300),

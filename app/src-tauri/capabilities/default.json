@@ -44,6 +44,10 @@
     "allow-set-pet-settings",
     "allow-pet-growth",
     "allow-reset-pet-growth",
+    "allow-pet-import-catalog",
+    "allow-pet-import-archive-preview",
+    "allow-pet-import-archive-commit",
+    "allow-pet-import-sprite",
     "allow-pet-snapshot"
   ]
 }

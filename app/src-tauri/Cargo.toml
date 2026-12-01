@@ -1,6 +1,6 @@
 [package]
 name = "tokenlens-app"
-version = "0.5.41"
+version = "0.5.42"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -23,9 +23,11 @@ collector-core = { path = "../../crates/collector-core" }
 dirs.workspace = true
 getrandom = "0.4"
 iana-time-zone = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tauri = { version = "2.12", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-autostart = "2.7"
 tauri-plugin-clipboard-manager = "2.4"
@@ -38,6 +40,10 @@ tokio.workspace = true
 tower = { version = "0.5", default-features = false, features = ["util"] }
 usage-event = { path = "../../crates/usage-event" }
 url = "2"
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
@@ -49,7 +55,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
-    "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGDisplayConfiguration",
+    "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration",
     "CGGradient", "CGImage", "CGPath",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
