@@ -146,16 +146,16 @@ function PetShortcut() {
         title="桌面宠物"
         hint="在桌面角落显示跟随用量变化的小宠物；可在「宠物」页挑选形象、查看成长和调整显示方式"
       >
+        <Button size="sm" variant="ghost" onClick={() => go("pet")}>
+          前往宠物页
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+        </Button>
         <Switch
           label="桌面宠物开关"
           checked={pet?.enabled ?? false}
           disabled={!pet || busy}
           onChange={(enabled) => void toggle(enabled)}
         />
-        <Button size="sm" variant="ghost" onClick={() => go("pet")}>
-          前往宠物页
-          <ChevronRight className="h-3.5 w-3.5" aria-hidden />
-        </Button>
       </Row>
       {error && <p role="alert" className="pb-2 text-xs text-bad">{error}</p>}
     </>
