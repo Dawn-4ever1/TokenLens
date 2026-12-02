@@ -4,10 +4,11 @@ import { ClientName, ModelName } from "@/components/common";
 import { compact, relativeTime } from "@/lib/format";
 import { useDashboard, useData } from "@/lib/data";
 import { clientLabel, modelLabel, NO_PROJECT_KEY } from "@/lib/labels";
-import { RANGE_PRESETS, activeFilterCount, isValidDate, rangeLabel, resolveRange, todayIn, type Filters, type RangePreset } from "@/lib/range";
+import { RANGE_PRESETS, activeFilterCount, rangeLabel, resolveRange, todayIn, type RangePreset } from "@/lib/range";
 import { useStatus } from "@/lib/status";
 import type { FilterOption, FilterOptions, Summary } from "@/lib/types";
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Segmented, Tip, cn, inputClass } from "./ui";
+import { RangeCalendar } from "./RangeCalendar";
+import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Segmented, Tip, cn } from "./ui";
 
 type ListKey = "devices" | "clients" | "models" | "projects";
 
@@ -50,41 +51,15 @@ export function RangePicker() {
               </span>
             </Button>
           </PopoverTrigger>
-          <PopoverContent className="w-64">
-            <CustomDates filters={filters} onChange={(patch) => setFilters((previous) => ({ ...previous, ...patch }))} />
+          <PopoverContent className="w-auto p-0">
+            <RangeCalendar
+              filters={filters}
+              onChange={(patch) => setFilters((previous) => ({ ...previous, ...patch }))}
+              onDone={() => setOpen(false)}
+            />
           </PopoverContent>
         </Popover>
       )}
-    </div>
-  );
-}
-
-function CustomDates({ filters, onChange }: { filters: Filters; onChange: (patch: Partial<Filters>) => void }) {
-  return (
-    <div className="space-y-3">
-      <p className="text-xs text-ink-3">包含起止两天，按看板时区的自然日。</p>
-      <label className="block text-xs text-ink-2">
-        开始
-        <input
-          type="date"
-          className={cn(inputClass, "mt-1")}
-          value={filters.customFrom ?? ""}
-          min="2000-01-01"
-          max="2100-12-31"
-          onChange={(event) => isValidDate(event.target.value) && onChange({ customFrom: event.target.value })}
-        />
-      </label>
-      <label className="block text-xs text-ink-2">
-        结束
-        <input
-          type="date"
-          className={cn(inputClass, "mt-1")}
-          value={filters.customTo ?? ""}
-          min="2000-01-01"
-          max="2100-12-31"
-          onChange={(event) => isValidDate(event.target.value) && onChange({ customTo: event.target.value })}
-        />
-      </label>
     </div>
   );
 }

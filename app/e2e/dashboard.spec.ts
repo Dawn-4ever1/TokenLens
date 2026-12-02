@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { clientLabel } from "../src/lib/labels";
+import { freezeClock } from "./clock";
 
 type View = "overview" | "trends" | "sessions" | "quota" | "pet" | "devices" | "cloud" | "settings";
 
@@ -294,6 +295,8 @@ test("overview keeps equal KPIs until Tokens needs more room, then stacks tools 
   });
 
   await page.setViewportSize({ width: 1440, height: 900 });
+  // The medium layout needs a month-to-date total long enough to crowd the Tokens card.
+  await freezeClock(page);
   const errors = await open(page, { exactNumbers: true });
   await settle(page, "总览");
   const wide = await measure();

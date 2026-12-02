@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { freezeClock } from "./clock";
 
 async function openOverview(page: import("@playwright/test").Page, width = 1200) {
   await page.setViewportSize({ width, height: 900 });
@@ -21,6 +22,7 @@ function summaryCard(page: import("@playwright/test").Page) {
 test("five calendar ranges update the figures, including custom dates", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await freezeClock(page);
   await openOverview(page);
   const picker = page.getByRole("radiogroup", { name: "时间范围" });
   await expect(picker.getByRole("radio").allTextContents()).resolves.toEqual(["日", "周", "月", "总计", "自定义"]);
@@ -35,8 +37,9 @@ test("five calendar ranges update the figures, including custom dates", async ({
   }
   await picker.getByRole("radio", { name: "自定义", exact: true }).click();
   await expect(page.getByRole("button", { name: "修改日期", exact: true })).toBeVisible();
-  await page.getByLabel("开始", { exact: true }).fill("2026-11-03");
-  await page.getByLabel("结束", { exact: true }).fill("2026-11-05");
+  await page.getByRole("button", { name: "2026年11月3日", exact: true }).click();
+  await page.getByRole("button", { name: "2026年11月5日", exact: true }).click();
+  await expect(page.getByRole("grid")).toHaveCount(0);
   await expect(summary.getByRole("heading", { name: "TOKENS", exact: true })).toBeVisible();
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("tokenlens.filters.v1") ?? "{}"));
   expect(stored).toMatchObject({ preset: "custom", customFrom: "2026-11-03", customTo: "2026-11-05" });
@@ -46,6 +49,7 @@ test("five calendar ranges update the figures, including custom dates", async ({
 test("device picker lists every device without descriptions and filters every page", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  await freezeClock(page);
   await openOverview(page, 1440);
   const scope = page.getByRole("button", { name: "设备范围：全账号", exact: true });
   await expect(scope).toBeVisible();
@@ -204,19 +208,8 @@ test("Overview uses bars for every calendar preset and keeps the full week acros
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1200, height: 900 });
+  await freezeClock(page);
   await page.addInitScript(() => {
-    const fixedNow = Date.parse("2026-11-24T22:30:00+08:00");
-    const RealDate = Date;
-    class FixedDate extends RealDate {
-      constructor(...args: unknown[]) {
-        if (args.length === 0) super(fixedNow);
-        else super(...(args as [number]));
-      }
-      static override now() {
-        return fixedNow;
-      }
-    }
-    window.Date = FixedDate as DateConstructor;
     if (sessionStorage.getItem("weekly-seeded")) return;
     sessionStorage.setItem("weekly-seeded", "1");
     localStorage.clear();
@@ -253,9 +246,15 @@ test("Overview uses bars for every calendar preset and keeps the full week acros
     if (direction === "graphite") {
       // The former graphite cutoff switched daily series longer than 45 buckets to a line.
       await picker.getByRole("radio", { name: "自定义", exact: true }).click();
-      await page.getByLabel("开始", { exact: true }).fill("2026-09-01");
-      await page.getByLabel("结束", { exact: true }).fill("2026-11-24");
-      await page.keyboard.press("Escape");
+      const prevMonth = page.getByRole("button", { name: "前一个月", exact: true });
+      const nextMonth = page.getByRole("button", { name: "后一个月", exact: true });
+      await prevMonth.click();
+      await prevMonth.click();
+      await page.getByRole("button", { name: "2026年9月1日", exact: true }).click();
+      await nextMonth.click();
+      await nextMonth.click();
+      await page.getByRole("button", { name: "2026年11月24日", exact: true }).click();
+      await expect(page.getByRole("grid")).toHaveCount(0);
       await expect.poll(async () => {
         const { xAxisData, series } = await readChartOption(chart);
         return { days: xAxisData.length, types: series.map(({ type }) => type) };
