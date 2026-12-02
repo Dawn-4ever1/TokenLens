@@ -44,6 +44,7 @@ pub(crate) fn render_review(directory: Option<&std::path::Path>) -> std::io::Res
 }
 
 const SETTINGS: &str = "pet://settings";
+const FALLBACK_CHARACTER: &str = "lensy";
 const HISTORY_EVERY: Duration = Duration::from_secs(3600);
 const QUOTA_EVERY: Duration = Duration::from_secs(300);
 const QUOTA_GAP: Duration = Duration::from_secs(60);
@@ -432,6 +433,48 @@ impl PetState {
             data.prefs.settings.clone()
         };
         Ok(settings)
+    }
+
+    fn delete_import(&self, key: &str) -> (CmdResult<Settings>, Option<Settings>) {
+        let store = match self.imports.try_lock() {
+            Ok(store) => store,
+            Err(_) => return (Err(CommandError::new("pet_import_busy")), None),
+        };
+        if let Err(err) = store.verify_deletable(key) {
+            return (Err(err), None);
+        }
+        let mut data = lock(&self.data);
+        if !data.imported.contains_key(key) {
+            return (Err(CommandError::new("pet_pack_missing")), None);
+        }
+        let previous = data.prefs.clone();
+        let previous_revision = data.appearance_revision;
+        let was_selected = previous.settings.character == key;
+        if was_selected {
+            let mut next = previous.clone();
+            next.settings.character = FALLBACK_CHARACTER.to_owned();
+            if self.save(&mut data, next).is_err() {
+                return (Err(CommandError::new("pet_pack_delete")), None);
+            }
+        }
+        if let Err(err) = store.delete(key) {
+            let notify = if was_selected {
+                if self.save(&mut data, previous).is_ok() {
+                    data.appearance_revision = previous_revision;
+                    None
+                } else {
+                    // pet.json and memory already moved to fallback; sync UI/pet even on error.
+                    Some(data.prefs.settings.clone())
+                }
+            } else {
+                None
+            };
+            return (Err(err), notify);
+        }
+        data.imported.remove(key);
+        let settings = data.prefs.settings.clone();
+        let notify = was_selected.then(|| settings.clone());
+        (Ok(settings), notify)
     }
 
     fn prefs(&self) -> Prefs {
@@ -1040,6 +1083,23 @@ pub async fn pet_import_sprite(caller: WebviewWindow, key: String) -> CmdResult<
             return Err(CommandError::new("pet_pack_missing"));
         }
         import::Store::new(&state.dir).web_sprite(&key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pet_import_delete(caller: WebviewWindow, key: String) -> CmdResult<Settings> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), move |app| {
+        let state = app.state::<PetState>();
+        let (result, notify) = state.delete_import(&key);
+        if let Some(settings) = notify {
+            let _ = reconcile(app, false);
+            let _ = app.emit_to(window::MAIN, SETTINGS, &settings);
+            tray::poke(app, tray::Poke::Status);
+            state.wake.notify_one();
+        }
+        result
     })
     .await
 }

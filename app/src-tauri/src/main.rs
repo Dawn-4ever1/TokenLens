@@ -139,6 +139,7 @@ fn main() {
             pet::pet_import_archive_preview,
             pet::pet_import_archive_commit,
             pet::pet_import_sprite,
+            pet::pet_import_delete,
             pet::pet_selected_imported_sprite,
             pet::pet_settings,
             pet::set_pet_settings,

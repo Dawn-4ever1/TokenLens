@@ -48,6 +48,7 @@
     "allow-pet-import-archive-preview",
     "allow-pet-import-archive-commit",
     "allow-pet-import-sprite",
+    "allow-pet-import-delete",
     "allow-pet-snapshot"
   ]
 }

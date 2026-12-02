@@ -36,6 +36,7 @@ const COMMANDS: &[&str] = &[
     "pet_import_archive_preview",
     "pet_import_archive_commit",
     "pet_import_sprite",
+    "pet_import_delete",
     "pet_selected_imported_sprite",
     "pet_settings",
     "set_pet_settings",

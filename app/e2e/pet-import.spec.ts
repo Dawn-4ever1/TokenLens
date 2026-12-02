@@ -227,3 +227,211 @@ test("rapid pet switching ignores stale requests and re-import refreshes the sam
   await page.evaluate((key) => window.__petImportTest.finish(4, key), custom);
   await expect(root).toHaveAttribute("data-character", custom);
 });
+
+test("custom pet cards support bottom-right deletion with confirmation, error handling, and fallback to lensy", async ({ page }) => {
+  const packA = { key: `custom-${"1".repeat(56)}`, displayName: "  小狐狸\n 一号  " };
+  const packB = { key: `custom-${"2".repeat(56)}`, displayName: "小企鹅 二号" };
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  await page.addInitScript(({ packA, packB }) => {
+    localStorage.setItem("tokenlens.page.v1", JSON.stringify("pet"));
+    const frames = [7, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
+    const art = (color: string, atlas = false) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = atlas ? 1536 : 72;
+      canvas.height = atlas ? 2288 : 78;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = color;
+      if (atlas) {
+        for (const [row, count] of frames.entries()) {
+          for (let col = 0; col < count; col += 1) {
+            ctx.fillRect(col * 192 + 70, row * 208 + 80, 60, 55);
+          }
+        }
+      } else {
+        ctx.fillRect(18, 18, 36, 36);
+      }
+      return canvas.toDataURL();
+    };
+    const allPacks = [
+      { key: packA.key, id: "fox", displayName: packA.displayName, description: "未选中的自定义形象", spriteVersionNumber: 2, frames, color: "#cc5500" },
+      { key: packB.key, id: "penguin", displayName: packB.displayName, description: "当前选中的自定义形象", spriteVersionNumber: 2, frames, color: "#0066aa" },
+    ];
+    if (!sessionStorage.getItem("e2e-delete-seeded")) {
+      localStorage.setItem("e2e-imported-pets", JSON.stringify([packA.key, packB.key]));
+      sessionStorage.setItem("tokenlens.mock.pet-settings", JSON.stringify({
+        enabled: false,
+        character: packB.key,
+        size: "medium",
+        bubbles: true,
+        hoverCard: true,
+        clickThrough: false,
+        macAllSpaces: true,
+      }));
+      sessionStorage.setItem("e2e-delete-seeded", "1");
+    }
+    const readKeys = (): string[] => {
+      try {
+        return JSON.parse(localStorage.getItem("e2e-imported-pets") ?? "[]") as string[];
+      } catch {
+        return [];
+      }
+    };
+    const makePack = (entry: typeof allPacks[number]) => ({
+      key: entry.key,
+      id: entry.id,
+      displayName: entry.displayName,
+      description: entry.description,
+      spriteVersionNumber: entry.spriteVersionNumber,
+      frames: entry.frames,
+      thumbnailUrl: art(entry.color),
+    });
+    const browser = window as unknown as Record<string, unknown>;
+    browser.__TAURI_INTERNALS__ = {
+      transformCallback: () => 0,
+      invoke: async (command: string, args: Record<string, unknown> = {}) => {
+        if (command.startsWith("plugin:event|")) return 0;
+        if (command === "pet_import_catalog") {
+          const keys = readKeys();
+          return allPacks.filter((entry) => keys.includes(entry.key)).map(makePack);
+        }
+        if (command === "pet_import_sprite" || command === "pet_selected_imported_sprite") {
+          const keys = readKeys();
+          const entry = allPacks.find((item) => item.key === args.key && keys.includes(item.key));
+          if (!entry) throw { kind: "pet_pack_missing" };
+          return { key: entry.key, frames: entry.frames, spriteVersionNumber: 2, spriteUrl: art(entry.color, true) };
+        }
+        const mockPath = new URL("/src/lib/mock.ts", location.href).href;
+        const mock = await import(mockPath);
+        if (command === "pet_import_delete") {
+          const targetKey = String(args.key ?? "");
+          if (sessionStorage.getItem("e2e-delete-fail-once") === "1") {
+            sessionStorage.removeItem("e2e-delete-fail-once");
+            throw { kind: "pet_pack_delete" };
+          }
+          const keys = readKeys();
+          if (!keys.includes(targetKey)) throw { kind: "pet_pack_missing" };
+          localStorage.setItem("e2e-imported-pets", JSON.stringify(keys.filter((k) => k !== targetKey)));
+          const current = (await mock.command("pet_settings", {})) as { character: string };
+          if (current.character === targetKey) {
+            return mock.command("set_pet_settings", { settings: { character: "lensy" } });
+          }
+          return current;
+        }
+        return mock.command(command, args);
+      },
+    };
+    browser.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
+  }, { packA, packB });
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto("/?server");
+  const gallery = page.getByTestId("pet-gallery");
+  const cardA = gallery.locator(`[data-pet-character="${packA.key}"]`);
+  const cardB = gallery.locator(`[data-pet-character="${packB.key}"]`);
+  const deleteA = gallery.locator(`[data-pet-delete="${packA.key}"]`);
+  const deleteB = gallery.locator(`[data-pet-delete="${packB.key}"]`);
+
+  await expect(cardA).toBeVisible();
+  await expect(cardB).toHaveAttribute("aria-checked", "true");
+  await expect(gallery.locator("[data-pet-delete]")).toHaveCount(2);
+  for (const builtin of ["clawd", "lensy", "deepseek-whale", "codex", "gugu-gaga"]) {
+    await expect(gallery.locator(`[data-pet-delete="${builtin}"]`)).toHaveCount(0);
+  }
+
+  // Verify bottom-right placement, zero badge overlap, and zero horizontal overflow across 1440 / 1200 / 900.
+  for (const width of [1440, 1200, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    const hasOverflow = await page.evaluate(() => {
+      const root = document.documentElement;
+      const main = document.querySelector("main");
+      return root.scrollWidth > root.clientWidth || (main ? main.scrollWidth > main.clientWidth + 1 : false);
+    });
+    expect(hasOverflow).toBe(false);
+
+    for (const [card, del] of [[cardA, deleteA], [cardB, deleteB]] as const) {
+      const cardBox = (await card.boundingBox())!;
+      const delBox = (await del.boundingBox())!;
+      const badgeBox = (await card.getByText("自定义", { exact: true }).boundingBox())!;
+      expect(delBox.x).toBeGreaterThanOrEqual(cardBox.x + cardBox.width / 2);
+      expect(delBox.y).toBeGreaterThanOrEqual(cardBox.y + cardBox.height / 2);
+      expect(delBox.x + delBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1);
+      expect(delBox.y + delBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height + 1);
+      const overlaps =
+        badgeBox.x < delBox.x + delBox.width &&
+        badgeBox.x + badgeBox.width > delBox.x &&
+        badgeBox.y < delBox.y + delBox.height &&
+        badgeBox.y + badgeBox.height > delBox.y;
+      expect(overlaps).toBe(false);
+    }
+  }
+
+  await page.setViewportSize({ width: 1200, height: 900 });
+
+  // Deleting an unselected card opens confirmation without selecting it; cancelling keeps everything intact.
+  await deleteA.click();
+  const dialog = page.getByRole("dialog", { name: "删除自定义形象？" });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.getByTestId("delete-pet-name").textContent()).toBe(packA.displayName.trim());
+  await expect(dialog.getByText("这是当前正在使用的形象，删除后会自动切换回「小镜」。")).toHaveCount(0);
+  await expect(cardA).toHaveAttribute("aria-checked", "false");
+  await expect(cardB).toHaveAttribute("aria-checked", "true");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(cardA).toBeVisible();
+  await expect(cardB).toHaveAttribute("aria-checked", "true");
+
+  // Confirming deletion of the unselected card removes it, keeps active pet unchanged, and persists across reload.
+  await deleteA.click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "确认删除" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(cardA).toHaveCount(0);
+  await expect(deleteA).toHaveCount(0);
+  await expect(cardB).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-character", packB.key);
+
+  await page.reload();
+  await expect(cardA).toHaveCount(0);
+  await expect(cardB).toHaveAttribute("aria-checked", "true");
+
+  // Deleting the currently selected card shows the fallback notice, handles error, and switches to lensy on retry.
+  const growthBefore = await page.getByTestId("pet-growth-summary").innerText();
+  expect(growthBefore).toContain("3,590");
+
+  await page.evaluate(() => sessionStorage.setItem("e2e-delete-fail-once", "1"));
+  await deleteB.click();
+  await expect(dialog).toBeVisible();
+  expect(await dialog.getByTestId("delete-pet-name").textContent()).toBe(packB.displayName);
+  await expect(dialog.getByText("这是当前正在使用的形象，删除后会自动切换回「小镜」。")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "确认删除" }).click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("alert")).toHaveText("无法删除这个自定义形象，请检查本机存储后重试。");
+  await expect(cardB).toBeVisible();
+  await expect(cardB).toHaveAttribute("aria-checked", "true");
+
+  // Retry succeeds: card removed, cleanly switched to lensy, no unavailable-fallback banner, XP preserved, persists across reload.
+  await dialog.getByRole("button", { name: "确认删除" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(cardB).toHaveCount(0);
+  await expect(gallery.locator("[data-pet-delete]")).toHaveCount(0);
+  const lensy = gallery.locator('[data-pet-character="lensy"]');
+  await expect(lensy).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-character", "lensy");
+  await expect(page.getByText(/当前不可用，已自动回退/)).toHaveCount(0);
+  await expect(page.getByTestId("pet-growth-summary")).toHaveText(growthBefore, { useInnerText: true });
+
+  await page.reload();
+  await expect(cardB).toHaveCount(0);
+  await expect(gallery.locator("[data-pet-delete]")).toHaveCount(0);
+  await expect(lensy).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-character", "lensy");
+  await expect(page.getByText(/当前不可用，已自动回退/)).toHaveCount(0);
+  await expect(page.getByTestId("pet-growth-summary")).toHaveText(growthBefore, { useInnerText: true });
+  expect(errors).toEqual([]);
+});

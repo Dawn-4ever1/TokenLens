@@ -34,6 +34,7 @@ export async function importPetArchive(file: File, key: string): Promise<PetSett
 }
 export const importedPetCatalog = () => invoke<ImportedPack[]>("pet_import_catalog");
 export const importedPetSprite = (key: string) => invoke<ImportedSprite>("pet_import_sprite", { key });
+export const deleteImportedPet = (key: string) => invoke<PetSettings>("pet_import_delete", { key });
 
 const IMPORT_ERRORS: Readonly<Record<string, string>> = {
   pet_zip_read: "无法读取文件，请重新选择 ZIP。",
@@ -50,11 +51,12 @@ const IMPORT_ERRORS: Readonly<Record<string, string>> = {
   pet_pack_missing: "找不到这个自定义形象，请重新导入。",
   pet_pack_limit: "已达到 24 个自定义形象的上限。",
   pet_pack_save: "无法保存宠物包，请检查本机存储后重试。",
+  pet_pack_delete: "无法删除这个自定义形象，请检查本机存储后重试。",
 };
 
-export function petImportError(reason: unknown): string {
+export function petImportError(reason: unknown, fallback = "暂时无法完成宠物导入，请重试。"): string {
   const kind = reason && typeof reason === "object" && "kind" in reason ? reason.kind : null;
   return typeof kind === "string" && Object.hasOwn(IMPORT_ERRORS, kind)
     ? IMPORT_ERRORS[kind]!
-    : "暂时无法完成宠物导入，请重试。";
+    : fallback;
 }

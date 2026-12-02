@@ -1,11 +1,11 @@
-import { Check, RotateCcw, Sparkles } from "lucide-react";
+import { Check, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge, Button, Card, Dialog, Segmented, Skeleton, Switch, cn } from "@/components/ui";
 import { app, errorMessage, isTauri } from "@/lib/api";
 import { usePetSettings } from "@/lib/petSettings";
 import { exact } from "@/lib/format";
 import { useStatus } from "@/lib/status";
-import { importedPetCatalog, importedPetSprite, petImportError } from "@/lib/petImport";
+import { deleteImportedPet, importedPetCatalog, importedPetSprite, petImportError } from "@/lib/petImport";
 import { importedCharacter, type ImportedPack } from "@/pet/imported";
 import { PetImportDialog } from "./PetImportDialog";
 import type {
@@ -106,6 +106,10 @@ export function Pet() {
   const [error, setError] = useState<string | null>(null);
   const [positionResetNote, setPositionResetNote] = useState<string | null>(null);
   const [confirmResetGrowth, setConfirmResetGrowth] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<PetCharacter | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const actionBusy = busy || deleting;
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -177,6 +181,24 @@ export function Pet() {
     }
   };
 
+  const confirmDelete = async () => {
+    const target = pendingDelete;
+    if (!target || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const next = await deleteImportedPet(target.id);
+      setImported((current) => current.filter((pack) => pack.key !== target.id));
+      accept(next);
+      setPendingDelete(null);
+      setDeleteError(null);
+    } catch (reason) {
+      setDeleteError(petImportError(reason, "暂时无法删除这个自定义形象，请重试。"));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const shownGrowth = growth ?? PLACEHOLDER_GROWTH;
   const previewMilestone = LEVEL_MILESTONES.find(({ level }) => level === previewLevel);
   const previewGrowth = previewMilestone
@@ -231,7 +253,7 @@ export function Pet() {
               <Switch
                 label="在桌面显示悬浮宠物"
                 checked={settings.enabled}
-                disabled={busy}
+                disabled={actionBusy}
                 onChange={(enabled) => void applyPatch({ enabled })}
               />
             </div>
@@ -289,7 +311,7 @@ export function Pet() {
       <Card
         title="形象画廊"
         subtitle="所有形象共用同一份成长进度；切换形象只换外观，不丢等级和设置"
-        action={isTauri() && <Button size="sm" onClick={() => setImportOpen(true)}>导入 ZIP</Button>}
+        action={isTauri() && <Button size="sm" disabled={actionBusy} onClick={() => setImportOpen(true)}>导入 ZIP</Button>}
         bodyClassName="pt-2"
       >
         {fellBack && (
@@ -305,38 +327,57 @@ export function Pet() {
         >
           {catalog.map((item) => {
             const selected = item.id === activeCharacter.id;
+            const isCustom = item.source === "custom";
+            const customLabel = item.name.trim() || "自定义形象";
             return (
-              <button
-                key={item.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                data-pet-character={item.id}
-                disabled={busy}
-                aria-label={item.source === "custom" ? item.name.trim() || "自定义形象" : undefined}
-                onClick={() => void applyPatch({ character: item.id })}
-                className={cn(
-                  "flex min-w-0 flex-col rounded-[var(--radius-control)] border bg-surface p-3 text-left transition-colors",
-                  selected ? "border-primary ring-1 ring-primary" : "border-line hover:bg-surface-2/80",
+              <div key={item.id} className="relative flex min-w-0">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-pet-character={item.id}
+                  disabled={actionBusy}
+                  aria-label={isCustom ? customLabel : undefined}
+                  onClick={() => void applyPatch({ character: item.id })}
+                  className={cn(
+                    "flex w-full min-w-0 flex-col rounded-[var(--radius-control)] border bg-surface p-3 text-left transition-colors",
+                    selected ? "border-primary ring-1 ring-primary" : "border-line hover:bg-surface-2/80",
+                  )}
+                >
+                  <div className="flex h-24 w-full items-center justify-center rounded-[var(--radius-small)] bg-surface-2/70">
+                    {item.thumbnailUrl
+                      ? <img src={item.thumbnailUrl} width={72} height={78} alt="" className="h-[78px] w-[72px]" />
+                      : <PetThumb character={item} />}
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between gap-1.5">
+                    <span title={item.name} className="line-clamp-1 min-h-5 min-w-0 whitespace-pre-wrap break-words text-[13px] font-medium text-ink">{item.name}</span>
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />}
+                  </div>
+                  <div title={item.subtitle} className="mt-0.5 line-clamp-1 min-h-4 whitespace-pre-wrap break-words text-[11px] text-ink-3">{item.subtitle}</div>
+                  <div className={cn("mt-2 flex flex-wrap items-center gap-1", isCustom && "pr-8")}>
+                    <Badge tone={item.source === "own" ? "primary" : "neutral"}>
+                      {isCustom ? "自定义" : item.source === "own" ? "原创形象" : item.attribution?.kind === "upstream" ? "原版形象" : "致敬形象"}
+                    </Badge>
+                    {item.placeholder && <Badge tone="neutral">占位图</Badge>}
+                  </div>
+                </button>
+                {isCustom && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    aria-label={`删除 ${customLabel}`}
+                    title="删除自定义形象"
+                    data-pet-delete={item.id}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setPendingDelete(item);
+                    }}
+                    className="absolute right-2 bottom-2 inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-small)] text-ink-3 transition-colors hover:bg-bad/10 hover:text-bad focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                  </button>
                 )}
-              >
-                <div className="flex h-24 w-full items-center justify-center rounded-[var(--radius-small)] bg-surface-2/70">
-                  {item.thumbnailUrl
-                    ? <img src={item.thumbnailUrl} width={72} height={78} alt="" className="h-[78px] w-[72px]" />
-                    : <PetThumb character={item} />}
-                </div>
-                <div className="mt-2.5 flex items-center justify-between gap-1.5">
-                  <span title={item.name} className="line-clamp-1 min-h-5 min-w-0 whitespace-pre-wrap break-words text-[13px] font-medium text-ink">{item.name}</span>
-                  {selected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />}
-                </div>
-                <div title={item.subtitle} className="mt-0.5 line-clamp-1 min-h-4 whitespace-pre-wrap break-words text-[11px] text-ink-3">{item.subtitle}</div>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  <Badge tone={item.source === "own" ? "primary" : "neutral"}>
-                    {item.source === "custom" ? "自定义" : item.source === "own" ? "原创形象" : item.attribution?.kind === "upstream" ? "原版形象" : "致敬形象"}
-                  </Badge>
-                  {item.placeholder && <Badge tone="neutral">占位图</Badge>}
-                </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -361,7 +402,7 @@ export function Pet() {
           <Switch
             label="偶尔说话"
             checked={settings.bubbles}
-            disabled={busy}
+            disabled={actionBusy}
             onChange={(bubbles) => void applyPatch({ bubbles })}
           />
         </Row>
@@ -369,7 +410,7 @@ export function Pet() {
           <Switch
             label="悬停显示状态卡片"
             checked={settings.hoverCard}
-            disabled={busy}
+            disabled={actionBusy}
             onChange={(hoverCard) => void applyPatch({ hoverCard })}
           />
         </Row>
@@ -380,7 +421,7 @@ export function Pet() {
           <Switch
             label="鼠标穿透"
             checked={settings.clickThrough}
-            disabled={busy}
+            disabled={actionBusy}
             onChange={(clickThrough) => void applyPatch({ clickThrough })}
           />
         </Row>
@@ -392,7 +433,7 @@ export function Pet() {
             <Switch
               label="在所有桌面显示"
               checked={settings.macAllSpaces}
-              disabled={busy}
+              disabled={actionBusy}
               onChange={(macAllSpaces) => void applyPatch({ macAllSpaces })}
             />
           </Row>
@@ -406,7 +447,7 @@ export function Pet() {
           )}
           <Button
             size="sm"
-            disabled={busy}
+            disabled={actionBusy}
             onClick={() => void applyPatch({ resetPosition: true })}
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden />
@@ -420,7 +461,7 @@ export function Pet() {
           <Button
             size="sm"
             variant="danger"
-            disabled={busy}
+            disabled={actionBusy}
             onClick={() => setConfirmResetGrowth(true)}
           >
             重置养成
@@ -436,6 +477,43 @@ export function Pet() {
           setImportOpen(false);
         }}
       />}
+
+      <Dialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => {
+          if (!deleting && !open) {
+            setPendingDelete(null);
+            setDeleteError(null);
+          }
+        }}
+        title="删除自定义形象？"
+      >
+        <p className="text-[13px] leading-6 text-ink-2">
+          将从本机删除自定义形象「<span data-testid="delete-pet-name" className="whitespace-pre-wrap break-words font-medium text-ink">{pendingDelete?.name.trim() || "自定义形象"}</span>」。删除后无法恢复，如需再次使用请重新导入 ZIP；成长等级和其他设置不会受影响。
+        </p>
+        {pendingDelete && pendingDelete.id === activeCharacter.id && (
+          <p className="mt-2.5 rounded-[var(--radius-control)] border border-line bg-surface-2/80 px-3 py-2 text-xs leading-5 text-ink-2">
+            这是当前正在使用的形象，删除后会自动切换回「小镜」。
+          </p>
+        )}
+        {deleteError && (
+          <p role="alert" className="mt-3 text-xs leading-5 text-bad">{deleteError}</p>
+        )}
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            onClick={() => {
+              setPendingDelete(null);
+              setDeleteError(null);
+            }}
+            disabled={deleting}
+          >
+            取消
+          </Button>
+          <Button variant="danger" disabled={deleting} onClick={() => void confirmDelete()}>
+            {deleting ? "正在删除…" : "确认删除"}
+          </Button>
+        </div>
+      </Dialog>
 
       <Dialog
         open={confirmResetGrowth}

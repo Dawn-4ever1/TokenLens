@@ -581,6 +581,36 @@ impl Store {
         }
     }
 
+    fn verify_deletable_path(&self, path: &Path) -> CmdResult<bool> {
+        match fs::symlink_metadata(&self.root) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            _ => return Err(error("pet_pack_delete")),
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            _ => Err(error("pet_pack_delete")),
+        }
+    }
+
+    pub(super) fn verify_deletable(&self, id: &str) -> CmdResult<()> {
+        let path = self.path(id)?;
+        self.verify_deletable_path(&path).map(|_| ())
+    }
+
+    pub(super) fn delete(&self, id: &str) -> CmdResult<()> {
+        let path = self.path(id)?;
+        if !self.verify_deletable_path(&path)? {
+            return Ok(());
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(error("pet_pack_delete")),
+        }
+    }
+
     fn sprite(&self, id: &str) -> CmdResult<(Pack, Vec<u8>)> {
         let (pack, file) = self.open(id)?;
         let mut png = Vec::new();
@@ -973,5 +1003,249 @@ mod tests {
         );
         assert_eq!(sprite.atlas.frame(3, 4), Frame(3, 0));
         assert_eq!(sprite.atlas.frame(0, 6), Frame(0, 6));
+    }
+
+    fn named_archive(display_name: &str) -> String {
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "id": "custom",
+            "displayName": display_name,
+            "description": "",
+            "spriteVersionNumber": 2,
+            "spritesheetPath": "spritesheet.png"
+        }))
+        .unwrap();
+        STANDARD.encode(zip(&[
+            ("pet.json", &manifest),
+            ("spritesheet.png", &png(&sheet(11, false)).unwrap()),
+        ]))
+    }
+
+    #[test]
+    fn delete_unselected_pack_preserves_settings_and_frees_limit() {
+        use super::super::{PetState, lock, model::Prefs};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::default();
+        prefs.settings.character = "clawd".into();
+        prefs.settings.bubbles = false;
+        prefs.settings.size = super::super::model::Size::Large;
+        prefs.high_water_xp = 2_400;
+        prefs.save(dir.path()).unwrap();
+
+        let state = PetState::load(dir.path().to_owned());
+        let store = Store::new(dir.path());
+        let archive = named_archive("Pack A");
+        let other = named_archive("Pack B");
+        let key = store.preview(&archive).unwrap().pack.key;
+        let other_key = store.preview(&other).unwrap().pack.key;
+
+        state.commit_import(&key, &archive).unwrap();
+        assert!(store.path(&key).unwrap().exists());
+        // Switch back to a built-in pet so the custom pack is unselected.
+        {
+            let mut data = lock(&state.data);
+            state.save(&mut data, prefs.clone()).unwrap();
+            let template = data.imported.get(&key).unwrap().clone();
+            for index in 1..MAX_PACKS {
+                let mut filler = template.clone();
+                filler.key = format!("custom-{index:056x}");
+                data.imported.insert(filler.key.clone(), filler);
+            }
+            assert_eq!(data.imported.len(), MAX_PACKS);
+        }
+        let rev_before = lock(&state.data).appearance_revision;
+        assert_eq!(
+            state.commit_import(&other_key, &other).unwrap_err().kind,
+            "pet_pack_limit"
+        );
+
+        let (result, notify) = state.delete_import(&key);
+        let settings = result.unwrap();
+        assert!(notify.is_none());
+        assert_eq!(settings, prefs.settings);
+        assert_eq!(state.prefs(), prefs);
+        assert_eq!(lock(&state.data).appearance_revision, rev_before);
+        assert!(!store.path(&key).unwrap().exists());
+        assert!(!lock(&state.data).imported.contains_key(&key));
+
+        // Slot is freed: the same ZIP can be re-imported cleanly.
+        let reimported = state.commit_import(&key, &archive).unwrap();
+        assert_eq!(reimported.character, key);
+        assert!(store.path(&key).unwrap().exists());
+        assert!(lock(&state.data).imported.contains_key(&key));
+    }
+
+    #[test]
+    fn delete_selected_pack_falls_back_to_lensy_and_persists() {
+        use super::super::{PetState, lock, model::Prefs, snapshot_changed};
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::default();
+        prefs.settings.bubbles = false;
+        prefs.settings.size = super::super::model::Size::Small;
+        prefs.high_water_xp = 4_800;
+        prefs.save(dir.path()).unwrap();
+
+        let state = PetState::load(dir.path().to_owned());
+        let store = Store::new(dir.path());
+        let archive = named_archive("Selected Pack");
+        let key = store.preview(&archive).unwrap().pack.key;
+        state.commit_import(&key, &archive).unwrap();
+
+        let now = Instant::now();
+        let utc = chrono::Utc::now();
+        let before = {
+            let data = lock(&state.data);
+            (data.lifetime, data.snapshot(now, utc))
+        };
+        assert_eq!(before.1.character, key);
+
+        let (result, notify) = state.delete_import(&key);
+        let settings = result.unwrap();
+        assert_eq!(notify.as_ref(), Some(&settings));
+        assert_eq!(settings.character, "lensy");
+        assert!(!settings.bubbles);
+        assert_eq!(settings.size, super::super::model::Size::Small);
+        assert!(!store.path(&key).unwrap().exists());
+        {
+            let data = lock(&state.data);
+            assert!(!data.imported.contains_key(&key));
+            let after = data.snapshot(now, utc);
+            assert_eq!(after.character, "lensy");
+            assert_eq!(after.appearance_revision, before.1.appearance_revision + 1);
+            assert!(snapshot_changed(data.lifetime, Some(&before), &after));
+        }
+
+        let reopened = PetState::load(dir.path().to_owned());
+        prefs.settings.character = "lensy".into();
+        assert_eq!(reopened.prefs(), prefs);
+        assert!(lock(&reopened.data).imported.is_empty());
+    }
+
+    #[test]
+    fn delete_rejects_builtin_traversal_and_unknown_keys() {
+        use super::super::{PetState, lock};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = PetState::load(dir.path().to_owned());
+        let store = Store::new(dir.path());
+        let archive = named_archive("Existing Pack");
+        let key = store.preview(&archive).unwrap().pack.key;
+        state.commit_import(&key, &archive).unwrap();
+
+        let unknown = format!("custom-{}", "0".repeat(56));
+        for bad in ["clawd", "lensy", "../pet", "custom-short", unknown.as_str()] {
+            let (result, notify) = state.delete_import(bad);
+            assert_eq!(
+                result.unwrap_err().kind,
+                "pet_pack_missing",
+                "key should be rejected: {bad}"
+            );
+            assert!(notify.is_none());
+        }
+        assert!(store.path(&key).unwrap().exists());
+        assert!(lock(&state.data).imported.contains_key(&key));
+    }
+
+    #[test]
+    fn delete_selected_pack_keeps_pack_when_prefs_save_fails() {
+        use super::super::{PetState, lock};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = PetState::load(dir.path().to_owned());
+        let store = Store::new(dir.path());
+        let archive = named_archive("Keep On Failure");
+        let key = store.preview(&archive).unwrap().pack.key;
+        state.commit_import(&key, &archive).unwrap();
+
+        let prefs_path = dir.path().join("pet.json");
+        fs::remove_file(&prefs_path).unwrap();
+        fs::create_dir(&prefs_path).unwrap();
+
+        let (result, notify) = state.delete_import(&key);
+        assert_eq!(result.unwrap_err().kind, "pet_pack_delete");
+        assert!(notify.is_none());
+        assert!(store.path(&key).unwrap().exists());
+        assert!(lock(&state.data).imported.contains_key(&key));
+        assert_eq!(state.prefs().settings.character, key);
+
+        fs::remove_dir(&prefs_path).unwrap();
+    }
+
+    #[test]
+    fn delete_cleans_up_state_when_pack_file_already_missing() {
+        use super::super::{PetState, lock};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = PetState::load(dir.path().to_owned());
+        let store = Store::new(dir.path());
+        let archive = named_archive("Externally Removed");
+        let key = store.preview(&archive).unwrap().pack.key;
+        state.commit_import(&key, &archive).unwrap();
+
+        fs::remove_file(store.path(&key).unwrap()).unwrap();
+        assert!(!store.path(&key).unwrap().exists());
+
+        let (result, notify) = state.delete_import(&key);
+        let settings = result.unwrap();
+        assert_eq!(notify.as_ref(), Some(&settings));
+        assert_eq!(settings.character, "lensy");
+        assert!(!lock(&state.data).imported.contains_key(&key));
+
+        let reopened = PetState::load(dir.path().to_owned());
+        assert_eq!(reopened.prefs().settings.character, "lensy");
+        assert!(lock(&reopened.data).imported.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_refuses_symlinked_root_or_pack() {
+        use super::super::{PetState, lock};
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let state = PetState::load(dir.path().to_owned());
+        let store = Store::new(dir.path());
+        let archive = named_archive("Symlink Guard");
+        let key = store.preview(&archive).unwrap().pack.key;
+        state.commit_import(&key, &archive).unwrap();
+
+        // Case 1: <key>.pack is a symlink to an external file.
+        let pack_path = store.path(&key).unwrap();
+        let target_file = outside.path().join("do-not-delete.txt");
+        fs::write(&target_file, b"keep-me").unwrap();
+        fs::remove_file(&pack_path).unwrap();
+        symlink(&target_file, &pack_path).unwrap();
+
+        let (result, notify) = state.delete_import(&key);
+        assert_eq!(result.unwrap_err().kind, "pet_pack_delete");
+        assert!(notify.is_none());
+        assert_eq!(fs::read(&target_file).unwrap(), b"keep-me");
+        assert!(
+            fs::symlink_metadata(&pack_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(lock(&state.data).imported.contains_key(&key));
+        assert_eq!(state.prefs().settings.character, key);
+
+        // Case 2: pet-packs root itself is a symlink to an external directory.
+        fs::remove_file(&pack_path).unwrap();
+        fs::remove_dir(&store.root).unwrap();
+        let external_dir = outside.path().join("external-packs");
+        fs::create_dir(&external_dir).unwrap();
+        let external_pack = external_dir.join(format!("{key}.pack"));
+        fs::write(&external_pack, b"keep-dir-file").unwrap();
+        symlink(&external_dir, &store.root).unwrap();
+
+        let (result, notify) = state.delete_import(&key);
+        assert_eq!(result.unwrap_err().kind, "pet_pack_delete");
+        assert!(notify.is_none());
+        assert_eq!(fs::read(&external_pack).unwrap(), b"keep-dir-file");
+        assert!(lock(&state.data).imported.contains_key(&key));
+        assert_eq!(state.prefs().settings.character, key);
     }
 }
