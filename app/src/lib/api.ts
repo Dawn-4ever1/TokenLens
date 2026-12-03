@@ -119,6 +119,8 @@ export const app = {
   installUpdate: (expectedVersion: string) => call<UpdateStatus>("install_update", { expectedVersion }),
   setAutoCheckUpdates: (enabled: boolean) => call<UpdateStatus>("set_auto_check_updates", { enabled }),
   /** Local files only: no request leaves this computer (D082). */
+  saveShareImage: (pngBase64: string, fileName: string) => call<string>("save_share_image", { pngBase64, fileName }),
+  copyShareImage: (pngBase64: string) => call<void>("copy_share_image", { pngBase64 }),
   subscriptionQuotas: () => call<Quotas>("subscription_quotas"),
   petSnapshot: () => call<PetSnapshot>("pet_snapshot"),
   petSettings: () => call<PetSettings>("pet_settings"),

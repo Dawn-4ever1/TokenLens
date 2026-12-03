@@ -347,6 +347,9 @@ export interface Quotas {
 
 export type PetSize = "small" | "medium" | "large";
 
+export type PetActivity = "work" | "focus" | "sit" | "eat" | "drink" | "lie" | "sleep" | "stretch" | "yawn" | "look" | "play";
+export type IdleLife = "lively" | "normal" | "quiet";
+
 export type PetState =
   | "attention"
   | "exhausted"
@@ -399,9 +402,13 @@ export interface PetSnapshot {
   size: PetSize;
   clickThrough: boolean;
   bubbles: boolean;
+  growthDecorations?: boolean;
   hoverCard?: boolean;
   state: PetState;
+  activity?: PetActivity | null;
+  activityLine?: string;
   oneShot: PetOneShot | null;
+  notice?: { kind: "agentDone"; text: string; shownAt: string } | null;
   badges: PetBadges;
   today: PetToday;
   quota: PetQuotaSummary | null;
@@ -414,6 +421,9 @@ export interface PetSettings {
   character: string;
   size: PetSize;
   bubbles: boolean;
+  agentDoneReminder: boolean;
+  idleLife: IdleLife;
+  growthDecorations: boolean;
   hoverCard: boolean;
   clickThrough: boolean;
   macAllSpaces: boolean;
@@ -424,6 +434,9 @@ export interface PetSettingsPatch {
   character?: string;
   size?: PetSize;
   bubbles?: boolean;
+  agentDoneReminder?: boolean;
+  idleLife?: IdleLife;
+  growthDecorations?: boolean;
   hoverCard?: boolean;
   clickThrough?: boolean;
   macAllSpaces?: boolean;

@@ -68,6 +68,7 @@ pub const AGENT_ROOT_ENV_VARS: &[&str] = &[
 
 #[derive(Debug, Clone)]
 pub struct WatchOptions {
+    pub turn_observer: Option<crate::turns::TurnObserver>,
     pub home: PathBuf,
     /// `true` passes `--home` to workers and isolates their environment.
     pub explicit_home: bool,
@@ -438,6 +439,7 @@ pub fn run(
     let mut watcher: Option<RecommendedWatcher> = None;
     let mut roots: Vec<WatchRoot> = Vec::new();
     let mut root_map = Arc::new(RootMap::default());
+    let mut turns = crate::turns::Detector::default();
     let mut hot_files = HotFiles::default();
     let probe_interval = options.timing.probe_interval.max(Duration::from_millis(1));
     let mut next_probe = started.checked_add(probe_interval);
@@ -452,15 +454,29 @@ pub fn run(
             let mut snapshot = write(&snapshot);
             *snapshot = Snapshot::default();
             let _ = syncer.seed(&mut snapshot);
+            turns = Default::default();
             scheduler.request_full(Instant::now());
         }
         let now = Instant::now();
         if !stopping && next_probe.is_some_and(|due| now >= due) {
-            for client in hot_files.check(now) {
+            for client in hot_files.check_with(now, |path, len| {
+                if let Some(obs) = &options.turn_observer {
+                    turns.observe(obs, &root_map, path, len, true, now);
+                }
+            }) {
                 summary.probe_triggers += 1;
                 scheduler.on_change(now, &client, false);
             }
+            if options.turn_observer.is_some() {
+                turns.retain(|p| hot_files.length(p).is_some());
+            }
             next_probe = Instant::now().checked_add(probe_interval);
+        }
+        if let Some(obs) = &options.turn_observer
+            && !stopping
+            && turns.deadline().is_some_and(|at| at <= now)
+        {
+            turns.run_due(obs, &root_map, now, chrono::Utc::now());
         }
         if !stopping
             && !scheduler.is_running()
@@ -485,6 +501,7 @@ pub fn run(
             break;
         }
         let deadline = [
+            turns.deadline().filter(|_| !stopping),
             scheduler.next_deadline(),
             exit_at.filter(|_| !stopping),
             next_probe.filter(|_| !stopping),
@@ -503,7 +520,16 @@ pub fn run(
                     let now = Instant::now();
                     scheduler.on_change(now, &client, metadata_only);
                     for path in paths {
-                        hot_files.observe(now, &root_map, path);
+                        if let Some(obs) = &options.turn_observer {
+                            hot_files.observe(now, &root_map, path.clone());
+                            if let Some(len) = hot_files.length(&path) {
+                                turns.observe(obs, &root_map, &path, len, true, now);
+                            } else {
+                                turns.forget(&path);
+                            }
+                        } else {
+                            hot_files.observe(now, &root_map, path);
+                        }
                     }
                 }
             }
@@ -511,6 +537,12 @@ pub fn run(
                 seeding = false;
                 if !stopping {
                     hot_files.merge(Instant::now(), &root_map, seed);
+                    if let Some(obs) = &options.turn_observer {
+                        turns.retain(|p| hot_files.length(p).is_some());
+                        for (path, len) in hot_files.baselines() {
+                            turns.observe(obs, &root_map, path, len, false, Instant::now());
+                        }
+                    }
                     // A numeric readiness line allows testing held-open writes
                     // after the first baselines have actually been installed.
                     print_line(out, &serde_json::json!({ "probeFiles": hot_files.len() }));
@@ -680,6 +712,7 @@ mod tests {
 
     fn options(cache: Option<PathBuf>) -> WatchOptions {
         WatchOptions {
+            turn_observer: None,
             home: PathBuf::from("/synthetic-home"),
             explicit_home: true,
             use_env_roots: false,

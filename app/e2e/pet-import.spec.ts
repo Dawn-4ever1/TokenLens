@@ -112,6 +112,10 @@ test("ZIP preview failure, explicit import, gallery persistence and webview wavi
   await expect(custom).toHaveAttribute("aria-checked", "true");
   await expect(page.locator('canvas[data-preview-loaded="true"]')).toBeVisible();
 
+  for (const [name, prop] of Object.entries({办公:"work", 专注办公:"focus", 坐下:"sit", 吃饭:"eat", 喝水:"drink", 躺下:"lie", 盖被睡觉:"sleep", 伸懒腰:"stretch", 打哈欠:"yawn"})) {
+    await page.getByRole("button", { name, exact:true }).click();
+    await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-prop", prop);
+  }
   await page.goto("/pet.html");
   const root = page.locator("#pet-root");
   await expect(root).toHaveAttribute("data-character", key);

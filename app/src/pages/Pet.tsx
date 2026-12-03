@@ -9,6 +9,7 @@ import { deleteImportedPet, importedPetCatalog, importedPetSprite, petImportErro
 import { importedCharacter, type ImportedPack } from "@/pet/imported";
 import { PetImportDialog } from "./PetImportDialog";
 import type {
+  PetActivity,
   PetGrowthInfo,
   PetLevel,
   PetSettingsPatch,
@@ -20,8 +21,9 @@ import {
   ATLAS_ROW,
   detectAtlasSpec,
   frameRect,
-  loadPetSprite,
+  loadPetLook, type HeadPainter,
   petSpriteUrl,
+  type ActivityPose,
   type AtlasSpec,
 } from "@/pet/atlas";
 
@@ -45,8 +47,13 @@ import {
 const OFFICIAL_ATTRIBUTION_TEXT =
   "Clawd 等第三方产品角色的设计与商标归各自权利方所有。Clawd 取自 Anthropic 的 Claude 应用，Codey 取自 OpenAI 的 Codex 官方演示，小鲸鱼按 DeepSeek 标志适配。";
 import { BUBBLE_DURATION_MS, nextTapIndex, tapSentence } from "@/pet/interactions";
-import { drawPetFrame, measurePreviewCenter, type SpriteCenter } from "@/pet/overlays";
+import { drawPetFrame, prepareActivityProps, measurePreviewCenter, type SpriteCenter } from "@/pet/overlays";
 import { createPetScheduler, type PetScheduler } from "@/pet/scheduler";
+
+const ACTIVITIES: Record<PetActivity, string> = {
+  work: "办公", focus: "专注办公", sit: "坐下", eat: "吃饭", drink: "喝水", lie: "躺下",
+  sleep: "盖被睡觉", stretch: "伸懒腰", yawn: "打哈欠", look: "东张西望", play: "玩一会儿",
+};
 
 const SIZES: { key: PetSize; label: string }[] = [
   { key: "small", label: "小" },
@@ -58,10 +65,10 @@ const SHOW_STAGE_PREVIEW = import.meta.env.VITE_TOKENLENS_STAGE_PREVIEW === "1";
 
 const LEVEL_MILESTONES: { level: PetLevel; stage: string; minXp: number; look: string }[] = [
   { level: 1, stage: "初见 · 幼苗", minXp: 0, look: "0.92× 体型" },
-  { level: 2, stage: "熟悉 · 学徒", minXp: 400, look: "嫩芽徽记" },
-  { level: 3, stage: "默契 · 搭档", minXp: 1600, look: "围巾徽记" },
-  { level: 4, stage: "资深 · 大师", minXp: 4800, look: "眼镜徽记" },
-  { level: 5, stage: "传奇 · 老友", minXp: 12000, look: "戴星冠 + 光晕" },
+  { level: 2, stage: "熟悉 · 学徒", minXp: 400, look: "纸折小皇冠" },
+  { level: 3, stage: "默契 · 搭档", minXp: 1600, look: "星星头箍" },
+  { level: 4, stage: "资深 · 大师", minXp: 4800, look: "银色小冠" },
+  { level: 5, stage: "传奇 · 老友", minXp: 12000, look: "金色星冠 + 光晕" },
 ];
 
 /** Shown in the preview until the real growth read arrives. */
@@ -100,7 +107,6 @@ export function Pet() {
   const { settings, apply, reload, accept } = usePetSettings();
   const [growth, setGrowth] = useState<PetGrowthInfo | null>(null);
   const [snapshot, setSnapshot] = useState<PetSnapshot | null>(null);
-  const [previewState, setPreviewState] = useState<PetState>("idle");
   const [previewLevel, setPreviewLevel] = useState<PetLevel | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -293,8 +299,7 @@ export function Pet() {
             character={activeCharacter}
             level={previewGrowth.level}
             stageName={previewGrowth.stage}
-            previewState={previewState}
-            onSelectState={setPreviewState}
+            growthDecorations={settings.growthDecorations !== false}
             bubblesEnabled={settings.bubbles}
             snapshot={snapshot}
             growth={previewGrowth}
@@ -398,12 +403,29 @@ export function Pet() {
             onChange={(size) => void applyPatch({ size })}
           />
         </Row>
+        <Row title="挂机小动作" hint="活泼时更常换动作。安静时坐着休息，久了会躺下睡觉。">
+          <Segmented label="挂机小动作" size="sm" value={settings.idleLife ?? "normal"}
+            options={[{key:"lively", label:"活泼"}, {key:"normal",label:"正常"}, {key:"quiet",label:"安静"}]}
+            onChange={(idleLife) => void applyPatch({idleLife})} />
+        </Row>
+        <Row title="等级装饰" hint="头顶的纸冠、星星头箍、银冠和金冠，关掉不影响等级">
+          <Switch label="等级装饰" checked={settings.growthDecorations !== false} disabled={actionBusy}
+            onChange={(growthDecorations) => void applyPatch({ growthDecorations })} />
+        </Row>
         <Row title="偶尔说话（气泡）" hint="轻点宠物或升级、当日首次使用、破纪录时在头顶冒出一句短提示">
           <Switch
             label="偶尔说话"
             checked={settings.bubbles}
             disabled={actionBusy}
             onChange={(bubbles) => void applyPatch({ bubbles })}
+          />
+        </Row>
+        <Row title="AI 做完时提醒" hint="Claude Code、Codex 跑完一轮超过 1 分钟的任务时，宠物会挥手提醒你。只读本机记录里的“这一轮结束”标记，不读对话内容。">
+          <Switch
+            label="AI 做完时提醒"
+            checked={settings.agentDoneReminder}
+            disabled={actionBusy}
+            onChange={(agentDoneReminder) => void applyPatch({ agentDoneReminder })}
           />
         </Row>
         <Row title="悬停显示状态卡片" hint="鼠标停留约 0.3 秒显示今日总量（含缓存读取）、连续天数、等级和最高额度">
@@ -538,26 +560,30 @@ function PreviewStage({
   character,
   level,
   stageName,
-  previewState,
-  onSelectState,
   bubblesEnabled,
+  growthDecorations,
   snapshot,
   growth,
 }: {
   character: PetCharacter;
   level: PetLevel;
   stageName: string;
-  previewState: PetState;
-  onSelectState: (state: PetState) => void;
   bubblesEnabled: boolean;
+  growthDecorations: boolean;
   snapshot: PetSnapshot | null;
   growth: PetGrowthInfo;
 }) {
+  const [selection, select] = useState<{ state: PetState } | { activity: PetActivity }>({ state: "idle" });
+  const selectedState = "state" in selection ? selection.state : null;
+  const previewState = selectedState ?? "idle";
+  const activityPreview = "activity" in selection ? selection : null;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const schedulerRef = useRef<PetScheduler | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const crownedRef = useRef(false);
-  const spriteUrl = petSpriteUrl(character, level);
+  const headRef = useRef<HeadPainter>(undefined);
+  const decorated = growthDecorations && level > 1;
+  const spriteUrl = petSpriteUrl(character, growthDecorations ? level : 1);
   const paintCenterRef = useRef<SpriteCenter | undefined>(undefined);
   const specRef = useRef<AtlasSpec>(detectAtlasSpec(character));
   const tapIndexRef = useRef(0);
@@ -598,7 +624,7 @@ function PreviewStage({
   );
 
   const drawFrame = useCallback(
-    (row: number, col: number, sparkle: boolean) => {
+    (row: number, col: number, sparkle: boolean, pose?: ActivityPose) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
@@ -622,18 +648,20 @@ function PreviewStage({
         col,
         state: previewState,
         level,
-        crowned: crownedRef.current,
+        head: headRef.current, growthDecorations,
+        reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
         badges: previewSnapshot.badges,
-        sparkle,
+        sparkle, pose, hasActivity: Boolean(activityPreview),
         previewCenter: paintCenterRef.current ?? { x: 0.5, y: 0.56 },
         characterHeightRatio: 0.66,
       });
+      canvas.dataset.previewProp = pose?.prop ?? "";
       canvas.dataset.previewRow = String(row);
       canvas.dataset.previewCol = String(col);
       canvas.dataset.previewLoaded = String(imageRef.current !== null);
       canvas.dataset.previewCrowned = String(crownedRef.current);
     },
-    [character, level, previewSnapshot.badges, previewState],
+    [character, level, growthDecorations, previewSnapshot.badges, previewState, activityPreview],
   );
 
   const drawRef = useRef(drawFrame);
@@ -641,7 +669,7 @@ function PreviewStage({
 
   useEffect(() => {
     const scheduler = createPetScheduler({
-      onFrame: (frame) => drawRef.current(frame.row, frame.col, frame.sparkle),
+      onFrame: (frame) => drawRef.current(frame.row, frame.col, frame.sparkle, frame.pose),
     });
     schedulerRef.current = scheduler;
     const mq = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -664,28 +692,35 @@ function PreviewStage({
     specRef.current = detectAtlasSpec(character);
     imageRef.current = null;
     crownedRef.current = false;
+    headRef.current = undefined;
     paintCenterRef.current = undefined;
+    // The canvas still shows the previous look until the new one loads and draws.
+    if (canvasRef.current) canvasRef.current.dataset.previewLoaded = "false";
     const load = character.source === "custom"
-      ? importedPetSprite(character.id).then(({ spriteUrl }) =>
-          loadPetSprite({ ...character, spritesheetUrl: spriteUrl }, spriteUrl))
-      : loadPetSprite(character, spriteUrl);
-    void load.then(({ image, crowned }) => {
+      ? importedPetSprite(character.id).then(({ spriteUrl, headAnchors }) =>
+          loadPetLook({ ...character, headAnchors, spritesheetUrl: spriteUrl }, spriteUrl, decorated))
+      : loadPetLook(character, spriteUrl, decorated);
+    void load.then(({ image, crowned, head }) => {
       if (!alive || !image) return;
       imageRef.current = image;
       crownedRef.current = crowned;
+      headRef.current = head;
       specRef.current = detectAtlasSpec(character, image.naturalWidth, image.naturalHeight);
       paintCenterRef.current = measurePreviewCenter(image, specRef.current);
       schedulerRef.current?.redraw();
     }).catch(() => undefined);
     return () => { alive = false; };
-  }, [character, spriteUrl]);
+  }, [character, spriteUrl, decorated]);
 
   useEffect(() => {
+    prepareActivityProps(specRef.current, activityPreview?.activity, () => schedulerRef.current?.redraw());
     schedulerRef.current?.setState(previewState, specRef.current, {
       sparkle: previewState === "celebrating",
+      activity: activityPreview?.activity,
+      restartActivity: true,
       retriggerBurst: true,
     });
-  }, [previewState, character, level]);
+  }, [previewState, character, level, activityPreview]);
 
   useEffect(() => {
     if (!bubblesEnabled) setBubble(null);
@@ -752,49 +787,58 @@ function PreviewStage({
             <Badge tone="primary">Lv.{level} · {stageName}</Badge>
           </div>
           <p className="mt-1 text-xs leading-5 text-ink-3">
-            当前试看：<span className="font-medium text-ink-2">{stateMeta.label}</span> — {stateMeta.hint}。{character.tapClips?.length ? "点按宠物可轮换全部 " + character.tapClips.length + " 种互动动作。" : "点按宠物试看招手、小跳和左右张望。"}
+            当前试看：<span className="font-medium text-ink-2">{activityPreview ? ACTIVITIES[activityPreview.activity] : stateMeta.label}</span>{activityPreview ? "。" : " — " + stateMeta.hint + "。"}{character.tapClips?.length ? "点按宠物可轮换全部 " + character.tapClips.length + " 种互动动作。" : "点按宠物试看招手、小跳和左右张望。"}
           </p>
         </div>
 
-        <div>
-          {Boolean(character.tapClips?.length) && (
-            <label className="mb-3 flex flex-wrap items-center gap-2 text-xs text-ink-2">
-              互动动作
-              <select className="rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1 text-ink"
-                value="" onChange={(event) => { if (event.target.value !== "") handleStageTap(Number(event.target.value)); }}>
-                <option value="">选择动作试看</option>
-                {character.tapClips?.map((clip, index) => <option key={clip.row} value={index}>{clip.label}</option>)}
-              </select>
-            </label>
-          )}
-          <div className="mb-1.5 text-[11px] font-medium text-ink-3">试看状态动作</div>
-          <div
-            role="radiogroup"
-            aria-label="试看宠物状态"
-            className="flex flex-wrap gap-1.5"
-          >
-            {PET_STATES.map((item) => {
-              const active = item.key === previewState;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
+        <fieldset className="min-w-0 border-t border-line pt-2.5">
+          <legend className="pr-2 text-xs font-semibold text-ink">动作预览</legend>
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2.5">
+            <span className="text-xs text-ink-2">状态</span>
+            <div role="radiogroup" aria-label="试看宠物状态" className="flex flex-wrap gap-1.5">
+              {PET_STATES.map(({ key, label }) => (
+                <Button
+                  key={key}
+                  size="sm"
                   role="radio"
-                  aria-checked={active}
-                  onClick={() => onSelectState(item.key)}
-                  className={cn(
-                    "rounded-[var(--radius-control)] border px-2.5 py-1 text-xs font-medium transition-colors",
-                    active
-                      ? "border-primary bg-primary-soft text-primary"
-                      : "border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink",
-                  )}
+                  aria-checked={selectedState === key}
+                  variant={selectedState === key ? "primary" : "outline"}
+                  onClick={() => select({ state: key })}
                 >
-                  {item.label}
-                </button>
-              );
-            })}
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <span id="pet-preview-daily-label" className="text-xs text-ink-2">日常动作</span>
+            <div role="group" aria-labelledby="pet-preview-daily-label" className="flex flex-wrap gap-1.5">
+              {(Object.keys(ACTIVITIES) as PetActivity[]).map((activity) => (
+                <Button
+                  key={activity}
+                  size="sm"
+                  aria-pressed={activityPreview?.activity === activity}
+                  variant={activityPreview?.activity === activity ? "primary" : "outline"}
+                  onClick={() => select({ activity })}
+                >
+                  {ACTIVITIES[activity]}
+                </Button>
+              ))}
+            </div>
+            {Boolean(character.tapClips?.length) && (
+              <>
+                <label htmlFor="pet-preview-interaction" className="text-xs text-ink-2">互动动作</label>
+                <select
+                  id="pet-preview-interaction"
+                  className="w-fit max-w-full rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1 text-xs text-ink"
+                  value=""
+                  onChange={(event) => { if (event.target.value !== "") handleStageTap(Number(event.target.value)); }}
+                >
+                  <option value="">选择动作试看</option>
+                  {character.tapClips?.map((clip, index) => <option key={clip.row} value={index}>{clip.label}</option>)}
+                </select>
+              </>
+            )}
           </div>
-        </div>
+        </fieldset>
       </div>
     </div>
   );

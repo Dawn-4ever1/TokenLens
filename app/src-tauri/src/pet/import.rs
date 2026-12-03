@@ -91,6 +91,8 @@ pub struct Pack {
     manifest: Manifest,
     pub(super) frames: Vec<u8>,
     thumbnail_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) head_anchors: Option<super::head::Anchors>,
 }
 
 impl Pack {
@@ -130,6 +132,7 @@ pub struct WebSprite {
     sprite_version_number: u8,
     frames: Vec<u8>,
     sprite_url: String,
+    head_anchors: Option<super::head::Anchors>,
 }
 
 #[cfg(target_os = "macos")]
@@ -416,6 +419,7 @@ fn parse(bytes: &[u8]) -> CmdResult<(Candidate, Preview)> {
         manifest,
         frames,
         thumbnail_url,
+        head_anchors: None,
     };
     let preview = Preview {
         pack: pack.clone(),
@@ -527,7 +531,7 @@ impl Store {
         catalog_size: usize,
     ) -> CmdResult<(Pack, bool)> {
         let path = self.path(id)?;
-        let (candidate, _) = read_archive(archive)?;
+        let (mut candidate, _) = read_archive(archive)?;
         if id != candidate.pack.key {
             return Err(error("pet_preview_missing"));
         }
@@ -554,9 +558,23 @@ impl Store {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
             _ => return Err(error("pet_pack_save")),
         };
+        candidate.pack.head_anchors = Some(super::head::estimate(
+            &candidate.pixels,
+            &candidate.pack.frames,
+        ));
+        self.write_pack(
+            &path,
+            &candidate.pack,
+            &png(&candidate.pixels)?,
+            replacing_corrupt,
+        )?;
+        Ok((candidate.pack, !replacing_corrupt))
+    }
+
+    fn write_pack(&self, path: &Path, pack: &Pack, pixels: &[u8], replace: bool) -> CmdResult<()> {
+        let write_error = |_| error("pet_pack_save");
         let mut file = tempfile::NamedTempFile::new_in(&self.root).map_err(write_error)?;
-        let json = serde_json::to_vec(&candidate.pack).map_err(|_| error("pet_pack_save"))?;
-        let pixels = png(&candidate.pixels)?;
+        let json = serde_json::to_vec(pack).map_err(|_| error("pet_pack_save"))?;
         if json.len() > MAX_HEADER || pixels.len() > MAX_PNG {
             return Err(error("pet_pack_save"));
         }
@@ -564,15 +582,15 @@ impl Store {
         file.write_all(&(json.len() as u32).to_le_bytes())
             .map_err(write_error)?;
         file.write_all(&json).map_err(write_error)?;
-        file.write_all(&pixels).map_err(write_error)?;
+        file.write_all(pixels).map_err(write_error)?;
         file.as_file().sync_all().map_err(write_error)?;
-        if replacing_corrupt {
+        if replace {
             file.persist(path).map_err(|_| error("pet_pack_save"))?;
         } else {
             file.persist_noclobber(path)
                 .map_err(|_| error("pet_pack_save"))?;
         }
-        Ok((candidate.pack, !replacing_corrupt))
+        Ok(())
     }
 
     pub(super) fn undo_create(&self, id: &str) {
@@ -612,13 +630,23 @@ impl Store {
     }
 
     fn sprite(&self, id: &str) -> CmdResult<(Pack, Vec<u8>)> {
-        let (pack, file) = self.open(id)?;
+        let (mut pack, file) = self.open(id)?;
         let mut png = Vec::new();
         file.take(MAX_PNG as u64 + 1)
             .read_to_end(&mut png)
             .map_err(|_| error("pet_pack_missing"))?;
         if png.len() > MAX_PNG || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err(error("pet_pack_missing"));
+        }
+        if pack.head_anchors.is_none() {
+            let pixels = decode(&png, ImageFormat::Png, pack.manifest.sprite_version_number)?;
+            if pixels.height() / CELL_HEIGHT != pack.frames.len() as u32 {
+                return Err(error("pet_pack_missing"));
+            }
+            pack.head_anchors = Some(super::head::estimate(&pixels, &pack.frames));
+            // All sprite loads share the import/delete lock. If storage is full,
+            // still display the pet and retry the atomic header upgrade next load.
+            let _ = self.write_pack(&self.path(id)?, &pack, &png, true);
         }
         Ok((pack, png))
     }
@@ -630,6 +658,7 @@ impl Store {
             sprite_version_number: pack.manifest.sprite_version_number,
             frames: pack.frames,
             sprite_url: data_url(&png),
+            head_anchors: pack.head_anchors,
         })
     }
 
@@ -751,6 +780,33 @@ mod tests {
         assert_eq!(sprite.key, preview.pack.key);
         assert_eq!(sprite.frames, preview.pack.frames);
         assert!(sprite.sprite_url.starts_with("data:image/png;base64,"));
+        // A pre-D088 pack is upgraded on its first sprite load. Both rendering
+        // paths see the same stored row lengths and subpixel contacts.
+        let heads = sprite.head_anchors.as_ref().unwrap();
+        assert_eq!(heads[3].len(), 4);
+        assert_eq!(heads[0][0], Some([90.5, 100.5, 0., 40., 22.]));
+        let mut legacy = stored.clone();
+        legacy.head_anchors = None;
+        let path = reopened.path(&stored.key).unwrap();
+        reopened.write_pack(&path, &legacy, &sheet, true).unwrap();
+        assert!(reopened.open(&stored.key).unwrap().0.head_anchors.is_none());
+        assert_eq!(
+            reopened.web_sprite(&stored.key).unwrap().head_anchors,
+            stored.head_anchors
+        );
+        assert_eq!(
+            reopened.open(&stored.key).unwrap().0.head_anchors,
+            stored.head_anchors
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            reopened
+                .native_sprite(&stored.key)
+                .unwrap()
+                .pack
+                .head_anchors,
+            stored.head_anchors
+        );
         let root = STANDARD.encode(zip(&[("pet.json", &manifest), ("spritesheet.png", &sheet)]));
         let duplicate = reopened.preview(&root).unwrap();
         assert_eq!(duplicate.pack.key, stored.key);
@@ -986,6 +1042,12 @@ mod tests {
         store.commit(&preview.pack.key, &archive, 0).unwrap();
         let sprite = Sprite::custom(store.native_sprite(&preview.pack.key).unwrap()).unwrap();
         assert!(sprite.imported);
+        use super::super::life::Activity::*;
+        for a in [Work, Focus, Sit, Lie, Sleep, Eat, Drink, Stretch, Yawn] {
+            let pose = sprite.atlas.activity_pose(a, 250, 0, true);
+            assert_eq!(pose.prop, Some(a));
+            assert_eq!(pose.frame, sprite.atlas.frame(pose.frame.0, pose.frame.1));
+        }
         let motion = TapMotion::for_tap(0, sprite.atlas);
         for column in 0..4 {
             assert_eq!(
@@ -1003,6 +1065,113 @@ mod tests {
         );
         assert_eq!(sprite.atlas.frame(3, 4), Frame(3, 0));
         assert_eq!(sprite.atlas.frame(0, 6), Frame(0, 6));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn imported_headwear_tracks_the_body_and_only_gold_adds_a_halo() {
+        use super::super::render::{self, Frame, Scene, Sprite};
+        use objc2_core_foundation::CGSize;
+        use objc2_core_graphics::{
+            CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo,
+        };
+
+        let mut pixels = sheet(11, false);
+        for (col, dx) in [(0, 0), (1, 24)] {
+            for x in 54..98 {
+                for y in 70..116 {
+                    pixels.put_pixel(
+                        col * CELL_WIDTH + x + dx,
+                        y,
+                        image::Rgba([12, 150, 30, 255]),
+                    );
+                }
+            }
+        }
+        let archive = STANDARD.encode(zip(&[
+            ("pet.json", &manifest(2, "png")),
+            ("spritesheet.png", &png(&pixels).unwrap()),
+        ]));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let key = store.preview(&archive).unwrap().pack.key;
+        store.commit(&key, &archive, 0).unwrap();
+        let mut sprite = Sprite::custom(store.native_sprite(&key).unwrap()).unwrap();
+        let mut scene = render::fixture();
+        let mut raster = |level, enabled, col| {
+            let mut rgba = vec![0u8; 272 * 336 * 4];
+            let space = CGColorSpace::new_device_rgb().unwrap();
+            // SAFETY: the bitmap borrows this fixed RGBA buffer only until cg is dropped.
+            let cg = unsafe {
+                CGBitmapContextCreate(
+                    rgba.as_mut_ptr().cast(),
+                    272,
+                    336,
+                    8,
+                    272 * 4,
+                    Some(&space),
+                    CGImageAlphaInfo::PremultipliedLast.0,
+                )
+            }
+            .unwrap();
+            CGContext::translate_ctm(Some(&cg), 0., 336.);
+            CGContext::scale_ctm(Some(&cg), 2., -2.);
+            scene.growth.level = level;
+            scene.growth_decorations = enabled;
+            render::draw(
+                &cg,
+                CGSize::new(136., 168.),
+                &mut sprite,
+                Scene {
+                    snapshot: &scene,
+                    frame: Frame(0, col),
+                    activity_pose: None,
+                    sparkle: false,
+                    popover: None,
+                    dark: false,
+                    reduced: true,
+                },
+            );
+            drop(cg);
+            rgba
+        };
+        let bare = [raster(2, false, 0), raster(2, false, 1)];
+        for level in 2..=5 {
+            let mut centroids = Vec::new();
+            for (col, base) in bare.iter().enumerate() {
+                assert_eq!(raster(level, false, col), *base);
+                let decorated = raster(level, true, col);
+                let mut xs = Vec::new();
+                let mut faint = 0;
+                for (i, (after, before)) in decorated
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(base.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    if after != before && after[3] > 200 {
+                        xs.push(i % 272);
+                    }
+                    if before[3] == 0 && after[3] > 0 && after[3] <= 100 {
+                        faint += 1;
+                    }
+                }
+                assert!(xs.len() > 10, "Lv.{level} missing sticker");
+                assert!(xs.iter().all(|x| (47..225).contains(x)));
+                assert_eq!(
+                    faint > 1000,
+                    level == 5,
+                    "only the gold level lights the space around the body"
+                );
+                centroids.push(xs.iter().sum::<usize>() as f64 / xs.len() as f64);
+            }
+            // 24 source pixels * 89.76 pt / 192 * 2 backing pixels per point.
+            assert!(
+                (centroids[1] - centroids[0] - 22.44).abs() < 2.,
+                "Lv.{level}: {centroids:?}"
+            );
+        }
     }
 
     fn named_archive(display_name: &str) -> String {

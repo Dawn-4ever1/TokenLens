@@ -70,8 +70,18 @@ pub enum StateError {
 }
 
 /// Held for as long as a process queues and uploads, so the app and
-/// `collector run` never share one queue. The OS drops it if the process dies.
-pub fn lock_queue(dir: &Path) -> Result<File, StateError> {
+/// `collector run` never share one queue.
+pub struct QueueLock(File);
+
+impl Drop for QueueLock {
+    fn drop(&mut self) {
+        // A child between fork and exec can briefly retain the file descriptor.
+        // Unlock now so stopping collection makes the queue immediately available.
+        let _ = self.0.unlock();
+    }
+}
+
+pub fn lock_queue(dir: &Path) -> Result<QueueLock, StateError> {
     std::fs::create_dir_all(dir)?;
     let file = OpenOptions::new()
         .create(true)
@@ -79,7 +89,7 @@ pub fn lock_queue(dir: &Path) -> Result<File, StateError> {
         .write(true)
         .open(dir.join(LOCK_FILE))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(QueueLock(file)),
         Err(TryLockError::WouldBlock) => Err(StateError::Busy),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
@@ -521,6 +531,19 @@ pub fn ensure_project_salt_in(dir: &Path) -> Result<String, StateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_queue_lock_releases_it_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = lock_queue(dir.path()).unwrap();
+        // A child between fork and exec can still hold a reference to this lock.
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(matches!(lock_queue(dir.path()), Err(StateError::Busy)));
+        drop(guard);
+        assert!(lock_queue(dir.path()).is_ok());
+        drop(inherited);
+    }
 
     fn event(key: &str, ts: i64, value: u8) -> ScannedEvent {
         ScannedEvent {

@@ -1,4 +1,4 @@
-import { Cloud as CloudIcon, Gauge, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, UserRound, type LucideIcon } from "lucide-react";
+import { Cloud as CloudIcon, Gauge, ImagePlus, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, UserRound, type LucideIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { relativeTime } from "@/lib/format";
 import { PAGES, useNav, type Page } from "@/lib/nav";
@@ -10,12 +10,16 @@ import { DeviceScopePicker, FilterMenu, RangePicker, RefreshStatus } from "./Fil
 import { SessionDrawer } from "./SessionDrawer";
 import { UpdateDialog, UpdateNotice } from "./UpdateNotice";
 import { Button, Dialog, Popover, PopoverContent, PopoverTrigger, StatusDot, Tip, cn } from "./ui";
+import { usePersistent } from "@/lib/store";
+import { STORE_KEY, EMPTY_STORE, readStore } from "@/lib/subscriptions";
+import { YearReportBanner } from "./YearReportBanner";
 import { Overview } from "@/pages/Overview";
 import { ConnectServer } from "@/pages/Pairing";
 
 const Trends = lazy(() => import("@/pages/Trends").then((m) => ({ default: m.Trends })));
 const Sessions = lazy(() => import("@/pages/Sessions").then((m) => ({ default: m.Sessions })));
-const Quota = lazy(() => import("@/pages/Quota").then((m) => ({ default: m.Quota })));
+const Subscriptions = lazy(() => import("@/pages/Subscriptions").then((m) => ({ default: m.Subscriptions })));
+const ShareDialog = lazy(() => import("./ShareDialog").then((m) => ({ default: m.ShareDialog })));
 const Pet = lazy(() => import("@/pages/Pet").then((m) => ({ default: m.Pet })));
 const Devices = lazy(() => import("@/pages/Devices").then((m) => ({ default: m.Devices })));
 const Cloud = lazy(() => import("@/pages/Cloud").then((m) => ({ default: m.Cloud })));
@@ -39,6 +43,8 @@ export function Shell() {
   const { page, sessionKey, openSession } = useNav();
   const { status } = useStatus();
   const mac = status?.platform === "macos";
+  const [store, setStore] = usePersistent(STORE_KEY, EMPTY_STORE, undefined, readStore);
+  const [share, setShare] = useState<"annual" | "auto" | null>(null);
   const title = PAGES.find((item) => item.key === page)?.label ?? "";
   return (
     <div className="flex h-full">
@@ -57,24 +63,27 @@ export function Shell() {
               <DeviceScopePicker />
               <FilterMenu />
               <RefreshStatus />
+              {page === "overview" && <Tip content="生成分享图"><Button size="icon" aria-label="生成分享图" onClick={() => setShare("auto")}><ImagePlus size={16} /></Button></Tip>}
             </div>
           )}
         </header>
         <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto max-w-[1440px] px-[var(--page-px)] pb-10 pt-5">
             <Suspense fallback={null}>
-              <PageView page={page} />
+              {page === "overview" && <YearReportBanner open={() => setShare("annual")} />}
+              {page === "quota" ? <Subscriptions store={store} setStore={setStore} share={() => setShare("auto")} /> : <PageView page={page} />}
             </Suspense>
           </div>
         </main>
       </div>
       <SessionDrawer sessionKey={sessionKey} onClose={() => openSession(null)} />
       <UpdateDialog />
+      {share && <Suspense fallback={null}><ShareDialog store={store} annual={share === "annual"} close={() => setShare(null)} /></Suspense>}
     </div>
   );
 }
 
-function PageView({ page }: { page: Page }): ReactNode {
+function PageView({ page }: { page: Exclude<Page, "quota"> }): ReactNode {
   switch (page) {
     case "overview":
       return <Overview />;
@@ -82,8 +91,6 @@ function PageView({ page }: { page: Page }): ReactNode {
       return <Trends />;
     case "sessions":
       return <Sessions />;
-    case "quota":
-      return <Quota />;
     case "pet":
       return <Pet />;
     case "devices":

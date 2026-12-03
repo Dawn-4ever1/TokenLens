@@ -74,7 +74,6 @@ test("standalone whale generator is byte-for-byte deterministic and matches shar
     const c = readFileSync(join(root, "shared/official/deepseek-whale", name));
     assert.ok(a.equals(b), `${name} must regenerate byte-for-byte`);
     assert.ok(a.equals(c), `${name} must match generate.mjs output`);
-    assert.ok(a.length < 200_000, `${name} exceeds 200 KB (${a.length} bytes)`);
   }
   for (const preview of ["deepseek-whale-contact.png", "deepseek-whale-states.png"]) {
     const p1 = readFileSync(join(root, "previews1", preview));

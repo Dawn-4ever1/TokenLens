@@ -416,15 +416,18 @@ pub fn start_collector<R: tauri::Runtime>(app: &AppHandle<R>) {
         local: None,
     });
     match collector::watch_options(&state.paths) {
-        Ok(options) => state.collector.start_with_server(
-            options,
-            state.paths.state_dir.clone(),
-            destination,
-            network,
-            state.legacy_local_queue,
-            notifier(app),
-            expire_connection_notifier(app),
-        ),
+        Ok(mut options) => {
+            options.turn_observer = crate::pet::turn_observer(app);
+            state.collector.start_with_server(
+                options,
+                state.paths.state_dir.clone(),
+                destination,
+                network,
+                state.legacy_local_queue,
+                notifier(app),
+                expire_connection_notifier(app),
+            )
+        }
         Err(message) => state.collector.set_error(Some(message)),
     }
 }

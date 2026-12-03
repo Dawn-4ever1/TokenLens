@@ -24,7 +24,7 @@ idle, wave, jump, failed, waiting, working, review, sleeping.
 `deepseek-whale` (`scripts/pets/characters/deepseek-whale.mjs`, rasterizer
 `scripts/pets/deepseek-whale-raster.mjs`, standalone CLI
 `scripts/pets/generate-deepseek-whale.mjs`) renders a smooth anti-aliased
-120×130-per-cell (960×1560 sheet, 8-bit indexed RGBA PNG with full `PLTE` +
+120×130-per-cell (960×2600 sheet, 8-bit indexed RGBA PNG with full `PLTE` +
 `tRNS` alpha table, `tokenlens.pixelArt: false`) animated tribute redraw of the
 official DeepSeek blue whale mark:
 
@@ -39,7 +39,7 @@ official DeepSeek blue whale mark:
   tuck, trailing ventral flipper, and curved white eye-crescent highlight in
   DeepSeek's `#4D6BFE` blue palette, adapted into a solid mascot silhouette with
   smooth skeletal tail/fin articulation, adaptive dark/light outer contrast rim,
-  all 12 Codex v2 + sleeping rows, and Lv.1–Lv.5 overlay anchors (`hatY=78`,
+  the Codex v2 rows and the TokenLens activity poses, and Lv.1–Lv.5 overlay anchors (`hatY=78`,
   `eyeY=130`, `neckY=164`).
 - **Rights & notice**: Design and trademarks belong to Hangzhou DeepSeek
   Artificial Intelligence Co., Ltd. This is a fan-made tribute redraw with no
@@ -77,7 +77,34 @@ Clawd and Codey ship as prebuilt atlases. To refresh them from the pinned origin
 with Pillow installed. Each input is checked against its SHA-256 before conversion.
 The Clawd Core animation table is in the signed Claude 6.28899.6 macOS app's renderer assets.
 The Codey file and rights information are listed in the pet artwork notice. Application builds use only the shipped atlases.
-\nClawd appends nine tap clips after the twelve standard rows. Each clip records the first row, frame count and source frame rate in `tokenlens.tapClips`. Extra cells repeat the final frame for packing and are excluded from playback.\n
+
+Clawd appends nine tap clips after the twelve standard rows. Each clip records the first row, frame count and source frame rate in `tokenlens.tapClips`. Extra cells repeat the final frame for packing and are excluded from playback.
+
+### TokenLens activity art
+
+Lensy and the whale use their original rigs for rows 11–19. Row 11 contains
+eight breathing frames for existing sleep playback. Both manifests declare 20
+rows. The Clawd importer runs `generate-clawd-activities.mjs` after assembling
+the 51 signed-source rows. For a local redraw, use the bundled pixels as input:
+
+```sh
+node scripts/pets/generate-lensy.mjs
+node scripts/pets/generate-deepseek-whale.mjs
+node scripts/pets/generate-clawd-activities.mjs
+python3 scripts/pets/generate-crowns.py --pet lensy --pet deepseek-whale --pet clawd
+python3 scripts/pets/preview-activities.py --out out/pet-activities --pet lensy --pet deepseek-whale --pet clawd
+```
+
+Clawd's new rows start at 51. Its sitting activity uses the original 36-frame
+meditation clip at row 46. Each activity declares its row, frame count, fps
+and playback mode in `tokenlens.activities`. Spare cells in authored activity
+rows are transparent in both atlases. The shared prop artwork is in
+`activity-art.mjs`. The individual rigs supply the pose, grip and gaze.
+
+Review PNGs contain every frame in playback order, with the base sequence
+above the crowned sequence. The light/dark sheets show 96×104 cells. The
+looping lossless WebPs show ordinary and crowned versions side by side.
+
 ### Level 5 crowns
 
 Run `python3 scripts/pets/generate-crowns.py` after generating or replacing base art

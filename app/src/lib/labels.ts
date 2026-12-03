@@ -256,6 +256,8 @@ export function modelBrand(id: string): ModelBrand {
   if (value.includes("kimi") || value.includes("moonshot")) return { label: "Moonshot", icon: "kimi", color: "#334155" };
   if (value.includes("mistral") || value.includes("codestral")) return { label: "Mistral", icon: "mistral", color: "#F97316" };
   if (value.includes("grok") || value.includes("xai")) return { label: "xAI", icon: "xai", color: "#111827" };
+  if (/minimax|abab/.test(value)) return { label: "MiniMax", icon: "cpu", color: "#BE185D" };
+  if (/doubao/.test(value)) return { label: "字节豆包", icon: "cpu", color: "#2563EB" };
   if (value.includes("glm") || value.includes("zhipu")) return { label: "智谱", icon: "zai", color: "#2563EB" };
   if (value.includes("llama") || value.includes("meta")) return { label: "Meta", icon: "meta", color: "#0668E1" };
   if (value.includes("cohere")) return { label: "Cohere", icon: "cohere", color: "#7C3AED" };

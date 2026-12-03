@@ -1,5 +1,5 @@
-import type { PetBadges, PetLevel, PetState } from "../lib/types";
-import { frameRect, levelBodyScale, type AtlasSpec } from "./atlas";
+import type { PetActivity, PetBadges, PetLevel, PetState } from "../lib/types";
+import { type ActivityPose, frameRect, levelBodyScale, type AtlasSpec } from "./atlas";
 import type { PetCharacter } from "./catalog";
 
 export interface PetRenderParams {
@@ -13,9 +13,13 @@ export interface PetRenderParams {
   col: number;
   state: PetState;
   level: PetLevel;
-  crowned?: boolean;
+  growthDecorations?: boolean;
+  head?: import("./atlas").HeadPainter;
+  reducedMotion?: boolean;
   badges: PetBadges;
   sparkle: boolean;
+  pose?: ActivityPose;
+  hasActivity?: boolean;
   bottomInset?: number;
   characterHeightRatio?: number;
   /** Stable paint center of the neutral frame, normalized within its cell. */
@@ -102,96 +106,29 @@ function disc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, fi
   }
 }
 
-function poly(ctx: CanvasRenderingContext2D, pts: [number, number][], fill: string, stroke: string, lw: number) {
-  ctx.beginPath();
-  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = lw;
-  ctx.stroke();
-}
+type PropPainter = typeof import("./props").drawProp;
+let drawProp: PropPainter | undefined;
+let loadingProps: Promise<void> | undefined;
 
-function drawGrowthBadge(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, level: PetLevel) {
-  if (level === 1) return;
-  disc(ctx, x, y, radius, "#28231f", level === 5 ? "#f5bd38" : "#ad9e89", 1.1);
-  const p = { x, y };
-  const u = radius / 26;
-  if (level === 2) {
-    ctx.beginPath();
-    ctx.moveTo(p.x, p.y + 9 * u);
-    ctx.quadraticCurveTo(p.x - u, p.y, p.x, p.y - 6 * u);
-    ctx.strokeStyle = "#2b4d25";
-    ctx.lineWidth = Math.max(2, 3.2 * u);
-    ctx.stroke();
-    ctx.strokeStyle = "#62b554";
-    ctx.lineWidth = Math.max(1.2, 1.8 * u);
-    ctx.stroke();
-    for (const d of [-1, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y - 3 * u);
-      ctx.quadraticCurveTo(p.x + d * 10 * u, p.y - 11 * u, p.x + d * 12 * u, p.y - 2 * u);
-      ctx.quadraticCurveTo(p.x + d * 5 * u, p.y + u, p.x, p.y - 3 * u);
-      ctx.fillStyle = "#5cbf4e";
-      ctx.fill();
-      ctx.strokeStyle = "#254a20";
-      ctx.lineWidth = Math.max(1, 1.4 * u);
-      ctx.stroke();
-    }
-  } else if (level === 3) {
-    const w = 44 * u;
-    const h = 9 * u;
-    const y = p.y - 9 * u;
-    const lw = Math.max(1, 1.4 * u);
-    poly(ctx, [[p.x + 8 * u, y + h - 2 * u], [p.x + 17 * u, y + h - u], [p.x + 14 * u, y + h + 13 * u], [p.x + 6 * u, y + h + 11 * u]], "#c84630", "#5c1b10", lw);
-    poly(ctx, [[p.x - w / 2, y], [p.x + w / 2, y], [p.x + w / 2, y + h], [p.x - w / 2, y + h]], "#e0583c", "#5c1b10", lw);
-    ctx.fillStyle = "#f9d69b";
-    ctx.fillRect(p.x - 10 * u, y + 1.5 * u, 4 * u, h - 3 * u);
-    ctx.fillRect(p.x + 8 * u, y + h + 5 * u, 7 * u, 2.5 * u);
-  } else if (level === 4) {
-    const r = 9 * u;
-    const gap = 11.5 * u;
-    for (const ex of [p.x - gap, p.x + gap]) {
-      disc(ctx, ex, p.y, r, "#526471", "#e2edf2", Math.max(1.5, 2.2 * u));
-      disc(ctx, ex - 3 * u, p.y - 3 * u, 2 * u, "rgba(255,255,255,.72)");
-    }
-    ctx.strokeStyle = "#e2edf2";
-    ctx.lineWidth = Math.max(1.5, 2 * u);
-    ctx.beginPath();
-    ctx.moveTo(p.x - gap + r, p.y);
-    ctx.lineTo(p.x + gap - r, p.y);
-    ctx.stroke();
-  } else if (level >= 5) {
-    const by = p.y + 8 * u;
-    poly(
-      ctx,
-      [
-        [p.x - 14 * u, by],
-        [p.x - 16 * u, by - 12 * u],
-        [p.x - 6 * u, by - 6 * u],
-        [p.x, by - 16 * u],
-        [p.x + 6 * u, by - 6 * u],
-        [p.x + 16 * u, by - 12 * u],
-        [p.x + 14 * u, by],
-      ],
-      "#f5bd38",
-      "#7a4f0a",
-      Math.max(1.2, 1.6 * u),
-    );
-    disc(ctx, p.x, by - 4.5 * u, 2.2 * u, "#fff5d6");
-  }
+/** Authored atlas actions need no vector geometry. Load that layer once, on
+ * the first fallback that uses it, then repaint the currently selected frame. */
+export function prepareActivityProps(spec: AtlasSpec, a: PetActivity | null | undefined, redraw: () => void) {
+  if (!a || spec.activities?.[a] || drawProp || !["work","focus","sit","lie","sleep","eat","drink"].includes(a)) return;
+  loadingProps ??= import("./props").then(m => { drawProp = m.drawProp; });
+  void loadingProps.then(redraw);
 }
 
 export function drawPetFrame(params: PetRenderParams): CharacterBox {
-  const { ctx, width, height, image, character, spec, row, col, state, level, crowned = false, badges, sparkle, bottomInset = 6, characterHeightRatio = 0.62, previewCenter } = params;
+  const { ctx, width, height, image, character, spec, row, col, state, level, growthDecorations = true, badges, sparkle, bottomInset = 6, characterHeightRatio = 0.62, previewCenter } = params;
   ctx.clearRect(0, 0, width, height);
   const box = computeCharacterBox(width, height, level, spec, bottomInset, characterHeightRatio, previewCenter);
   const u = box.w / 96;
   const cx = box.x + box.w / 2;
 
   // Lv.5 golden halo glow behind the character.
-  if (level >= 5) {
+  const source = frameRect(spec, row, col);
+  const sourceRow = source.sy / source.sh, sourceCol = source.sx / source.sw;
+  if (growthDecorations && level >= 5 && (character.source !== "custom" || params.head?.has(sourceRow, sourceCol))) {
     const gy = box.y + box.h * 0.56;
     const grad = ctx.createRadialGradient(cx, gy, box.w * 0.12, cx, gy, box.w * 0.56);
     grad.addColorStop(0, "rgba(246,198,72,.38)");
@@ -206,10 +143,21 @@ export function drawPetFrame(params: PetRenderParams): CharacterBox {
   ctx.ellipse(cx, box.y + box.h - 3 * u, box.w * 0.32, Math.max(2.5, 4.5 * u), 0, 0, TAU);
   ctx.fill();
 
+  const pose = params.pose;
+  const under = pose?.prop === "sit" || pose?.prop === "lie";
+  if (pose && under) drawProp?.(ctx, box, pose, character.anchors.neck.y);
+  const nod = pose?.prop === "eat" && pose.phase % 2 === 1 ? 2 * u : 0;
   if (image && image.complete && image.naturalWidth > 0) {
-    const r = frameRect(spec, row, col);
+    const r = source;
     ctx.imageSmoothingEnabled = !character.pixelArt;
-    ctx.drawImage(image, r.sx, r.sy, r.sw, r.sh, box.x, box.y, box.w, box.h);
+    ctx.drawImage(image, r.sx, r.sy, r.sw, r.sh, box.x, box.y + nod, box.w, box.h);
+    if (growthDecorations && level > 1 && params.head) {
+      ctx.save();
+      ctx.translate(box.x, box.y + nod);
+      ctx.scale(box.w / r.sw, box.h / r.sh);
+      params.head.draw(ctx, sourceRow, sourceCol, level, Boolean(params.reducedMotion));
+      ctx.restore();
+    }
   } else {
     disc(ctx, cx, box.y + box.h * 0.56, box.w * 0.28, "rgba(229,129,63,.35)");
   }
@@ -218,25 +166,22 @@ export function drawPetFrame(params: PetRenderParams): CharacterBox {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
+  if (pose && !under) drawProp?.(ctx, box, pose, character.anchors.neck.y);
   const gutter = width * GUTTER_RATIO;
   const markerU = gutter / 26;
-  if (!crowned) {
-    drawGrowthBadge(ctx, gutter / 2, box.y + box.h - gutter / 2, gutter * 0.39, level);
-  }
-
-  // The status symbols share the side gutters, above the growth badge.
   const rightY = ptOf(box, character.anchors.badgeRight).y;
   const rp = { x: width - gutter / 2, y: rightY };
-  if (state === "sleeping") {
+  if (pose?.prop === "sleep" || (state === "sleeping" && !params.hasActivity)) {
+    const drift = pose ? pose.phase % 4 : 0;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const [ch, dx, dy, sz] of [["z", -3, 4, 10], ["Z", 3, -6, 13]] as const) {
       ctx.font = `700 ${Math.round(sz * markerU)}px -apple-system,sans-serif`;
       ctx.strokeStyle = "#1f1b18";
       ctx.lineWidth = Math.max(2.2, 3 * markerU);
-      ctx.strokeText(ch, rp.x + dx * markerU, rp.y + dy * markerU);
+      ctx.strokeText(ch, rp.x + (dx + drift * 0.4) * markerU, rp.y + (dy - drift) * markerU);
       ctx.fillStyle = "#f7f2e7";
-      ctx.fillText(ch, rp.x + dx * markerU, rp.y + dy * markerU);
+      ctx.fillText(ch, rp.x + (dx + drift * 0.4) * markerU, rp.y + (dy - drift) * markerU);
     }
   } else if (badges.quotaWarn || state === "exhausted") {
     const sx = rp.x + 2 * markerU;

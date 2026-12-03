@@ -48,6 +48,9 @@ pub struct Settings {
     pub character: String,
     pub size: Size,
     pub bubbles: bool,
+    pub agent_done_reminder: bool,
+    pub idle_life: super::life::Temperament,
+    pub growth_decorations: bool,
     pub hover_card: bool,
     pub click_through: bool,
     pub mac_all_spaces: bool,
@@ -60,6 +63,9 @@ impl Default for Settings {
             character: "clawd".to_owned(),
             size: Size::Medium,
             bubbles: true,
+            agent_done_reminder: true,
+            idle_life: Default::default(),
+            growth_decorations: true,
             hover_card: true,
             click_through: false,
             mac_all_spaces: true,
@@ -145,6 +151,17 @@ pub(super) struct Signals {
     pub today_total: Option<f64>,
     pub prior_daily_mean: Option<f64>,
     pub inactive_for: Duration,
+}
+
+#[cfg(target_os = "macos")]
+impl PetSnapshot {
+    pub(super) fn decoration_level(&self) -> u8 {
+        if self.growth_decorations {
+            self.growth.level
+        } else {
+            1
+        }
+    }
 }
 
 impl Signals {
@@ -380,9 +397,14 @@ pub struct PetSnapshot {
     pub size: Size,
     pub click_through: bool,
     pub bubbles: bool,
+    pub growth_decorations: bool,
     pub hover_card: bool,
     pub state: State,
+    pub activity: Option<super::life::Activity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_line: Option<&'static str>,
     pub one_shot: Option<OneShot>,
+    pub notice: Option<super::notice::Notice>,
     pub badges: Badges,
     pub today: Today,
     pub quota: Option<Quota>,
@@ -427,6 +449,21 @@ mod tests {
 
         std::fs::write(dir.path().join("pet.json"), b"not JSON").unwrap();
         assert_eq!(Prefs::load(dir.path()), prefs);
+        std::fs::write(
+            dir.path().join("pet.json"),
+            br#"{"character":"lensy","bubbles":false}"#,
+        )
+        .unwrap();
+        let legacy = Prefs::load(dir.path());
+        assert_eq!(
+            legacy.settings.idle_life,
+            super::super::life::Temperament::Normal
+        );
+        assert!(legacy.settings.growth_decorations);
+        prefs.settings.growth_decorations = false;
+        assert_eq!(legacy.settings.character, "lensy");
+        assert!(!legacy.settings.bubbles);
+        prefs.settings.idle_life = super::super::life::Temperament::Quiet;
         prefs.settings.enabled = true;
         prefs.settings.character = "future-uninstalled-pet".into();
         prefs.settings.size = Size::Large;

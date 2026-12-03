@@ -1,3 +1,6 @@
+import {
+  ACTIVITIES, bowl, breath, cushion, laptop, mug, pen, pillow, quilt, reach, scoop, sip, sleepBreath, spoon, studio, yawn,
+} from "../activity-art.mjs";
 // TokenLens original desktop pet character: 小镜 (lensy)
 // High-resolution anti-aliased vector renderer reusing the shared pure-Node
 // rasterizer (../deepseek-whale-raster.mjs) and customRenderer pipeline.
@@ -6,7 +9,7 @@
 // with sculpted focus-grip lugs and lens-mount dot, broken warm-cream machined
 // bezel ring, concentric multi-coated amber/orange glass eye with controlled
 // optical speculars, expressive shutter eyelids and iris, and distinct stubby
-// articulated feet/hands across all 12×8 Codex v2 + sleeping poses.
+// articulated feet/hands across Codex v2 poses and TokenLens activities.
 
 import {
   Canvas,
@@ -21,13 +24,13 @@ import {
   transformPoly,
 } from "../deepseek-whale-raster.mjs";
 
-// 5× the legacy 24×26 grid (exact 12:13 cell aspect ratio, 960×1560 atlas).
+// 5× the legacy 24×26 grid (exact 12:13 cell aspect ratio, 960×2600 atlas).
 // Renders 1:1 at Large (120×130) and downscales cleanly to Medium (96×104) and
-// Small (72×78) while staying compact in memory (~5.7 MiB decoded) and on disk.
+// Small (72×78) while staying compact in memory (~9.5 MiB decoded) and on disk.
 export const LENSY_CELL_WIDTH = 120;
 export const LENSY_CELL_HEIGHT = 130;
 export const LENSY_COLUMNS = 8;
-export const LENSY_ROWS = 12;
+export const LENSY_ROWS = 20;
 
 // Anchors in 192×208 reference coordinates (divided by 208 by web & macOS renderers):
 // - hatY 52  -> y ≈ 32.5 in 120×130 cell (top edge of lens barrel dome)
@@ -845,12 +848,209 @@ function drawMotionEffects(canvas, rig, pose, colors) {
 
 // ---------- Single-frame renderer ----------
 
+function activityPose(action, i) {
+  const b = breath[i] ?? 0;
+  const seated = { dx: -4, scaleY: 0.91 + 0.012 * b, dy: 1.4, face: "open" };
+  switch (action) {
+    case "sleep":
+    case "lie": {
+      const asleep = action === "sleep";
+      const inhale = asleep ? sleepBreath[i] : b;
+      return {
+        dx: -10,
+        dy: 9.1 - inhale,
+        scaleX: 0.99,
+        scaleY: 0.98 + 0.012 * inhale,
+        pitch: -0.62 + 0.023 * inhale,
+        lookX: -0.8,
+        lookY: -0.45,
+        sleepGlow: inhale,
+        face: asleep ? "sleeping" : "open",
+      };
+    }
+    case "sit":
+      return {
+        ...seated,
+        dx: -1,
+        scaleY: 0.86 + 0.013 * b,
+        pitch: -0.06,
+        lookX: -0.75 + b * 0.7,
+        lookY: -0.65,
+        face: i === 4 ? "blink" : "open",
+      };
+    case "work":
+      return {
+        ...seated,
+        dx: -7,
+        pitch: 0.06,
+        lookX: 1.2,
+        lookY: 1.45,
+        scaleY: 0.93 + 0.011 * [0, 1, 0.4, 0, 0.7, 0.3, 1, 0.4][i],
+      };
+    case "focus":
+      return {
+        ...seated,
+        dx: -3 + 1.3 * b,
+        dy: 2 + b,
+        pitch: 0.23 + 0.04 * b,
+        lean: 3.6,
+        lookX: 1.22,
+        lookY: 1.46,
+        face: "focused",
+      };
+    case "eat":
+      return {
+        ...seated,
+        pitch: 0.02 + 0.09 * scoop[i],
+        dy: 1 + 1.7 * scoop[i],
+        lookX: 0.74,
+        lookY: 1.3,
+        face: i === 5 ? "blink" : "open",
+      };
+    case "drink":
+      return {
+        ...seated,
+        pitch: 0.09 + 0.075 * sip[i],
+        lookX: 1,
+        lookY: 1.1,
+        face: i === 3 ? "blink" : "open",
+      };
+    case "stretch":
+      return {
+        scaleX: 1 - 0.038 * reach[i],
+        scaleY: 0.94 + 0.14 * reach[i],
+        lean: -2 * reach[i],
+        lookY: -1,
+        jumpArms: 0.02 + reach[i],
+        face: i === 3 ? "blink" : "open",
+      };
+    case "yawn":
+      return {
+        ...seated,
+        pitch: -0.06 - 0.11 * yawn[i],
+        scaleY: 0.92 + 0.07 * yawn[i],
+        lookY: -0.8 * yawn[i],
+        face: yawn[i] > 0.4 ? "blink" : "open",
+      };
+  }
+}
+
+function drawActivity(canvas, rig, pose, colors) {
+  const { state, i } = pose;
+  const stage = (x = 0, y = 0, height = 1) => pen(canvas, rig.s, x, y, 1, height);
+  const at = (x, y) => rig.mapBody(x, y).map((n) => n / rig.s);
+  const arm = (root, bend, hand) =>
+    drawCapsuleArm(canvas, rig, sampleQuadCurve(...at(...root), ...bend, ...hand, 14), colors, {
+      cuffT: 0.76,
+      mapMode: "stage",
+      thickness: 0.91,
+    });
+  const resting = state === "sleep" || state === "lie";
+
+  if (resting) pillow(stage(7, 91), studio);
+  if (state === "sit") cushion(stage(59, 113), studio);
+
+  if (state === "stretch") {
+    drawFeet(canvas, rig, pose, colors);
+    drawArms(canvas, rig, pose, colors, "back");
+  } else if (resting) {
+    // The barrel has rolled onto its side. Both shoes extend from its foot mount.
+    for (const [x, y, fx, fy] of [
+      [47, 101, 79, 111],
+      [73, 101, 92, 100],
+    ]) {
+      drawSingleFoot(canvas, rig, colors, { ankleX: x, ankleY: y, fx, fy, rx: 8.3, ry: 5.8, tilt: -0.66 });
+    }
+  } else {
+    // Shortened legs and forward heels on the floor are the seated silhouette.
+    for (const [side, ankle] of [
+      [-1, 46],
+      [1, 74],
+    ]) {
+      const kick = state === "sit" && side === -1 ? breath[i] * 3.6 : 0;
+      drawSingleFoot(canvas, rig, colors, {
+        ankleX: ankle,
+        ankleY: 100,
+        fx: 56 + side * 24,
+        fy: 115 - kick,
+        rx: 9,
+        ry: 6.1,
+        tilt: side * 0.36 + kick * 0.04,
+      });
+    }
+  }
+  drawLensHousing(canvas, rig, colors);
+  drawOpticalEye(canvas, rig, pose, colors);
+
+  // A little aperture vent in the lower barrel becomes the mouth at mealtimes.
+  if (["eat", "drink", "yawn"].includes(state)) {
+    const opening = state === "yawn" ? yawn[i] * 4 : 1.2;
+    const mx = state === "eat" ? 70 : 61;
+    const my = state === "eat" ? 88 : 94;
+    const vent = rig.bodyPoly(ellipsePoly(mx, my, 3.8, 1 + opening, 24));
+    if (state === "yawn" && opening > 1)
+      canvas.stroke(vent, 2.3 * rig.s, solid(colors.soleCream), { closed: true });
+    canvas.fill(vent, solid(colors.outline));
+    if (opening > 2)
+      canvas.stroke(
+        rig.bodyPoly([
+          [60, 96],
+          [62, 96],
+        ]),
+        1.4 * rig.s,
+        solid(studio.clay),
+      );
+  }
+
+  if (resting) {
+    arm([31, 83], [18, 100], [26, 107]);
+    if (state === "sleep") quilt(stage(36, 85, 0.91), studio, sleepBreath[i], false);
+    else arm([87, 85], [79, 101], [68, 109]);
+  } else if (state === "sit") {
+    arm([30, 82], [21, 103], [36, 106]);
+    arm([90, 82], [91, 103], [78, 107]);
+  } else if (state === "work" || state === "focus") {
+    const focus = state === "focus";
+    laptop(stage(75, 91), studio, i, focus);
+    const tap = [0, 0.95, 0.26, 0.04, 0.72, 0.24, 1, 0.43][i] * 4;
+    if (focus) arm([29, 82], [23, 101], at(41, 77));
+    else arm([33, 86], [38, 112], [64, 117 - tap]);
+    arm([80, 95], [84, 112], [76, focus ? 114 : 111 + tap]);
+  } else if (state === "eat") {
+    const bite = scoop[i];
+    const handle = [86 + 1.5 * bite, 103 - 15 * bite];
+    const mouth = at(70, 88);
+    const tip = [64 + (mouth[0] - 64) * bite, 102 + (mouth[1] - 102) * bite];
+    bowl(stage(62, 104), studio);
+    spoon(stage(), studio, handle, tip, i >= 1 && i <= 4);
+    arm([29, 82], [26, 105], [47, 106]);
+    arm([88, 82], [98, 100 - 13 * bite], handle);
+  } else if (state === "drink") {
+    const lift = sip[i];
+    const cx = 75 - 9 * lift,
+      cy = 101 - 10 * lift;
+    arm([30, 84], [34, 114], [cx - 5, cy + 16]);
+    mug(stage(cx, cy), studio);
+    arm([89, 82], [101, 98], [cx + 15, cy + 8]);
+  } else if (state === "yawn") {
+    const rub = yawn[i];
+    arm([28, 78], [14, 89 - 13 * rub], [23 + 19 * rub, 96 - 25 * rub]);
+    arm([90, 83], [92, 102], [79 - 15 * rub, 104 - 7 * rub]);
+  }
+}
+
 function renderLensyFrame(pose, W = LENSY_CELL_WIDTH, H = LENSY_CELL_HEIGHT) {
   const canvas = new Canvas(W, H);
   const rig = makeRig(W, H, pose);
   const exhausted = pose.face === "dazed";
   const sleeping = pose.face === "sleeping";
   const colors = getPalette(exhausted, sleeping);
+
+  if (ACTIVITIES[pose.state]) {
+    drawActivity(canvas, rig, pose, colors);
+    canvas.addOuterRim(1.32 * rig.s, colors.rimHalo, 0.88);
+    return canvas.toRgbaBytes();
+  }
 
   // 1. Articulated feet & legs behind barrel.
   drawFeet(canvas, rig, pose, colors);
@@ -887,7 +1087,7 @@ function renderLensyFrame(pose, W = LENSY_CELL_WIDTH, H = LENSY_CELL_HEIGHT) {
   return canvas.toRgbaBytes();
 }
 
-// ---------- 12-row × 8-column pose choreography ----------
+// ---------- Codex poses followed by TokenLens activities ----------
 
 // 16 clockwise gaze directions beginning at UP (row 9 col 0), matching
 // scripts/pets/frames.mjs and app/src-tauri/src/pet/render.rs.
@@ -1038,26 +1238,15 @@ export const LENSY_STATE_ROWS = [
   ["look-up-half", (i) => gazePose(i)],
   // Row 10: look-down-half (clockwise 8..15 starting at DOWN)
   ["look-down-half", (i) => gazePose(i + LENSY_COLUMNS)],
-  // Row 11: sleeping (cozy settled rest; head crown drops ~9px to match host sleepDrop=0.08,
-  // and cols 3 & 4 visibly inhale for both unit tests and macOS native sleep breathing)
-  ["sleeping", (i) => {
-    const inhale = [0, 0.18, 0.55, 0.95, 1.0, 0.65, 0.25, 0.05][i];
-    return {
-      scaleX: 1.05 - inhale * 0.015,
-      scaleY: 0.885 + inhale * 0.048,
-      pitch: -0.025 + inhale * 0.015,
-      dy: 1.2 - inhale * 1.4,
-      sleepGlow: 0.25 + inhale * 0.75,
-      face: "sleeping",
-    };
-  }],
+  ...Object.keys(ACTIVITIES).map(action => [action, i => activityPose(action, i)]),
 ];
 
 // The crown follows the same rig as the head. Each guide describes both ends
 // of its attachment line in the existing cell's coordinate system.
 export function lensyCrownGuides() {
-  return LENSY_STATE_ROWS.map(([, makePose]) =>
+  return LENSY_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: LENSY_COLUMNS }, (_, i) => {
+      if (i >= (ACTIVITIES[state]?.frames ?? 8)) return null;
       const pose = makePose(i);
       const rig = makeRig(LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT, pose);
       const point = (x) => {
@@ -1073,8 +1262,8 @@ export function lensyCrownGuides() {
 export function renderLensyAtlas(cellWidth = LENSY_CELL_WIDTH, cellHeight = LENSY_CELL_HEIGHT) {
   const rows = LENSY_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: LENSY_COLUMNS }, (_, i) =>
-      renderLensyFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight),
-    ),
+      i >= (ACTIVITIES[state]?.frames ?? LENSY_COLUMNS) ? null :
+        renderLensyFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight)),
   );
   return {
     cellWidth,
@@ -1092,10 +1281,12 @@ export function buildLensyManifest() {
     description: "TokenLens 的原创小伙伴，眨着一只暖橙色镜头眼。",
     spriteVersionNumber: 2,
     spritesheetPath: "spritesheet.png",
+    rows: LENSY_ROWS,
     cellWidth: LENSY_CELL_WIDTH,
     cellHeight: LENSY_CELL_HEIGHT,
     tokenlens: {
       sleepRow: 11,
+      activities: ACTIVITIES,
       pixelArt: false,
       anchors: { ...LENSY_ANCHORS },
     },
@@ -1103,6 +1294,7 @@ export function buildLensyManifest() {
 }
 
 const PINNED_LENSY_COLORS = [
+  ...Object.values(studio),
   "#13100E", "#161311", "#25201D", "#3E3731", "#655B52", "#F0E8DA",
   "#FAF5EA", "#EDE3D2", "#C9B9A1", "#584E44", "#74543B", "#1A1513",
   "#BA4D1D", "#EC843B", "#F6A454", "#FBC47C", "#FFE09E", "#FFD494",
@@ -1114,8 +1306,7 @@ export function generateLensyAssets() {
   const manifest = buildLensyManifest();
   const atlas = renderLensyAtlas(LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT);
   const fullSheet = composeRgbaSheet(atlas.rows, LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT);
-  // 144-color indexed RGBA palette keeps silky anti-aliased edges while compressing
-  // cleanly well below 200 KB across all 96 high-resolution 120×130 frames.
+  // Retain an indexed RGBA palette, including the prop and glass colors.
   const spritesheetPng = encodeIndexedRgbaPng(fullSheet, 144, PINNED_LENSY_COLORS);
 
   // Previews normalized to 96×104 per cell to match existing preview layout:

@@ -1,10 +1,14 @@
 //! T81: optional, read-only desktop pet. The renderer receives numbers and
 //! preferences, never dashboard responses, account details or credentials.
+mod head;
 mod history;
 mod import;
+mod life;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod model;
+mod notice;
+use collector_core::turns::{TurnGate, TurnObserver};
 #[cfg(any(not(target_os = "macos"), test))]
 mod native;
 #[cfg(target_os = "macos")]
@@ -14,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, Timelike, Utc};
 use model::{
     Badges, CELEBRATE_FOR, Growth, OneShot, PetSnapshot, Prefs, Quota, RECENT, SLEEP_AFTER, Scope,
     Settings, Signals, Size, State, Today,
@@ -66,7 +70,10 @@ pub struct SettingsPatch {
     enabled: Option<bool>,
     character: Option<String>,
     size: Option<Size>,
+    idle_life: Option<life::Temperament>,
     bubbles: Option<bool>,
+    agent_done_reminder: Option<bool>,
+    growth_decorations: Option<bool>,
     hover_card: Option<bool>,
     click_through: Option<bool>,
     mac_all_spaces: Option<bool>,
@@ -103,8 +110,17 @@ impl SettingsPatch {
         if let Some(v) = self.size {
             settings.size = v;
         }
+        if let Some(v) = self.agent_done_reminder {
+            settings.agent_done_reminder = v;
+        }
+        if let Some(v) = self.idle_life {
+            settings.idle_life = v;
+        }
         if let Some(v) = self.bubbles {
             settings.bubbles = v;
+        }
+        if let Some(v) = self.growth_decorations {
+            settings.growth_decorations = v;
         }
         if let Some(v) = self.hover_card {
             settings.hover_card = v;
@@ -146,6 +162,9 @@ struct Data {
     began_at: Instant,
     celebration: Option<(Instant, OneShot)>,
     pending_shot: Option<OneShot>,
+    notices: notice::Notices,
+    life: life::Life,
+    turn_gate: TurnGate,
     activity_pulse: bool,
     attention: bool,
     expired: bool,
@@ -186,6 +205,9 @@ impl Data {
             began_at: Instant::now(),
             celebration: None,
             pending_shot: None,
+            notices: Default::default(),
+            life: Default::default(),
+            turn_gate: Default::default(),
             activity_pulse: false,
             attention: false,
             expired: false,
@@ -198,8 +220,23 @@ impl Data {
         }
     }
 
+    fn sync_turn_gate(&mut self) {
+        let enabled = self.open
+            && !self.suspended
+            && self.prefs.settings.enabled
+            && self.prefs.settings.agent_done_reminder;
+        self.turn_gate.set(enabled);
+        if !enabled {
+            self.notices = Default::default();
+        }
+    }
+
     fn change_source(&mut self, scope: Scope, expired: bool) {
         self.revision = self.revision.wrapping_add(1);
+        self.turn_gate.set(false);
+        self.life = Default::default();
+        self.notices = Default::default();
+        self.sync_turn_gate();
         self.scope = scope;
         self.today = None;
         self.day = None;
@@ -301,6 +338,16 @@ impl Data {
             .with_floor(self.prefs.high_water_xp)
     }
 
+    fn inactive_for(&self, now: Instant) -> Duration {
+        self.last_activity.map_or_else(
+            || {
+                now.saturating_duration_since(self.began_at)
+                    .max(RECENT + Duration::from_millis(1))
+            },
+            |at| now.saturating_duration_since(at),
+        )
+    }
+
     fn snapshot(&self, now: Instant, utc: DateTime<Utc>) -> PetSnapshot {
         let settings = &self.prefs.settings;
         let quota = model::highest_quota(&self.quota, utc).cloned();
@@ -325,13 +372,7 @@ impl Data {
                 .as_ref()
                 .filter(|h| Some(h.day) == self.day)
                 .map(|h| h.mean),
-            inactive_for: self.last_activity.map_or_else(
-                || {
-                    now.saturating_duration_since(self.began_at)
-                        .max(RECENT + Duration::from_millis(1))
-                },
-                |at| now.saturating_duration_since(at),
-            ),
+            inactive_for: self.inactive_for(now),
         }
         .state();
         PetSnapshot {
@@ -341,8 +382,14 @@ impl Data {
             click_through: settings.click_through,
             bubbles: settings.bubbles,
             hover_card: settings.hover_card,
+            growth_decorations: settings.growth_decorations,
             state,
+            activity: self
+                .life
+                .visible(state, self.notices.current(now).is_some()),
+            activity_line: None,
             one_shot: None,
+            notice: self.notices.current(now),
             badges: Badges {
                 quota_warn: used >= 80.0,
                 offline: self
@@ -401,6 +448,7 @@ impl PetState {
                 data.appearance_revision = data.appearance_revision.wrapping_add(1);
             }
             data.prefs = next;
+            data.sync_turn_gate();
         }
         Ok(())
     }
@@ -509,6 +557,23 @@ fn scope<R: tauri::Runtime>(app: &AppHandle<R>) -> Scope {
     } else {
         Scope::Local
     }
+}
+
+pub(crate) fn turn_observer<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<TurnObserver> {
+    let state = app.try_state::<PetState>()?;
+    let gate = lock(&state.data).turn_gate.clone();
+    let app = app.clone();
+    Some(TurnObserver {
+        gate,
+        finished: std::sync::Arc::new(move |epoch, turn| {
+            let state = app.state::<PetState>();
+            let mut data = lock(&state.data);
+            if data.turn_gate.epoch() == Some(epoch) {
+                data.notices.push(Instant::now(), turn);
+                state.wake.notify_one();
+            }
+        }),
+    })
 }
 
 pub fn start(app: &AppHandle) {
@@ -725,6 +790,9 @@ async fn reporter(app: AppHandle) {
                         next = Some(next.map_or(at, |old| at.min(old)));
                     }
                 };
+                if let Some(at) = data.notices.advance(now, utc) {
+                    schedule(at);
+                }
                 if let Some((end, _)) = data.celebration {
                     if end <= now {
                         data.celebration = None;
@@ -782,10 +850,40 @@ async fn reporter(app: AppHandle) {
                     None
                 };
                 let mut snapshot = data.snapshot(now, utc);
+                let local = utc.with_timezone(&Local);
+                let inactive = data.inactive_for(now);
+                let mode = data.prefs.settings.idle_life;
+                let before = data.life.current;
+                if let Some(at) = data.life.advance(
+                    now,
+                    snapshot.state,
+                    inactive,
+                    local.hour() * 60 + local.minute(),
+                    mode,
+                ) {
+                    schedule(at);
+                    // A day/night threshold may change during a long sit.
+                    if local.hour() == 22 {
+                        schedule(
+                            now + Duration::from_secs(u64::from(
+                                3600 - local.minute() * 60 - local.second(),
+                            )),
+                        );
+                    }
+                }
+                snapshot.activity = data.life.visible(snapshot.state, snapshot.notice.is_some());
+                if snapshot.bubbles
+                    && snapshot.activity != before
+                    && let Some(a) = snapshot.activity
+                {
+                    snapshot.activity_line = data.life.chatter(now, a);
+                }
                 if snapshot.state == State::Celebrating {
                     snapshot.one_shot = data.pending_shot.take();
                 }
-                let needs_emit = std::mem::take(&mut data.activity_pulse)
+                let replay_state =
+                    std::mem::take(&mut data.activity_pulse) && snapshot.activity.is_none();
+                let needs_emit = replay_state
                     || snapshot.one_shot.is_some()
                     || snapshot_changed(data.lifetime, sent.as_ref(), &snapshot);
                 (
@@ -806,10 +904,12 @@ async fn reporter(app: AppHandle) {
                     decoded_import = None;
                     None
                 } else if decoded_import != Some(appearance) {
-                    let dir = state.dir.clone();
+                    let handle = app.clone();
                     let id = snapshot.character.clone();
                     let sprite = tauri::async_runtime::spawn_blocking(move || {
-                        import::Store::new(&dir).native_sprite(&id).ok()
+                        lock(&handle.state::<PetState>().imports)
+                            .native_sprite(&id)
+                            .ok()
                     })
                     .await
                     .ok()
@@ -836,6 +936,7 @@ async fn reporter(app: AppHandle) {
                 });
             }
             snapshot.one_shot = None;
+            snapshot.activity_line = None;
             sent = Some((lifetime, snapshot));
         }
         if let Some(lifetime) = growth_job {
@@ -903,6 +1004,7 @@ fn reconcile(app: &AppHandle, reset_position: bool) -> tauri::Result<()> {
             let lifetime = {
                 let mut data = lock(&state.data);
                 data.open = true;
+                data.sync_turn_gate();
                 data.lifetime = data.lifetime.wrapping_add(1);
                 data.refresh_growth = true;
                 data.quota_attempt_at = None;
@@ -940,6 +1042,8 @@ pub fn on_destroyed(app: &AppHandle) {
         let mut data = lock(&state.data);
         let was_open = data.open;
         data.open = false;
+        data.life = Default::default();
+        data.sync_turn_gate();
         data.quota.clear();
         data.quota_dirty = false;
         data.celebration = None;
@@ -958,7 +1062,11 @@ pub fn on_destroyed(app: &AppHandle) {
 /// Close before handing control to the installer; retain the user's preference.
 pub async fn suspend(app: &AppHandle) -> CmdResult<()> {
     let state = app.state::<PetState>();
-    lock(&state.data).suspended = true;
+    {
+        let mut data = lock(&state.data);
+        data.suspended = true;
+        data.sync_turn_gate();
+    }
     reconcile(app, false).map_err(|_| CommandError::new("server"))?;
     tokio::time::timeout(Duration::from_secs(5), async {
         // Wait behind reconcile on the UI queue even if a panel is mid-creation.
@@ -1082,7 +1190,7 @@ pub async fn pet_import_sprite(caller: WebviewWindow, key: String) -> CmdResult<
         if !lock(&state.data).imported.contains_key(&key) {
             return Err(CommandError::new("pet_pack_missing"));
         }
-        import::Store::new(&state.dir).web_sprite(&key)
+        lock(&state.imports).web_sprite(&key)
     })
     .await
 }
@@ -1117,7 +1225,7 @@ pub async fn pet_selected_imported_sprite(caller: WebviewWindow) -> CmdResult<im
             }
             (id.clone(), data.lifetime, data.appearance_revision)
         };
-        let sprite = import::Store::new(&state.dir).web_sprite(&id)?;
+        let sprite = lock(&state.imports).web_sprite(&id)?;
         let data = lock(&state.data);
         if !data.open || data.lifetime != lifetime || data.appearance_revision != revision {
             return Err(CommandError::new("pet_pack_missing"));
@@ -1189,6 +1297,23 @@ pub fn pet_snapshot(app: AppHandle, caller: WebviewWindow) -> CmdResult<PetSnaps
 pub async fn pet_open_dashboard(app: AppHandle, caller: WebviewWindow) -> CmdResult<()> {
     require_pet(&caller)?;
     window::open(&app);
+    Ok(())
+}
+
+fn wake_sleeping(app: &AppHandle) {
+    let state = app.state::<PetState>();
+    let mut data = lock(&state.data);
+    let now = Instant::now();
+    if data.open && data.snapshot(now, Utc::now()).activity == Some(life::Activity::Sleep) {
+        data.life.tap_sleep(now);
+        state.wake.notify_one();
+    }
+}
+
+#[tauri::command]
+pub fn pet_wake(app: AppHandle, caller: WebviewWindow) -> CmdResult<()> {
+    require_pet(&caller)?;
+    wake_sleeping(&app);
     Ok(())
 }
 
@@ -1472,6 +1597,61 @@ pub fn menu_event(app: &AppHandle, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reminder_gate_follows_open_window_and_legacy_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("pet.json"),
+            r#"{"enabled":true,"bubbles":false}"#,
+        )
+        .unwrap();
+        let pet = PetState::load(dir.path().to_owned());
+        let mut data = lock(&pet.data);
+        assert!(data.prefs.settings.agent_done_reminder);
+        data.sync_turn_gate();
+        assert!(data.turn_gate.epoch().is_none());
+        data.open = true;
+        data.sync_turn_gate();
+        let epoch = data.turn_gate.epoch().unwrap();
+        let now = Instant::now();
+        let utc = Utc::now();
+        data.notices.push(
+            now,
+            collector_core::turns::TurnFinished {
+                client: collector_core::turns::Client::Claude,
+                file_key: 198178283,
+                turn_key: Some(89277632),
+                started_at: utc - chrono::TimeDelta::minutes(2),
+                finished_at: utc,
+                project: Some("Fixture".into()),
+            },
+        );
+        let show = now + Duration::from_secs(10);
+        data.notices.advance(show, utc);
+        let json = serde_json::to_value(data.snapshot(show, utc)).unwrap();
+        assert_eq!(json["notice"]["kind"], "agentDone");
+        assert_eq!(json["notice"]["text"], "Claude Code 做完了 · Fixture");
+        assert!(json["notice"]["shownAt"].is_string());
+        assert!(!json.to_string().contains("198178283"));
+        assert!(!json.to_string().contains("89277632"));
+        let mut prefs = data.prefs.clone();
+        SettingsPatch {
+            agent_done_reminder: Some(false),
+            ..Default::default()
+        }
+        .merge(&mut prefs);
+        pet.save(&mut data, prefs).unwrap();
+        assert!(data.turn_gate.epoch().is_none());
+        assert!(data.snapshot(show, utc).notice.is_none());
+        assert!(!Prefs::load(dir.path()).settings.agent_done_reminder);
+        data.prefs.settings.agent_done_reminder = true;
+        data.sync_turn_gate();
+        assert_ne!(data.turn_gate.epoch(), Some(epoch));
+        data.prefs.settings.enabled = false;
+        data.sync_turn_gate();
+        assert!(data.turn_gate.epoch().is_none());
+    }
 
     #[test]
     fn imported_menu_labels_are_single_line_and_bounded() {

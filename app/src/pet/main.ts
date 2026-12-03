@@ -1,9 +1,9 @@
 import "./pet.css";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import type { PetSnapshot } from "../lib/types";
-import { detectAtlasSpec, loadPetSprite, lookFrameForVector, petSpriteUrl, type AtlasSpec } from "./atlas";
-import { getPetCatalog, resolvePetCharacter, type PetCharacter } from "./catalog";
+import { detectAtlasSpec, loadPetLook, type HeadPainter, lookFrameForVector, petSpriteUrl, type ActivityPose, type AtlasSpec } from "./atlas";
+import type { PetCharacter } from "./manifest";
+import { menuCharacters, windowCharacter } from "./windowCatalog";
 import {
   BUBBLE_DURATION_MS,
   HOVER_DELAY_MS,
@@ -15,7 +15,7 @@ import {
   oneShotSentence,
   tapSentence,
 } from "./interactions";
-import { drawPetFrame, type CharacterBox } from "./overlays";
+import { drawPetFrame, prepareActivityProps, type CharacterBox } from "./overlays";
 import { createPetScheduler } from "./scheduler";
 
 interface PetDebugCalls {
@@ -44,7 +44,7 @@ const SIZE_DIMENSIONS = {
   large: { width: 170, height: 210 },
 } as const;
 
-function boot(): void {
+function boot(initialCharacter: PetCharacter): void {
   const root = document.getElementById("pet-root");
   const canvas = document.getElementById("pet-canvas") as HTMLCanvasElement | null;
   const bubbleEl = document.getElementById("pet-bubble");
@@ -71,17 +71,20 @@ function boot(): void {
     growth: { xp: 0, level: 1, stage: "初见 · 幼苗", levelStartXp: 0, nextLevelXp: 400, activeDays: 0, currentStreak: 0, longestStreak: 0, todayXp: 0 },
     generatedAt: "",
   };
-  let character: PetCharacter = resolvePetCharacter(snapshot.character);
+  let character = initialCharacter;
   let spec: AtlasSpec = detectAtlasSpec(character);
   let currentImage: HTMLImageElement | null = null;
   let requestedUrl: string | null = null;
   let requestingImport: symbol | null = null;
   let crowned = false;
+  let head: HeadPainter;
+  let requestedDecorated = false;
   let loadToken = 0;
   let lastBox: CharacterBox = { x: 20, y: 58, w: 96, h: 104 };
   let tapIndex = 0;
   let lastGeneratedAt = "";
 
+  let visibleNotice: string | null = null;
   let bubbleTimer: number | null = null;
   let hoverTimer: number | null = null;
   let dragResetTimer: number | null = null;
@@ -89,7 +92,7 @@ function boot(): void {
 
   const pointer = createPointerState();
 
-  const render = (row: number, col: number, sparkle: boolean): void => {
+  const render = (row: number, col: number, sparkle: boolean, pose?: ActivityPose): void => {
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(64, Math.round(rect.width || SIZE_DIMENSIONS[snapshot.size].width));
     const cssH = Math.max(80, Math.round(rect.height || SIZE_DIMENSIONS[snapshot.size].height));
@@ -112,7 +115,7 @@ function boot(): void {
       col,
       state: snapshot.state,
       level: snapshot.growth.level,
-      crowned,
+      head, growthDecorations: snapshot.growthDecorations, reducedMotion: reducedMotionQuery?.matches, pose, hasActivity: Boolean(snapshot.activity),
       badges: snapshot.badges,
       sparkle,
     });
@@ -121,6 +124,9 @@ function boot(): void {
       character: character.id,
       level: String(snapshot.growth.level),
       crowned: String(crowned),
+      loaded: String(currentImage !== null),
+      activity: snapshot.activity ?? "",
+      prop: pose?.prop ?? "",
       row: String(row),
       col: String(col),
       quotaWarn: String(snapshot.badges.quotaWarn),
@@ -131,7 +137,7 @@ function boot(): void {
   };
 
   const scheduler = createPetScheduler({
-    onFrame: (frame) => render(frame.row, frame.col, frame.sparkle),
+    onFrame: (frame) => render(frame.row, frame.col, frame.sparkle, frame.pose),
   });
 
   if (!isTauri()) {
@@ -160,14 +166,16 @@ function boot(): void {
     bubbleEl.textContent = "";
   };
 
-  const showBubble = (text: string, durationMs = BUBBLE_DURATION_MS): void => {
-    if (!snapshot.bubbles) return;
+  const showBubble = (text: string, durationMs = BUBBLE_DURATION_MS, notice = false): void => {
+    if (!notice && (!snapshot.bubbles || visibleNotice !== null)) return;
     hideHoverCard();
     if (bubbleTimer !== null) clearTimeout(bubbleTimer);
     bubbleEl.textContent = text;
     bubbleEl.hidden = false;
     bubbleTimer = window.setTimeout(() => {
       bubbleTimer = null;
+      visibleNotice = null;
+      bubbleEl.textContent = "";
       bubbleEl.hidden = true;
     }, durationMs);
   };
@@ -196,18 +204,23 @@ function boot(): void {
 
   /** Decode only the current look. Ignore any load that finished after a switch. */
   const loadCharacterImage = (nextChar: PetCharacter): void => {
-    const url = petSpriteUrl(nextChar, snapshot.growth.level);
-    if (requestedUrl === url) return;
+    const level = snapshot.growthDecorations === false ? 1 : snapshot.growth.level;
+    const decorated = level > 1;
+    const url = petSpriteUrl(nextChar, level);
+    if (requestedUrl === url && requestedDecorated === decorated) return;
+    requestedDecorated = decorated;
     const token = ++loadToken;
     requestedUrl = url;
     currentImage = null;
     crowned = false;
+    head = undefined;
     spec = detectAtlasSpec(nextChar);
-    void loadPetSprite(nextChar, url).then(({ image, crowned: wearingCrown }) => {
+    void loadPetLook(nextChar, url, decorated).then(({ image, crowned: wearingCrown, head: painter }) => {
       if (token !== loadToken) return;
       currentImage = image;
       crowned = wearingCrown;
-      if (image) spec = detectAtlasSpec(nextChar, image.naturalWidth, image.naturalHeight);
+      head = painter;
+      if (image) Object.assign(spec, detectAtlasSpec(nextChar, image.naturalWidth, image.naturalHeight));
       scheduler.redraw();
     });
   };
@@ -228,10 +241,11 @@ function boot(): void {
     character = imported;
     tapIndex = 0;
     loadCharacterImage(character);
-    scheduler.setState(snapshot.state, spec, { retriggerBurst: true, sparkle: snapshot.state === "celebrating" });
+    prepareActivityProps(spec, snapshot.activity, scheduler.redraw);
+    scheduler.setState(snapshot.state, spec, { activity: snapshot.notice ? null : snapshot.activity, retriggerBurst: true, sparkle: snapshot.state === "celebrating" });
   };
 
-  const applySnapshot = (next: PetSnapshot): void => {
+  const paintSnapshot = (next: PetSnapshot, bundled: PetCharacter): void => {
     const isFreshUpdate = next.generatedAt !== lastGeneratedAt;
     const appearanceChanged = next.character !== snapshot.character || next.appearanceRevision !== snapshot.appearanceRevision;
     lastGeneratedAt = next.generatedAt;
@@ -242,14 +256,18 @@ function boot(): void {
       void requestImportedSprite(next.character);
     }
     if (!custom || next.character !== character.id) {
-      const nextCharacter = resolvePetCharacter(next.character);
+      const nextCharacter = bundled;
       if (nextCharacter.id !== character.id) tapIndex = 0;
       character = nextCharacter;
     }
 
     root.dataset.clickThrough = String(next.clickThrough);
     root.dataset.size = next.size;
-    if (!next.bubbles) hideBubble();
+    if (!next.notice && visibleNotice !== null) {
+      visibleNotice = null;
+      hideBubble();
+      scheduler.setNoticeWave(0);
+    } else if (!next.bubbles && !next.notice) hideBubble();
     if (next.hoverCard === false) hideHoverCard();
 
     // In browser preview (not Tauri), keep the root sized to the logical pet window so tests match reality.
@@ -263,17 +281,48 @@ function boot(): void {
     syncEnvironment();
 
     const hasSparkle = next.oneShot === "levelUp" || next.state === "celebrating";
+    prepareActivityProps(spec, next.activity, scheduler.redraw);
     scheduler.setState(next.state, spec, {
+      activity: next.notice || next.oneShot ? null : next.activity,
       sparkle: hasSparkle,
       retriggerBurst: isFreshUpdate && (next.state === "working" || next.state === "thinking" || next.oneShot !== null),
     });
 
-    if (isFreshUpdate && next.oneShot && next.bubbles) {
+    if (next.notice && next.notice.shownAt !== visibleNotice) {
+      const age = Math.max(0, Date.now() - Date.parse(next.notice.shownAt));
+      if (age < 8_000) {
+        visibleNotice = next.notice.shownAt;
+        showBubble(next.notice.text, 8_000 - age, true);
+        scheduler.setNoticeWave(Math.max(0, 3_000 - age));
+      }
+    } else if (isFreshUpdate && next.oneShot && next.bubbles) {
       showBubble(oneShotSentence(next.oneShot, next), 3600);
+    } else if (isFreshUpdate && next.activityLine && !next.notice) {
+      showBubble(next.activityLine);
     }
     if (!hoverEl.hidden) showHoverCard();
   };
 
+  let selection = 0;
+  const applySnapshot = (next: PetSnapshot) => {
+    const request = ++selection;
+    // Synchronous updates on the current character preserve one-shot events.
+    if (next.character === character.id) { paintSnapshot(next, character); return; }
+    // Handle notices, wake and custom sprite revisions immediately. Only the
+    // image swap waits for first-time manifest loading.
+    paintSnapshot(next, character);
+    void windowCharacter(next.character).then(bundled => {
+      if (selection !== request || character.id === bundled.id || next.character === character.id) return;
+      character = bundled;
+      tapIndex = 0;
+      loadCharacterImage(character);
+      prepareActivityProps(spec, snapshot.activity, scheduler.redraw);
+      scheduler.setState(snapshot.state, spec, {
+        activity: snapshot.notice || snapshot.oneShot ? null : snapshot.activity,
+        sparkle: snapshot.state === "celebrating" || snapshot.oneShot === "levelUp",
+      });
+    });
+  };
   if (!isTauri()) window.__petApplySnapshot = applySnapshot;
 
   const endDragVisual = (): void => {
@@ -334,6 +383,10 @@ function boot(): void {
       endDragVisual();
       return;
     }
+    if (wasTap && snapshot.activity === "sleep" && !snapshot.notice) {
+      if (isTauri()) void invoke<void>("pet_wake").catch(() => undefined);
+      return;
+    }
     if (wasTap && scheduler.triggerTapReaction(tapIndex)) {
       const sentence = tapSentence(snapshot, tapIndex);
       tapIndex = nextTapIndex(tapIndex, spec.tapClips?.length);
@@ -375,8 +428,7 @@ function boot(): void {
     calls.contextMenu += 1;
     // The bundled characters are known here; pass them so the native menu
     // can offer them even if the dashboard never opened this session.
-    const catalog = getPetCatalog().map((item) => ({ id: item.id, name: item.name }));
-    if (isTauri()) void invoke<void>("pet_context_menu", { catalog }).catch(() => undefined);
+    if (isTauri()) void menuCharacters().then(catalog => invoke<void>("pet_context_menu", { catalog })).catch(() => undefined);
   });
 
   window.addEventListener("resize", () => scheduler.redraw());
@@ -384,10 +436,10 @@ function boot(): void {
   // Initial load: fetch snapshot once from Rust in Tauri, or render query snapshot in browser mode.
   if (isTauri()) {
     let receivedEvent = false;
-    void listen<PetSnapshot>("pet://snapshot", (event) => {
+    void import("@tauri-apps/api/event").then(({ listen }) => listen<PetSnapshot>("pet://snapshot", (event) => {
       receivedEvent = true;
       applySnapshot(event.payload);
-    }).catch(() => undefined).then(async () => {
+    })).catch(() => undefined).then(async () => {
       const initial = await invoke<PetSnapshot>("pet_snapshot").catch(() => snapshot);
       if (!receivedEvent) applySnapshot(initial);
     });
@@ -396,4 +448,4 @@ function boot(): void {
   }
 }
 
-boot();
+void windowCharacter(new URLSearchParams(location.search).get("character") ?? "clawd").then(boot);

@@ -17,7 +17,7 @@ const POLL_MS = 60_000;
  * minute while the window is visible, on focus and on request (D082).
  * Reading is local only: no request leaves this computer.
  */
-function useQuotas(): { quotas: Quotas | null; failed: boolean; reload: () => void } {
+export function useQuotas(): { quotas: Quotas | null; failed: boolean; reload: () => void } {
   const { tick } = useData();
   const [quotas, setQuotas] = useState<Quotas | null>(null);
   const [failed, setFailed] = useState(false);
@@ -54,7 +54,7 @@ function useQuotas(): { quotas: Quotas | null; failed: boolean; reload: () => vo
 }
 
 /** Re-renders countdowns and "updated" times without reading again. */
-function useNow(intervalMs: number): number {
+export function useNow(intervalMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), intervalMs);
@@ -70,15 +70,25 @@ const TEXT: Record<QuotaTone, string> = {
   bad: "text-bad",
 };
 
-export function Quota() {
-  const { quotas, failed, reload } = useQuotas();
-  const now = useNow(30_000);
+export function LocalQuotas({ quotas, failed, reload, now, claimed }: ReturnType<typeof useQuotas> & { now: number; claimed: Set<string> }) {
+  const remaining = quotas?.subscriptions.filter((q) => !claimed.has(q.client)) ?? [];
+  if (quotas && quotas.subscriptions.length > 0 && remaining.length === 0) {
+    // Every quota already sits inside its subscription card: keep only the source note and reload.
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-xs leading-5 text-ink-3">
+        <p className="max-w-2xl">额度读自本机 Codex、Claude Code 的记录，不联网、不读取登录信息，也不上传。</p>
+        <Button variant="ghost" size="sm" onClick={reload}>
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden /> 重新读取额度
+        </Button>
+      </div>
+    );
+  }
   return (
-    <div className="space-y-[var(--stack-space)]" data-testid="quota-page">
+    <div className="space-y-[var(--stack-space)]">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-        <p className="max-w-2xl text-xs leading-5 text-ink-3">
+        <div><h2 className="display text-base text-ink">本机额度</h2><p className="max-w-2xl text-xs leading-5 text-ink-3">
           Codex、Claude Code 记在这台电脑上的最新订阅额度。只读本机记录，不联网、不读取登录信息，也不上传；数字截至工具上一次更新，不受日期和筛选影响。
-        </p>
+        </p></div>
         <Button variant="ghost" size="sm" onClick={reload}>
           <RefreshCw className="h-3.5 w-3.5" aria-hidden /> 重新读取
         </Button>
@@ -101,13 +111,13 @@ export function Quota() {
             hint="用订阅账号登录 Codex 或 Claude Code 并使用一次后，额度会出现在这里。用 API Key 登录的工具没有订阅额度。"
           />
         </Card>
-      ) : (
+      ) : remaining.length > 0 ? (
         <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
-          {quotas.subscriptions.map((subscription) => (
+          {remaining.map((subscription) => (
             <SubscriptionCard key={subscription.client} subscription={subscription} now={now} />
           ))}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -117,10 +127,12 @@ function updatedText(updatedAt: string, now: number): string {
   return ago === "刚刚" ? "刚刚更新" : `${ago}更新`;
 }
 
-function SubscriptionCard({ subscription, now }: { subscription: SubscriptionQuota; now: number }) {
+export function SubscriptionCard({ subscription, now, embedded }: { subscription: SubscriptionQuota; now: number; embedded?: boolean }) {
   const name = clientLabel(subscription.client);
   return (
     <Card
+      className={embedded ? "mt-5 border-0 border-t border-line pt-1 shadow-none rounded-none" : undefined}
+      bodyClassName={embedded ? "px-0 pb-0" : undefined}
       data-testid={`quota-${subscription.client}`}
       title={
         <span className="flex min-w-0 items-center gap-2">

@@ -11,6 +11,7 @@ mod menu;
 mod pet;
 mod quota;
 mod remote;
+mod share_image;
 mod tray;
 mod updater;
 mod window;
@@ -135,6 +136,8 @@ fn main() {
             updater::install_update,
             updater::set_auto_check_updates,
             quota::subscription_quotas,
+            share_image::save_share_image,
+            share_image::copy_share_image,
             pet::pet_import_catalog,
             pet::pet_import_archive_preview,
             pet::pet_import_archive_commit,
@@ -148,6 +151,7 @@ fn main() {
             pet::pet_snapshot,
             pet::pet_open_dashboard,
             pet::pet_context_menu,
+            pet::pet_wake,
             pet::pet_start_drag,
         ])
         .setup(move |app| {
@@ -283,12 +287,14 @@ mod permission_tests {
             "pet_snapshot",
             "pet_open_dashboard",
             "pet_context_menu",
+            "pet_wake",
             "pet_start_drag",
             "pet_selected_imported_sprite",
         ];
         let pet_only = [
             "pet_open_dashboard",
             "pet_context_menu",
+            "pet_wake",
             "pet_start_drag",
             "pet_selected_imported_sprite",
         ];
@@ -361,6 +367,7 @@ mod permission_tests {
             "pet_snapshot",
             "pet_open_dashboard",
             "pet_context_menu",
+            "pet_wake",
             "pet_start_drag",
             "pet_selected_imported_sprite",
         ];

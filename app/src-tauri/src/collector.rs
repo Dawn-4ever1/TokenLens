@@ -2,7 +2,6 @@
 //! `collector run`, with its JSON status lines turned into app state.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +13,7 @@ use std::time::Duration;
 use collector_core::credentials::Credentials;
 use collector_core::schedule::Timing;
 use collector_core::snapshot::{ScannedEvent, Scope, Snapshot};
-use collector_core::state::{Prepared, StateError};
+use collector_core::state::{Prepared, QueueLock, StateError};
 use collector_core::sync::{Recorded, SyncLine, SyncTiming, Syncer};
 use collector_core::transport::{Transport, UreqTransport};
 use collector_core::watch::{self, Msg, ScanSync, WatchOptions};
@@ -368,7 +367,7 @@ struct Fanout {
     live: Arc<Mutex<Live>>,
     notify: Notify,
     // Also held without a server pairing, and if opening its queue fails.
-    _root_lock: Arc<File>,
+    _root_lock: Arc<QueueLock>,
 }
 
 struct FanoutDestinations<'a> {
@@ -483,7 +482,7 @@ fn start_server_syncer(
     sender: &Sender<Msg>,
     live: &Arc<Mutex<Live>>,
     expired: Option<&Expired>,
-    root_lock: Arc<File>,
+    root_lock: Arc<QueueLock>,
 ) -> Result<Syncer, StateError> {
     start_server_syncer_with_transport(
         state_dir,
@@ -503,7 +502,7 @@ fn start_server_syncer_with_transport(
     sender: &Sender<Msg>,
     live: &Arc<Mutex<Live>>,
     expired: Option<&Expired>,
-    root_lock: Arc<File>,
+    root_lock: Arc<QueueLock>,
     transport: Box<dyn Transport>,
 ) -> Result<Syncer, StateError> {
     #[cfg(test)]
@@ -755,6 +754,7 @@ pub fn watch_options(paths: &Paths) -> Result<WatchOptions, &'static str> {
     ignored.push(home.join(".config").join("tokenlens"));
     ignored.push(paths.state_dir.clone());
     Ok(WatchOptions {
+        turn_observer: None,
         home,
         explicit_home,
         use_env_roots: !explicit_home,
@@ -934,7 +934,7 @@ mod tests {
             }
         }
 
-        fn target(&self, queue: &Path, guard: Arc<File>) -> Target {
+        fn target(&self, queue: &Path, guard: Arc<QueueLock>) -> Target {
             let restored = Arc::clone(&self.restored);
             let syncer = Syncer::start_with_queue_lock(
                 queue,
@@ -1518,6 +1518,7 @@ mod tests {
     fn isolated_start(collector: &Collector, root: &Path) {
         collector.start(
             WatchOptions {
+                turn_observer: None,
                 home: root.join("empty-home"),
                 explicit_home: true,
                 use_env_roots: false,
@@ -1735,6 +1736,7 @@ mod tests {
         let collector = Collector::new();
         collector.start_with_server(
             WatchOptions {
+                turn_observer: None,
                 home: root.path().join("empty-home"),
                 explicit_home: true,
                 use_env_roots: false,

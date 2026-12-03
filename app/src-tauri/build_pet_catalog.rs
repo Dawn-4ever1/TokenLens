@@ -87,6 +87,58 @@ fn read_checked(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Invalid optional art drops just that key. Atlas rows may wrap, but
+/// transparent trailing cells in a declared frameCounts row are never used.
+pub(super) fn activity_specs(extras: &serde_json::Value, columns: u64, rows: u64) -> String {
+    let mut specs = String::new();
+    for key in [
+        "Work", "Focus", "Sit", "Lie", "Sleep", "Eat", "Drink", "Stretch", "Yawn",
+    ] {
+        let value = &extras["activities"][key.to_lowercase()];
+        let (Some(row), Some(frames), Some(fps)) = (
+            value["row"].as_u64(),
+            value["frames"].as_u64(),
+            value["fps"].as_u64(),
+        ) else {
+            continue;
+        };
+        let mode = match value["loop"].as_str() {
+            Some("once") => "Once",
+            Some("breathe") => "Breathe",
+            Some("loop") => "Loop",
+            _ => continue,
+        };
+        if !(1..=240).contains(&frames)
+            || !(1..=24).contains(&fps)
+            || row
+                .checked_add(frames.div_ceil(columns))
+                .is_none_or(|end| end > rows)
+            || (0..frames).any(|i| {
+                extras["frameCounts"]
+                    .get((row + i / columns) as usize)
+                    .and_then(|v| v.as_u64())
+                    .is_some_and(|n| i % columns >= n)
+            })
+        {
+            continue;
+        }
+        if let Some(label) = value.get("clip")
+            && !extras["tapClips"].as_array().is_some_and(|clips| {
+                label.is_string()
+                    && clips.iter().any(|c| {
+                        &c["label"] == label
+                            && c["row"] == value["row"]
+                            && c["frames"] == value["frames"]
+                    })
+            })
+        {
+            continue;
+        }
+        write!(specs, "(Activity::{key}, ActionClip {{ clip: TapClip {{row:{row}, frames:{frames}, fps:{fps}}}, mode: Playback::{mode} }}),").unwrap();
+    }
+    specs
+}
+
 /// Returns the generated catalog and every path whose change must rerun it.
 /// Spritesheets are copied into `out` and embedded from there, so the
 /// compiler never reopens a path inside the asset folders.
@@ -154,6 +206,15 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
             };
             let path = out.join(format!("pet-{id}.{extension}"));
             fs::write(&path, read_checked(&source_sheet)?)?;
+            let anchors = dir.join("anchors.json");
+            watch.push(anchors.clone());
+            let anchor_json = if let Some(file) = real(&anchors, &inside, false)? {
+                let output = out.join(format!("pet-{id}-anchors.json"));
+                fs::write(&output, read_checked(&file)?)?;
+                format!("include_str!({output:?})")
+            } else {
+                String::from("\"[]\"")
+            };
             let crown = dir.join("crown.png");
             let crown_sheet = if let Some(source) = real(&crown, &inside, false)? {
                 watch.push(crown);
@@ -185,7 +246,8 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
             let columns = number("columns", 8);
             let frame_counts = if let Some(value) = extras.get("frameCounts") {
                 let counts: Vec<u8> = serde_json::from_value(value.clone())?;
-                let mut padded = [1_u8; 12];
+                // Must match `render::MAX_FRAME_ROWS`; activity rows (T89) extend bundled sheets.
+                let mut padded = [1_u8; 32];
                 if counts.len() as u64 != rows
                     || counts.len() > padded.len()
                     || counts.iter().any(|&n| n == 0 || u64::from(n) > columns)
@@ -233,8 +295,13 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                     .unwrap();
                 }
             }
+            let activities = activity_specs(extras, columns, rows);
+            let neck_y = extras["anchors"]["neckY"]
+                .as_f64()
+                .filter(|y| (0.0..208.0).contains(y))
+                .map_or(0.76, |y| y / 208.);
             let entry = format!(
-                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, tap_clips: &[{tap_clips}], frame_counts: {frame_counts} }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
+                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, anchor_json: {anchor_json}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, activities: &[{activities}], neck_y: {neck_y:?}, tap_clips: &[{tap_clips}], frame_counts: {frame_counts} }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
             );
             entries.push((rank, id, entry));
         }

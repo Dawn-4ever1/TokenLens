@@ -63,6 +63,7 @@ body {
   z-index: 2;
   white-space: normal;
   word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 #pet-root[data-size="small"] .pet-popover {

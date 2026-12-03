@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import subprocess
 
 from PIL import Image
 
@@ -98,6 +99,9 @@ def write_clawd(engine, folder, previews=None):
     manifest["rows"] = rows
     manifest["tokenlens"]["tapClips"] = manifest_clips
     (folder / "pet.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+
+    subprocess.run(["node", str(Path(__file__).with_name("generate-clawd-activities.mjs")),
+                    "--source", str(folder), "--out", str(folder)], check=True)
 
     if previews is not None:
         previews.mkdir(parents=True, exist_ok=True)

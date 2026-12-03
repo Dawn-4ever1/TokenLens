@@ -125,6 +125,7 @@ fn key_set_sha256(keys: &[String]) -> String {
 /// One `collector run` lifetime, in-process, with fast timings.
 fn run_once(home: &Path, state_dir: &Path, paired: &Credentials, seconds: u64) -> Vec<Value> {
     let options = WatchOptions {
+        turn_observer: None,
         home: home.to_owned(),
         explicit_home: true,
         use_env_roots: false,

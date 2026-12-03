@@ -1,4 +1,4 @@
-import type { PetLevel, PetOneShot, PetSize, PetSnapshot, PetState } from "../lib/types";
+import type { PetActivity, PetLevel, PetOneShot, PetSize, PetSnapshot, PetState } from "../lib/types";
 
 const STAGES: [string, number, number | null][] = [
   ["初见 · 幼苗", 0, 400],
@@ -39,10 +39,12 @@ export function snapshotFromQuery(search: string): PetSnapshot {
   return {
     character: p.get("character") || "clawd",
     size,
+    growthDecorations: flag(p, "growthDecorations", true),
     clickThrough: flag(p, "clickThrough", false),
     bubbles: flag(p, "bubbles", true),
     hoverCard: flag(p, "hoverCard", true),
     state,
+    activity: (["work","focus","stretch","look","sit","drink","eat","play","lie","sleep","yawn"].includes(p.get("activity") ?? "") ? p.get("activity") : null) as PetActivity | null,
     oneShot,
     badges: {
       quotaWarn: flag(p, "quotaWarn", qUsed !== null && qUsed >= 80),

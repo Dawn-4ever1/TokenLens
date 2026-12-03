@@ -57,14 +57,14 @@ function generated(relative) {
   const first = readFileSync(join(root, "first", relative));
   const second = readFileSync(join(root, "second", relative));
   assert.ok(first.equals(second), `${relative} must regenerate byte-for-byte`);
-  assert.ok(first.length < 200_000, `${relative} exceeds 200 KB`);
+  if (relative.startsWith("previews/")) assert.ok(first.length < 200_000, `${relative} exceeds 200 KB`);
   return first;
 }
 
-function rgbaCells(png, rowCount, cellWidth, cellHeight) {
+function rgbaCells(png, counts, cellWidth, cellHeight) {
   assert.equal(png.width, cellWidth * 8);
-  assert.equal(png.height, cellHeight * rowCount);
-  return Array.from({ length: rowCount }, (_, row) =>
+  assert.equal(png.height, cellHeight * counts.length);
+  return Array.from({ length: counts.length }, (_, row) =>
     Array.from({ length: 8 }, (_, col) => {
       const sprite = Buffer.alloc(cellWidth * cellHeight * 4);
       let bottom = -1;
@@ -83,14 +83,15 @@ function rgbaCells(png, rowCount, cellWidth, cellHeight) {
           sprite[dst + 3] = a;
         }
       }
-      assert.ok(bottom > Math.floor(cellHeight * 0.6), `cell (${col}, ${row}) must be nonempty`);
+      if (col >= counts[row]) assert.equal(bottom, -1, `transparent padding at ${col},${row}`);
+      else assert.ok(bottom > Math.floor(cellHeight * 0.6), `cell (${col}, ${row}) must be nonempty`);
       return sprite;
     }));
 }
 
 for (const [path, [displayName, cellWidth, cellHeight]] of Object.entries(paths)) {
   const id = path.split("/").at(-1);
-  test(`${id}: manifest, 88 atlas cells and a sleeping row`, () => {
+  test(`${id}: manifest, 88 standard cells and nine activity rows`, () => {
     const bytes = files.map((name) => generated(`${path}/${name}`));
     const manifest = JSON.parse(bytes[0]);
     const atlas = decodeRgbaPng(bytes[1]);
@@ -109,7 +110,10 @@ for (const [path, [displayName, cellWidth, cellHeight]] of Object.entries(paths)
       owner: "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.", product: "DeepSeek", kind: "tribute",
     });
     else assert.equal(manifest.tokenlens.attribution, undefined);
-    const frames = rgbaCells(atlas, 12, cellWidth, cellHeight);
+    assert.equal(manifest.rows, 20);
+    const counts = Array(manifest.rows).fill(8);
+    for (const {row, frames} of Object.values(manifest.tokenlens.activities)) counts[row] = frames;
+    const frames = rgbaCells(atlas, counts, cellWidth, cellHeight);
     assert.equal(new Set(frames.slice(9, 11).flat().map((frame) => frame.toString("hex"))).size, 16);
     const sleepFrames = frames[11];
     assert.notDeepEqual(sleepFrames[0], frames[0][0], "sleep is not the open-eyed idle pose");

@@ -30,7 +30,7 @@ impl Stamp {
     }
 }
 
-fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -144,7 +144,21 @@ impl HotFiles {
         }
     }
 
-    pub(crate) fn check(&mut self, now: Instant) -> BTreeSet<String> {
+    pub(crate) fn length(&self, path: &Path) -> Option<u64> {
+        self.0.get(path).map(|f| f.stamp.len)
+    }
+    pub(crate) fn baselines(&self) -> impl Iterator<Item = (&Path, u64)> {
+        self.0.iter().map(|(p, f)| (p.as_path(), f.stamp.len))
+    }
+    #[cfg(test)]
+    fn check(&mut self, now: Instant) -> BTreeSet<String> {
+        self.check_with(now, |_, _| {})
+    }
+    pub(crate) fn check_with(
+        &mut self,
+        now: Instant,
+        mut changed_file: impl FnMut(&Path, u64),
+    ) -> BTreeSet<String> {
         let mut changed = BTreeSet::new();
         self.0.retain(|path, hot| {
             let Some(stamp) = Stamp::read(path) else {
@@ -153,6 +167,7 @@ impl HotFiles {
             if stamp != hot.stamp {
                 hot.stamp = stamp;
                 hot.expires = now + ACTIVE_AGE;
+                changed_file(path, stamp.len);
                 changed.insert(hot.client.clone());
             }
             now < hot.expires

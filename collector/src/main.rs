@@ -307,6 +307,7 @@ fn watch_options(args: &WatchArgs) -> Result<WatchOptions, Box<dyn std::error::E
         )
     };
     Ok(WatchOptions {
+        turn_observer: None,
         home,
         explicit_home,
         use_env_roots: !explicit_home,

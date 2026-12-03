@@ -21,6 +21,21 @@ CLAWD_ROLL = (
     180, 180, 180, 180,
 )
 
+# Hairline contact points in the photographed 192 x 208 cells. Each row has
+# one tilt in degrees and one (x, y) per populated column. Silhouette peaks
+# here can be a blanket, a white sock, or either hand of the overhead stretch.
+GUGU_ACTIVITY_CROWNS = {
+    11: (-51, [(43, 139)] * 6),  # sleep, cheek resting on the pillow
+    12: (12, [(87, 65), (88, 65), (88, 65)] + [(87, 65)] * 5),  # work
+    13: (15, [(93, 79), (93, 79), (92, 74), (92, 75), (93, 79), (93, 79)]),  # focus
+    14: (0, [(92, 48), (92, 46), (92, 48), (92, 46), (92, 48), (92, 47)]),  # sit
+    15: (0, [(70, 95), (70, 95), (69, 96), (70, 95), (70, 95), (70, 95)]),  # lie
+    16: (4, [(94, 49)] * 2 + [(95, 50)] * 4 + [(94, 50)] * 2),  # eat
+    17: (1, [(91, 49)] * 2 + [(92, 50)] * 3 + [(91, 49)]),  # drink
+    18: (0, [(95, 24), (95, 23), (95, 23), (95, 24), (94, 23), (95, 23)]),  # stretch
+    19: (2, [(97, 16), (96, 16), (97, 16), (97, 16), (96, 16), (96, 16)]),  # yawn
+}
+
 # Different cel/source art, same warm gold palette. Clawd stays on its native
 # pixel grid; the other crowns use higher-resolution linework.
 STYLE = {
@@ -107,16 +122,46 @@ def projected_anchor(frame, character, row, col):
     return (center*c-y*s, center*s+y*c, angle)
 
 
+def clawd_activity_anchor(frame):
+    # Read the top edge of the terracotta shell in the new pixel drawings.
+    # The two eye clusters set the center, away from laptop lids and raised arms.
+    eyes = [(x, y) for y in range(frame.height) for x in range(frame.width)
+            if frame.getpixel((x, y)) == (20, 20, 19, 255)]
+    center = (min(x for x, _ in eyes) + max(x for x, _ in eyes)) // 2
+    def roof(x):
+        return next(y for y in range(frame.height)
+                    if frame.getpixel((x, y)) == (217, 119, 87, 255))
+    left, right = center - 4, center + 4
+    return center + .5, roof(center) + .3, atan2(roof(right) - roof(left), right - left)
+
+
 def position(frame, character, row, col, guides):
+    if character == "gugu-gaga" and row in GUGU_ACTIVITY_CROWNS:
+        tilt, contacts = GUGU_ACTIVITY_CROWNS[row]
+        x, y = contacts[col]
+        return x, y, radians(tilt)
+    if character == "clawd" and row >= 46:
+        # In the new drawings and the reused meditation clip the eye clusters
+        # sit only two pixels below the roof. Bed the gold band one pixel into
+        # the shell even where that roof is stepped for a reclining pose.
+        x, y, angle = clawd_activity_anchor(frame)
+        return x, y - 1.45, angle
     if character not in guides:
         return projected_anchor(frame, character, row, col)
     (ax, ay), (bx, by) = guides[character][row][col]
     return ((ax+bx)/2, (ay+by)/2, atan2(by-ay, bx-ax))
 
 
-def crown_for(frame, character, row, col, guides):
+# Growth stickers on a pixel grid are drawn 1:1 from an 18 x 16 tile
+# (1.5 x width by 2 x height), so the exported box must be whole pixels.
+STICKER_SIZE = {"clawd": (12., 8.)}
+
+
+def fitted_anchor(frame, character, row, col, guides, sticker=False):
     x, y, angle = position(frame, character, row, col, guides)
-    width, height, res = STYLE[character]
+    width, height, _ = STYLE[character]
+    if sticker:
+        width, height = STICKER_SIZE.get(character, (width, height))
     c, s = cos(angle), sin(angle)
     w, h = frame.size
 
@@ -135,8 +180,17 @@ def crown_for(frame, character, row, col, guides):
         x -= s * .65
         y += c * .65
 
+    return x, y, angle, width, height
+
+
+def crown_for(frame, character, row, col, guides):
+    x, y, angle, width, height = fitted_anchor(frame, character, row, col, guides)
+    c, s = cos(angle), sin(angle)
+    w, h = frame.size
+    res = STYLE[character][2]
+
     def scaled(u, v):
-        px, py = point(u, v)
+        px, py = x + u*width*c - v*height*s, y + u*width*s + v*height*c
         return (round(px*res), round(py*res))
 
     paint = Image.new("RGBA", (w*res,h*res))
@@ -154,7 +208,7 @@ def crown_for(frame, character, row, col, guides):
     return Image.alpha_composite(frame, paint), paint
 
 
-def bake(manifest, output, guides):
+def bake(manifest, output, guides, anchors_only=False):
     config = json.loads(manifest.read_text())
     character = config["id"]
     with Image.open(manifest.parent / config["spritesheetPath"]) as file:
@@ -164,12 +218,25 @@ def bake(manifest, output, guides):
     rows, rem_y = divmod(sprite.height, ch)
     if columns != 8 or rem_x or rem_y:
         raise ValueError(f"{character}: incompatible source grid")
-    result = Image.new("RGBA", sprite.size)
+    anchors = [[] for _ in range(rows)]
+    result = None if anchors_only else Image.new("RGBA", sprite.size)
     frame_counts = config.get("tokenlens", {}).get("frameCounts", [columns] * rows)
+    # Activities pack whole rows and may leave a transparent tail. Keep the
+    # old tap clips' repeated end cells (including Clawd meditation) untouched.
+    for activity in config["tokenlens"].get("activities", {}).values():
+        if not activity.get("clip"):
+            offset, remaining = activity["row"], activity["frames"]
+            while remaining > 0:
+                frame_counts[offset] = min(remaining, columns)
+                remaining -= columns
+                offset += 1
     for row in range(rows):
         for col in range(frame_counts[row]):
             rect = (col*cw, row*ch, (col+1)*cw, (row+1)*ch)
             base = sprite.crop(rect)
+            if anchors_only:
+                anchors[row].append([round(n, 4) for n in fitted_anchor(base, character, row, col, guides, sticker=True)])
+                continue
             decorated, paint = crown_for(base, character, row, col, guides)
             # In every pose the crown has an opaque contact with the actual
             # base silhouette. A fully detached or missing crown is an error.
@@ -178,7 +245,12 @@ def bake(manifest, output, guides):
             if not solid or not any(b >= 128 for _,b in solid):
                 raise ValueError(f"{character}: crown detached at {row}:{col}")
             result.paste(decorated, rect)
-    path = output / manifest.parent.relative_to(ART) / "crown.png"
+    folder = output / manifest.parent.relative_to(ART)
+    if anchors_only:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "anchors.json").write_text(json.dumps(anchors, separators=(",", ":")) + "\n")
+        return
+    path = folder / "crown.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     result.save(path, optimize=True)
     print(f"{character}: {sum(frame_counts)} composited frames; {result.width}x{result.height}; {path.stat().st_size} bytes")
@@ -187,11 +259,13 @@ def bake(manifest, output, guides):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--out", type=Path, default=ART)
+    cli.add_argument("--pet", action="append", choices=tuple(STYLE), help="Only bake this character (repeatable)")
+    cli.add_argument("--anchors-only", action="store_true", help="Only export the fitted per-cell contact, radians, width and height")
     options = cli.parse_args()
     guides = rig_guides()
     for manifest in sorted(ART.glob("*/*/pet.json")):
-        if json.loads(manifest.read_text())["id"] in STYLE:
-            bake(manifest, options.out, guides)
+        if manifest.parent.name in (options.pet or STYLE):
+            bake(manifest, options.out, guides, options.anchors_only)
 
 
 if __name__ == "__main__":

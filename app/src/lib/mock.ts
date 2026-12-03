@@ -136,6 +136,7 @@ function rawEvents(): Ev[] {
 
 /** The local store contains this computer only; server views share the tenant's devices. */
 function events(): Ev[] {
+  if (params.has("share-empty")) return [];
   const all = rawEvents();
   // The local store always remains intact. While signed out it is the only
   // readable source; after reconnecting, current cloud membership controls
@@ -714,6 +715,9 @@ const DEFAULT_PET_SETTINGS: PetSettings = {
   character: "clawd",
   size: "medium",
   bubbles: true,
+  agentDoneReminder: true,
+  idleLife: "normal",
+  growthDecorations: true,
   hoverCard: true,
   clickThrough: false,
   macAllSpaces: true,
@@ -774,6 +778,9 @@ function readMockPetSettings(): PetSettings {
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_PET_SETTINGS.enabled,
       character: typeof parsed.character === "string" && parsed.character ? parsed.character : DEFAULT_PET_SETTINGS.character,
       size,
+      growthDecorations: parsed.growthDecorations !== false,
+      idleLife: parsed.idleLife === "quiet" || parsed.idleLife === "lively" ? parsed.idleLife : "normal",
+      agentDoneReminder: typeof parsed.agentDoneReminder === "boolean" ? parsed.agentDoneReminder : DEFAULT_PET_SETTINGS.agentDoneReminder,
       bubbles: typeof parsed.bubbles === "boolean" ? parsed.bubbles : DEFAULT_PET_SETTINGS.bubbles,
       hoverCard: typeof parsed.hoverCard === "boolean" ? parsed.hoverCard : DEFAULT_PET_SETTINGS.hoverCard,
       clickThrough: typeof parsed.clickThrough === "boolean" ? parsed.clickThrough : DEFAULT_PET_SETTINGS.clickThrough,
@@ -837,8 +844,10 @@ function mockPetSnapshot(): PetSnapshot {
     clickThrough: settings.clickThrough,
     bubbles: settings.bubbles,
     hoverCard: settings.hoverCard,
+    growthDecorations: settings.growthDecorations,
     state: derivedState,
     oneShot: null,
+    notice: null,
     badges: {
       quotaWarn: Boolean(topQuota && topQuota.usedPercent >= 80),
       offline: params.has("offline"),
@@ -872,6 +881,13 @@ let googleOpenCount = 0;
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+declare global {
+  interface Window {
+    /** In-memory development backend receipt. No file or clipboard side effects. */
+    __tokenLensMockShare?: { command: string; signature: string; fileName?: string };
+  }
+}
+
 export async function command(name: string, args: Record<string, unknown>): Promise<unknown> {
   await delay(params.has("slow") ? 1500 : 120);
   if (name === "dashboard_get" && state.server && (params.has("offline") || (params.has("devices-error") && args.path === "devices"))) throw new ApiError("network");
@@ -881,6 +897,14 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       return dashboard(String(args.path), (args.query ?? {}) as Q);
     case "app_status":
       return { ...state, collector: { ...state.collector } };
+    case "copy_share_image":
+    case "save_share_image":
+      window.__tokenLensMockShare = {
+        command: name,
+        signature: String(args.pngBase64).slice(0, 11),
+        fileName: typeof args.fileName === "string" ? args.fileName : undefined,
+      };
+      return window.__tokenLensMockShare.fileName;
     case "subscription_quotas":
       return mockQuotas(params.get("quota"));
     case "pet_snapshot":
@@ -896,7 +920,10 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       if (typeof raw.enabled === "boolean") petSettingsState.enabled = raw.enabled;
       if (typeof raw.character === "string" && raw.character.trim()) petSettingsState.character = raw.character.trim();
       if (raw.size === "small" || raw.size === "medium" || raw.size === "large") petSettingsState.size = raw.size;
+      if (raw.idleLife === "quiet" || raw.idleLife === "lively" || raw.idleLife === "normal") petSettingsState.idleLife = raw.idleLife;
+      if (typeof raw.agentDoneReminder === "boolean") petSettingsState.agentDoneReminder = raw.agentDoneReminder;
       if (typeof raw.bubbles === "boolean") petSettingsState.bubbles = raw.bubbles;
+      if (typeof raw.growthDecorations === "boolean") petSettingsState.growthDecorations = raw.growthDecorations;
       if (typeof raw.hoverCard === "boolean") petSettingsState.hoverCard = raw.hoverCard;
       if (typeof raw.clickThrough === "boolean") petSettingsState.clickThrough = raw.clickThrough;
       if (typeof raw.macAllSpaces === "boolean") petSettingsState.macAllSpaces = raw.macAllSpaces;

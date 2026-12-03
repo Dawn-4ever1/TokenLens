@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { DEFAULT_ANCHORS, type PetCharacter } from "./catalog";
+import { DEFAULT_ANCHORS, type PetCharacter } from "./manifest";
 
 interface ImportedAtlas {
   key: string;
   spriteVersionNumber: 1 | 2;
   frames: number[];
+  headAnchors?: import("./headArt").HeadAnchors;
 }
 
 export interface ImportedPack extends ImportedAtlas {
@@ -44,6 +45,7 @@ export function importedCharacter(
     spritesheetUrl,
     thumbnailUrl: pack.thumbnailUrl,
     frameCounts: pack.frames,
+    headAnchors: pack.headAnchors,
   };
 }
 

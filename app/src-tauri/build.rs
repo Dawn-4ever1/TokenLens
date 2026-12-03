@@ -32,6 +32,8 @@ const COMMANDS: &[&str] = &[
     "install_update",
     "set_auto_check_updates",
     "subscription_quotas",
+    "save_share_image",
+    "copy_share_image",
     "pet_import_catalog",
     "pet_import_archive_preview",
     "pet_import_archive_commit",
@@ -45,6 +47,7 @@ const COMMANDS: &[&str] = &[
     "pet_snapshot",
     "pet_open_dashboard",
     "pet_context_menu",
+    "pet_wake",
     "pet_start_drag",
 ];
 

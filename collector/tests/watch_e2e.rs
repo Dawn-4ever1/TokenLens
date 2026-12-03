@@ -231,3 +231,92 @@ fn watch_probes_an_idle_log_without_triggering() {
     assert_eq!(summary["probeTriggers"], 0);
     assert_eq!(summary["triggeredScans"], 0);
 }
+
+#[test]
+fn optional_local_observer_receives_a_held_open_completion_but_watch_logs_do_not() {
+    use collector_core::turns::{Client, TurnGate, TurnObserver};
+    use collector_core::watch::{self, Msg, WatchOptions};
+    use std::sync::Arc;
+
+    struct Capture {
+        bytes: Vec<u8>,
+        ready: mpsc::Sender<()>,
+    }
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self
+                .bytes
+                .rsplit(|b| *b == b'\n')
+                .nth(1)
+                .is_some_and(|line| line.starts_with(b"{\"probeFiles\""))
+            {
+                let _ = self.ready.send(());
+            }
+            Ok(())
+        }
+    }
+    const PRIVATE: &str = "T87_PRIVATE_SENTINEL";
+    let dir = tempfile::tempdir().unwrap();
+    let log = paths(dir.path()).codex;
+    let mut init = codex_header();
+    init[0]=serde_json::json!({"type":"session_meta","payload":{"id":"synthetic-codex-session","source":"cli","cwd":format!("/{PRIVATE}/Fixture")}}).to_string();
+    init.push(codex_count(100, 100));
+    init.push(serde_json::json!({"type":"event_msg","timestamp":iso_now(-70000),"payload":{"type":"task_started","turn_id":PRIVATE}}).to_string());
+    append(&log, &init);
+    let (ready, baseline) = mpsc::channel();
+    let (post, events) = mpsc::channel();
+    let (sender, receiver) = watch::channel();
+    let stop = sender.clone();
+    let gate = TurnGate::default();
+    gate.set(true);
+    let options = WatchOptions {
+        home: dir.path().to_owned(),
+        explicit_home: true,
+        use_env_roots: false,
+        worker_program: BIN.into(),
+        timing: collector_core::schedule::Timing {
+            probe_interval: Duration::from_millis(300),
+            ..Default::default()
+        },
+        worker_timeout: Duration::from_secs(30),
+        exit_after: Some(Duration::from_secs(20)),
+        ignored: vec![],
+        upstream_cache_dir: None,
+        project_salt: None,
+        turn_observer: Some(TurnObserver {
+            gate,
+            finished: Arc::new(move |_, turn| {
+                let _ = post.send(turn);
+            }),
+        }),
+    };
+    let handle = std::thread::spawn(move || {
+        let mut capture = Capture {
+            bytes: Vec::new(),
+            ready,
+        };
+        let summary = watch::run(&options, sender, receiver, &mut capture, None);
+        (summary, capture.bytes)
+    });
+    baseline.recv_timeout(Duration::from_secs(12)).unwrap();
+    let mut writer = OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(writer,"{}",serde_json::json!({"type":"event_msg","timestamp":iso_now(0),"payload":{"type":"task_complete","turn_id":PRIVATE,"last_agent_message":PRIVATE}})).unwrap();
+    writer.flush().unwrap();
+    let turn = events
+        .recv_timeout(Duration::from_secs(7))
+        .expect("completed turn while handle stays open");
+    assert_eq!(turn.client, Client::Codex);
+    assert_eq!(turn.project.as_deref(), Some("Fixture"));
+    assert!(!format!("{turn:?}").contains(PRIVATE));
+    stop.send(Msg::Stop).unwrap();
+    let (summary, bytes) = handle.join().unwrap();
+    assert_eq!(summary.failures, 0);
+    let stdout = std::str::from_utf8(&bytes).unwrap();
+    for secret in [PRIVATE, "Fixture", "rollout-synthetic-codex-session"] {
+        assert!(!stdout.contains(secret));
+    }
+}

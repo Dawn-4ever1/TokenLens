@@ -1,3 +1,6 @@
+import {
+  ACTIVITIES, bowl, breath, cup, cushion, laptop, pen, pillow, quilt, reach, scoop, sip, sleepBreath, spoon, tide, yawn,
+} from "../activity-art.mjs";
 // DeepSeek Whale desktop pet character & high-resolution anti-aliased renderer.
 //
 // Primary visual references & provenance:
@@ -27,13 +30,13 @@ import {
   transformPoly,
 } from "../deepseek-whale-raster.mjs";
 
-// 5× the legacy 24×26 grid (exact 12:13 cell aspect ratio, 960×1560 atlas).
+// 5× the legacy 24×26 grid (exact 12:13 cell aspect ratio, 960×2600 atlas).
 // Crisp at Small (72×78), Medium (96×104), Large (120×130) and 2× gallery/Retina
-// while keeping decoded RGBA memory (~5.7 MiB) and PNG size (<200 KB) compact.
+// while keeping decoded RGBA memory (~9.5 MiB) and PNG size compact.
 export const WHALE_CELL_WIDTH = 120;
 export const WHALE_CELL_HEIGHT = 130;
 export const WHALE_COLUMNS = 8;
-export const WHALE_ROWS = 12;
+export const WHALE_ROWS = 20;
 
 export const WHALE_PROVENANCE = {
   primaryReference: "https://github.com/deepseek-ai/DeepSeek-V2/blob/main/figures/logo.svg",
@@ -575,6 +578,191 @@ function drawMotionEffects(canvas, W, H, pose) {
 
 // ---------- Single-frame renderer ----------
 
+function activityPose(action, i) {
+  const b = breath[i] ?? 0;
+  switch (action) {
+    case "sleep":
+    case "lie": {
+      const sleeping = action === "sleep";
+      const inhale = sleeping ? sleepBreath[i] : b;
+      return {
+        scaleX: 0.98,
+        scaleY: 0.8 + 0.018 * inhale,
+        dx: -1,
+        dy: 1,
+        pitch: 0.2 - 0.018 * inhale,
+        tailAngle: 0.39,
+        tailDrop: 3.7,
+        backFinAngle: 0.27,
+        face: sleeping ? "sleeping" : "open",
+        lookX: -0.8,
+        lookY: -0.1,
+      };
+    }
+    case "sit":
+      return {
+        dx: 1,
+        dy: -3.5,
+        scaleX: 0.89,
+        scaleY: 0.98 + 0.014 * b,
+        pitch: -0.19,
+        tailAngle: -0.32 + b * 0.07,
+        swimPaddle: 0.43 + b * 0.08,
+        face: i === 4 ? "blink" : "open",
+        lookX: -0.45 + b * 0.38,
+        lookY: -0.45,
+      };
+    case "work":
+      return {
+        dx: 7,
+        dy: -1,
+        scaleX: 0.92,
+        scaleY: 0.93,
+        pitch: -0.065,
+        tailAngle: -0.08 + 0.08 * Math.sin((i * Math.PI) / 4),
+        lookX: -1.4,
+        lookY: 1.3,
+        face: "open",
+      };
+    case "focus":
+      return {
+        dx: 5 - b,
+        scaleX: 0.92,
+        scaleY: 0.94,
+        pitch: -0.19 - 0.035 * b,
+        tailAngle: -0.29 + 0.04 * b,
+        lookX: -1.45,
+        lookY: 1.2,
+        face: "focused",
+      };
+    case "eat":
+      return {
+        dx: 5,
+        scaleX: 0.94,
+        scaleY: 0.94,
+        pitch: -0.07 - 0.07 * scoop[i],
+        tailAngle: -0.15 + 0.08 * scoop[i],
+        lookX: -1.3,
+        lookY: 1.15,
+        face: i === 5 ? "happy" : "open",
+      };
+    case "drink":
+      return {
+        dx: 6,
+        scaleX: 0.94,
+        scaleY: 0.91,
+        pitch: -0.09 - 0.08 * sip[i],
+        tailAngle: -0.2 + 0.06 * sip[i],
+        lookX: -1.2,
+        lookY: 0.88,
+        face: i === 3 ? "happy" : "open",
+      };
+    case "stretch":
+      return {
+        dx: 5.1,
+        dy: -0.8,
+        scaleX: 0.97,
+        scaleY: 0.93 + 0.105 * reach[i],
+        pitch: 0.09 + 0.12 * reach[i],
+        tailAngle: -0.84 * reach[i],
+        backFinAngle: -0.46 * reach[i],
+        askRaise: true,
+        askSway: -0.49 + 0.37 * reach[i],
+        face: i === 3 ? "happy" : "open",
+        lookY: -0.88,
+      };
+    case "yawn":
+      return {
+        dx: 2,
+        scaleX: 0.96,
+        scaleY: 0.91 + 0.04 * yawn[i],
+        pitch: 0.14 * yawn[i],
+        tailAngle: 0.12 * yawn[i],
+        face: yawn[i] > 0.4 ? "sleeping" : "open",
+        lookY: -0.45,
+      };
+  }
+}
+
+// Tapered, jointless flipper. The shoulder remains registered to the body
+// while the narrow tip describes the spoon, cup or keyboard gesture.
+function activeFin(p, root, tip, color, underside = false) {
+  const dx = tip[0] - root[0],
+    dy = tip[1] - root[1];
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len,
+    ny = dx / len;
+  const point = (t, offset) => [root[0] + dx * t + nx * offset, root[1] + dy * t + ny * offset].join(" ");
+  p.path(
+    `M${point(0, -2)} Q${point(0.36, -6)} ${point(0.9, -2.8)} Q${point(1.19, 0)} ${point(0.93, 2.4)} Q${point(0.46, 5.6)} ${point(0.07, 3.2)} Q${point(-0.12, 1)} ${point(0, -2)}Z`,
+    underside ? color.bodyDeep : color.bodyMid,
+    color.outline,
+    2.1,
+  );
+  p.line(
+    [
+      [root[0] + dx * 0.26 + nx * -2.4, root[1] + dy * 0.26 + ny * -2.4],
+      [root[0] + dx * 0.61 + nx * -2.2, root[1] + dy * 0.61 + ny * -2.2],
+    ],
+    1.3,
+    color.bodyLight,
+  );
+}
+
+function drawActivity(canvas, rig, pose, colors, scale) {
+  const { state, i } = pose;
+  const stage = (x = 0, y = 0, direction = 1) => pen(canvas, scale, x, y, direction);
+  const at = (x, y) => rig.map(x, y).map((n) => n / scale);
+  const p = stage();
+  const near = at(27, 30);
+  const mouth = at(10, 16.2);
+  if (state === "sleep") {
+    quilt(pen(canvas, scale, 40, 94, 1, 0.66), tide, sleepBreath[i], true);
+  } else if (state === "lie") {
+    activeFin(p, near, at(17, 35), colors);
+  } else if (state === "work" || state === "focus") {
+    const focus = state === "focus";
+    const tap = [0, 0.9, 0.3, 0.08, 0.7, 0.18, 1, 0.5][i] * 3.5;
+    laptop(stage(41, 91, -1), tide, i, focus);
+    activeFin(p, at(9, 29), [36, focus ? 111 : 109 + tap], colors, true);
+    activeFin(p, near, focus ? at(19, 25) : [49, 117 - tap], colors);
+  } else if (state === "eat") {
+    const bite = scoop[i];
+    const tip = [29 + (mouth[0] - 29) * bite, 100 + (mouth[1] - 100) * bite];
+    const handle = [48 + 4 * bite, 105 - 16 * bite];
+    activeFin(p, at(12, 30), [13, 106], colors, true);
+    bowl(stage(29, 105), tide);
+    spoon(p, tide, handle, tip, i >= 1 && i <= 4);
+    activeFin(p, near, handle, colors);
+  } else if (state === "drink") {
+    const lift = sip[i];
+    const x = 32 - 2 * lift,
+      y = 96 - 3 * lift;
+    activeFin(p, at(9, 29), [x - 10, y + 8], colors, true);
+    cup(stage(x, y), tide, [mouth[0] - x - 2 * (1 - lift), mouth[1] - y + 2 * (1 - lift)]);
+    activeFin(p, near, [x + 8, y + 10], colors);
+  } else if (state === "stretch") {
+    activeFin(p, near, at(33 + 6 * reach[i], 36 - 14 * reach[i]), colors);
+  } else if (state === "yawn") {
+    // One fin brushes the cheek while the open smile widens into a yawn.
+    const open = yawn[i];
+    if (open > 0.15) {
+      // Open the blue/white lip seam itself. A detached oval on the white
+      // belly looks like another eye when reduced to desktop size.
+      const gap = parseSvgPath(
+        `M4.6 15.25 Q9 ${14.2 - open} 15.7 18.1 Q13 ${18.5 + 5.2 * open} 8 ${17.6 + 4.1 * open} Q5.4 ${16.1 + 2.8 * open} 4.6 15.25Z`,
+        10,
+      )[0];
+      canvas.fill(rig.poly(gap), solid(colors.lip));
+      const tongue = rig.poly(
+        sampleQuadCurve(8, 16.4 + 3.8 * open, 9.7, 17.2 + 4.1 * open, 11.7, 17.2 + 3.6 * open, 8),
+      );
+      canvas.stroke(tongue, scale * 1.7, solid("#DBA3AB"));
+    }
+    activeFin(p, near, at(24 + 4 * open, 34 - 11 * open), colors);
+  }
+}
+
 function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
   const canvas = new Canvas(W, H);
   const rig = makeRig(W, H, pose);
@@ -609,6 +797,9 @@ function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
   const tailRightSheenPts = rig.poly(BASE_TAIL_RIGHT_SHEEN);
   const lowerShadePts = rig.poly(BASE_LOWER_SHADE);
   const upperLipPts = rig.poly(BASE_UPPER_LIP);
+
+  if (pose.state === "sleep" || pose.state === "lie") pillow(pen(canvas,W/120,6,92),tide);
+  if (pose.state === "sit") cushion(pen(canvas,W/120,54,114),tide);
 
   // 0. Back-layer animated pectoral flipper (waving / asking emerges cleanly behind body edge).
   drawPectoralFlipper(canvas, rig, pose, colors, "back");
@@ -662,6 +853,8 @@ function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
     drawWorkConsole(canvas, W, H, pose);
   }
 
+  if (ACTIVITIES[pose.state]) drawActivity(canvas, rig, pose, colors, W/120);
+
   // 7. State-specific dynamic effects (water bubbles, spout, sparkles, sleep bubble).
   drawMotionEffects(canvas, W, H, pose);
 
@@ -677,7 +870,7 @@ function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
   return canvas.toRgbaBytes();
 }
 
-// ---------- 12-row × 8-column pose choreography ----------
+// ---------- Codex poses followed by TokenLens activities ----------
 
 // 16 clockwise gaze directions beginning at UP (row 9 col 0), matching
 // scripts/pets/frames.mjs and app/src-tauri/src/pet/render.rs.
@@ -834,29 +1027,15 @@ export const WHALE_STATE_ROWS = [
   ["look-up-half", (i) => gazePose(i)],
   // Row 10: look-down-half (clockwise 8..15 starting at DOWN)
   ["look-down-half", (i) => gazePose(i + WHALE_COLUMNS)],
-  // Row 11: sleeping (cozy curled rest; col 3 & col 4 clearly breathe for tests + macOS)
-  ["sleeping", (i) => {
-    const inhale = [0, 0.18, 0.55, 0.95, 1.0, 0.65, 0.25, 0.05][i];
-    return {
-      dx: 2.0,
-      scaleX: 1.01 + inhale * 0.015,
-      scaleY: 0.915 + inhale * 0.045,
-      pitch: -0.045 + inhale * 0.02,
-      tailAngle: -0.16 + inhale * 0.04,
-      tailDrop: 1.4 - inhale * 0.4,
-      dy: 1.2 - inhale * 1.1,
-      blush: 0.30,
-      sleepBubble: 0.25 + inhale * 0.85,
-      face: "sleeping",
-    };
-  }],
+  ...Object.keys(ACTIVITIES).map(action => [action, i => activityPose(action, i)]),
 ];
 
 // The crown follows the same rig as the head. Each guide describes both ends
 // of its attachment line in the existing cell's coordinate system.
 export function whaleCrownGuides() {
-  return WHALE_STATE_ROWS.map(([, makePose]) =>
+  return WHALE_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: WHALE_COLUMNS }, (_, i) => {
+      if (i >= (ACTIVITIES[state]?.frames ?? 8)) return null;
       const pose = makePose(i);
       const rig = makeRig(WHALE_CELL_WIDTH, WHALE_CELL_HEIGHT, pose);
       const point = (x) => {
@@ -871,7 +1050,9 @@ export function whaleCrownGuides() {
 
 export function renderWhaleAtlas(cellWidth = WHALE_CELL_WIDTH, cellHeight = WHALE_CELL_HEIGHT) {
   const rows = WHALE_STATE_ROWS.map(([state, makePose]) =>
-    Array.from({ length: WHALE_COLUMNS }, (_, i) => renderWhaleFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight)),
+    Array.from({ length: WHALE_COLUMNS }, (_, i) =>
+      i >= (ACTIVITIES[state]?.frames ?? WHALE_COLUMNS) ? null :
+        renderWhaleFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight)),
   );
   return {
     cellWidth,
@@ -889,10 +1070,12 @@ export function buildWhaleManifest() {
     description: "致敬 DeepSeek 标志性翘尾微笑蓝鲸形象，平滑曲线绘制，游动摆尾、抱终端工作。",
     spriteVersionNumber: 2,
     spritesheetPath: "spritesheet.png",
+    rows: WHALE_ROWS,
     cellWidth: WHALE_CELL_WIDTH,
     cellHeight: WHALE_CELL_HEIGHT,
     tokenlens: {
       sleepRow: 11,
+      activities: ACTIVITIES,
       pixelArt: false,
       anchors: { hatY: 78, neckY: 164, eyeY: 130 },
       attribution: {
@@ -905,6 +1088,7 @@ export function buildWhaleManifest() {
 }
 
 const PINNED_WHALE_COLORS = [
+  ...Object.values(tide),
   "#4D6BFE", "#3652DB", "#1D318E", "#132254", "#FFFFFF", "#F6FAFF", "#F7FAFF",
   "#DBE9FF", "#F0F6FF", "#92ACFF", "#FFD66B", "#7CE5FF", "#6CE0FF", "#74C2FF",
   "#9ED8FF", "#10213D", "#25395C", "#3F5B88", "#5D72CC", "#223070",

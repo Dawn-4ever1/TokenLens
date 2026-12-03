@@ -1,4 +1,5 @@
 //! Native counterpart of atlas.ts, overlays.ts and interactions.ts.
+use super::life::Activity;
 use std::f64::consts::TAU;
 use std::time::Duration;
 
@@ -34,14 +35,31 @@ pub(super) struct Atlas {
     v2: bool,
     sleep: bool,
     pixels: bool,
+    activities: &'static [(Activity, ActionClip)],
+    neck_y: f64,
     tap_clips: &'static [TapClip],
-    frame_counts: Option<[u8; 12]>,
+    frame_counts: Option<[u8; MAX_FRAME_ROWS]>,
 }
+
+/// Rows a `frameCounts` table may describe. Bundled sheets grow past the 12
+/// Codex rows with activity rows (T89); imported packs stay at 9 or 12.
+pub(super) const MAX_FRAME_ROWS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Frame(pub usize, pub usize);
 
 impl Atlas {
+    pub(super) fn wave(self) -> Motion {
+        Motion {
+            row: if self.rows > 3 && self.frame_count(3) > 1 {
+                3
+            } else {
+                motion(State::Celebrating, self).row
+            },
+            fps: 9,
+            millis: 3000,
+        }
+    }
     pub(super) fn next_tap_index(self, index: usize) -> usize {
         (index + 1) % (TAP_REACTION_COUNT * self.tap_clips.len().max(1))
     }
@@ -97,6 +115,7 @@ pub(super) struct CharacterSpec {
     pub id: &'static str,
     pub name: &'static str,
     sheet: &'static [u8],
+    anchor_json: &'static str,
     crown_sheet: Option<&'static [u8]>,
     atlas: Atlas,
     right_y: f64,
@@ -124,6 +143,9 @@ pub(super) struct Sprite {
     image: Option<CFRetained<CGImage>>,
     cropped: Option<(Frame, CFRetained<CGImage>)>,
     crowned: bool,
+    heads: super::head::Anchors,
+    stickers: Option<[Option<CFRetained<CGImage>>; 5]>,
+    last_head: Option<(Frame, f64, f64)>,
 }
 
 impl Sprite {
@@ -163,6 +185,9 @@ impl Sprite {
             image: image.map(Into::into),
             cropped: None,
             crowned,
+            heads: serde_json::from_str(spec.anchor_json).expect("generated pet head anchors"),
+            stickers: None,
+            last_head: None,
         }
     }
 
@@ -190,7 +215,7 @@ impl Sprite {
             )
         }?;
         let rows = imported.pack.frames.len();
-        let mut frame_counts = [1; 12];
+        let mut frame_counts = [1; MAX_FRAME_ROWS];
         frame_counts[..rows].copy_from_slice(&imported.pack.frames);
         Some(Self {
             spec: character("lensy"),
@@ -203,13 +228,103 @@ impl Sprite {
                 v2: imported.pack.version() == 2,
                 sleep: rows == 12,
                 pixels: false,
+                activities: &[],
+                neck_y: 0.76,
                 tap_clips: &[],
                 frame_counts: Some(frame_counts),
             },
             image: Some(image),
             cropped: None,
             crowned: false,
+            heads: imported.pack.head_anchors.unwrap_or_default(),
+            stickers: None,
+            last_head: None,
         })
+    }
+
+    fn draw_head(&mut self, cg: &CGContext, b: CGRect, frame: Frame, level: u8, reduced: bool) {
+        let Some(&Some([x, y, angle, width, height])) =
+            self.heads.get(frame.0).and_then(|row| row.get(frame.1))
+        else {
+            return;
+        };
+        if level < 2 || self.crowned {
+            self.last_head = None;
+            return;
+        }
+        let tiles = self.stickers.get_or_insert_with(|| {
+            let bytes: &[u8] = if self.atlas.pixels {
+                include_bytes!("../../../src/assets/pets/growth/pixel.png")
+            } else {
+                include_bytes!("../../../src/assets/pets/growth/hd.png")
+            };
+            let sheet = NSBitmapImageRep::initWithData(
+                NSBitmapImageRep::alloc(),
+                &NSData::with_bytes(bytes),
+            )
+            .and_then(|rep| rep.CGImage());
+            std::array::from_fn(|i| {
+                let img = sheet.as_deref()?;
+                let width = CGImage::width(Some(img)) as f64;
+                let height = (CGImage::height(Some(img)) / 5) as f64;
+                CGImage::with_image_in_rect(Some(img), rect(0., i as f64 * height, width, height))
+            })
+        });
+        let swing = if reduced || level != 3 {
+            0.
+        } else {
+            match self.last_head {
+                Some((previous, _, swing)) if previous == frame => swing,
+                previous => {
+                    let dx = previous.map_or(0., |(_, prev_x, _)| (x - prev_x) / width);
+                    (-dx * 32. + 4. * (frame.1 as f64 * std::f64::consts::FRAC_PI_4).sin())
+                        .clamp(-8., 8.)
+                        .to_radians()
+                }
+            }
+        };
+        self.last_head = Some((frame, x, swing));
+        let c = Some(cg);
+        CGContext::save_g_state(c);
+        CGContext::translate_ctm(c, b.origin.x, b.origin.y);
+        CGContext::scale_ctm(
+            c,
+            b.size.width / self.atlas.width as f64,
+            b.size.height / self.atlas.height as f64,
+        );
+        // Upright pixel stickers sit on whole cells so they share the sprite's grid.
+        let (x, y) = if self.atlas.pixels && angle == 0. {
+            (x.round(), y.round())
+        } else {
+            (x, y)
+        };
+        CGContext::translate_ctm(c, x, y);
+        CGContext::rotate_ctm(c, angle);
+        if self.atlas.pixels {
+            CGContext::set_interpolation_quality(c, CGInterpolationQuality::None);
+        }
+        let tile = |i: usize| {
+            CGContext::save_g_state(c);
+            CGContext::scale_ctm(c, 1., -1.);
+            CGContext::draw_image(
+                c,
+                rect(-0.75 * width, -0.75 * height, 1.5 * width, 2. * height),
+                tiles[i].as_deref(),
+            );
+            CGContext::restore_g_state(c);
+        };
+        match level {
+            2 => tile(0),
+            3 => {
+                tile(1);
+                CGContext::rotate_ctm(c, swing);
+                tile(2);
+            }
+            4 => tile(3),
+            5 => tile(4),
+            _ => (),
+        }
+        CGContext::restore_g_state(c);
     }
 
     fn draw(&mut self, cg: &CGContext, b: CGRect, frame: Frame) -> bool {
@@ -258,6 +373,123 @@ pub(super) struct TapClip {
     row: usize,
     frames: usize,
     fps: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Playback {
+    Once,
+    Loop,
+    Breathe,
+}
+
+#[derive(Clone, Copy)]
+struct ActionClip {
+    clip: TapClip,
+    mode: Playback,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ActivityPose {
+    pub frame: Frame,
+    pub prop: Option<Activity>,
+    pub phase: usize,
+    pub next_ms: Option<u64>,
+}
+
+impl Atlas {
+    fn action(self, activity: Activity, variant: usize) -> (ActionClip, bool) {
+        if let Some((_, clip)) = self.activities.iter().find(|(a, _)| *a == activity) {
+            return (*clip, true);
+        }
+        use Activity::*;
+        if activity == Play && !self.tap_clips.is_empty() {
+            return (
+                ActionClip {
+                    clip: self.tap_clips[variant % self.tap_clips.len()],
+                    mode: Playback::Once,
+                },
+                false,
+            );
+        }
+        let (row, fps, mode) = match activity {
+            Work => (7, 4, Playback::Loop),
+            Focus => (8, 3, Playback::Breathe),
+            Sit => (0, 1, Playback::Breathe),
+            Eat | Drink => (0, 2, Playback::Loop),
+            Lie => (5, 2, Playback::Breathe),
+            Sleep => (if self.sleep { 11 } else { 5 }, 2, Playback::Breathe),
+            Stretch => (4, 4, Playback::Once),
+            Yawn => (3, 3, Playback::Once),
+            Play => (3 + variant % 2, 5, Playback::Once),
+            Look => (if self.v2 { 9 } else { 8 }, 3, Playback::Once),
+        };
+        let frames = match activity {
+            Sit => 1,
+            Eat | Drink | Sleep => 4,
+            Look if self.v2 => self.columns * 2,
+            _ => self.frame_count(row),
+        };
+        (
+            ActionClip {
+                clip: TapClip { row, frames, fps },
+                mode,
+            },
+            false,
+        )
+    }
+
+    /// Same sampled timeline as activityPose() in atlas.ts. Long wrapped clips
+    /// traverse the whole motion within the 24-frame/4-second ceiling.
+    pub fn activity_pose(
+        self,
+        a: Activity,
+        elapsed: u64,
+        variant: usize,
+        animate: bool,
+    ) -> ActivityPose {
+        let (ActionClip { clip, mode }, dedicated) = self.action(a, variant);
+        let period = 1000_u64.div_ceil(clip.fps.min(6));
+        let slots = (clip.frames as u64).min(4000 / period);
+        let pass = period * slots;
+        let burst = if mode == Playback::Loop {
+            pass * (4000 / pass).min(2)
+        } else {
+            pass
+        };
+        let rest = 10000 + (variant % 10001) as u64;
+        let t = match mode {
+            Playback::Once => elapsed,
+            Playback::Loop => elapsed % (burst + rest),
+            Playback::Breathe => (elapsed % (burst + rest) + burst) % (burst + rest),
+        };
+        let (step, next_ms) = if !animate || clip.frames == 1 {
+            (0, None)
+        } else if t >= burst {
+            if mode == Playback::Once {
+                (clip.frames - 1, None)
+            } else {
+                (0, Some(burst + rest - t))
+            }
+        } else {
+            let slot = (t % pass) / period;
+            (
+                ((slot * (clip.frames - 1) as u64) / (slots - 1).max(1)) as usize,
+                Some(period - t % period),
+            )
+        };
+        let frame = if !dedicated && matches!(a, Activity::Eat | Activity::Drink | Activity::Sleep)
+        {
+            self.frame(clip.row, step)
+        } else {
+            self.frame(clip.row + step / self.columns, step % self.columns)
+        };
+        ActivityPose {
+            frame,
+            prop: (!dedicated).then_some(a),
+            phase: step,
+            next_ms,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -496,7 +728,7 @@ fn text(
             NSStrokeWidthAttributeName,
         ];
         let stroke = NSColor::colorWithSRGBRed_green_blue_alpha(0.12, 0.1, 0.09, 1.0);
-        let stroke_width = NSNumber::new_f64(-17.0);
+        let stroke_width = NSNumber::new_f64(-7.0);
         let values: [&AnyObject; 5] = [&font, &color, &paragraph, &stroke, &stroke_width];
         let n = if outline { 5 } else { 3 };
         let attributes = NSDictionary::from_slices(&keys[..n], &values[..n]);
@@ -575,101 +807,53 @@ fn popover(c: &Canvas<'_>, size: CGSize, s: &PetSnapshot, content: Popover<'_>, 
     }
 }
 
-fn growth_badge(c: &Canvas<'_>, center: Point, radius: f64, level: u8) {
-    if level <= 1 {
-        return;
-    }
-    let rim = if level >= 5 { 0xf5bd38 } else { 0xad9e89 };
-    c.disc(center, radius, (0x28231f, 1.), Some((rim, 1.1)));
-    let u = radius / 26.;
-    let at = |(x, y), dx, dy| (x + dx * u, y + dy * u);
-    let polygon = |p, shape: &[(f64, f64)], color, edge, width| {
-        c.begin(at(p, shape[0].0, shape[0].1));
-        for &(x, y) in &shape[1..] {
-            c.line(at(p, x, y));
-        }
-        c.finish(color, edge, width);
+// Both renderers use the same normalized vector outlines. Decorations stay
+// inside the body cell, leaving the growth and status gutters unobstructed.
+fn prop(c: &Canvas<'_>, b: CGRect, a: Activity, neck: f64, phase: usize) {
+    use std::{collections::BTreeMap, sync::LazyLock};
+    type Shapes = BTreeMap<String, Vec<(String, Vec<f64>)>>;
+    static SHAPES: LazyLock<Shapes> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../src/pet/art/props.json"))
+            .expect("bundled pet props")
+    });
+    let key = match a {
+        Activity::Work | Activity::Focus => "laptop",
+        Activity::Sit => "cushion",
+        Activity::Eat => "bowl",
+        Activity::Drink => "cup",
+        Activity::Lie => "pillow",
+        Activity::Sleep => "quilt",
+        _ => return,
     };
-    match level {
-        2 => {
-            for (color, width) in [
-                (0x2b4d25, (3.2 * u).max(2.)),
-                (0x62b554, (1.8 * u).max(1.2)),
-            ] {
-                c.begin(at(center, 0., 9.));
-                c.quad(at(center, -1., 0.), at(center, 0., -6.));
-                c.stroke(color, width);
-                CGContext::stroke_path(c.0);
-            }
-            for d in [-1., 1.] {
-                c.begin(at(center, 0., -3.));
-                c.quad(at(center, d * 10., -11.), at(center, d * 12., -2.));
-                c.quad(at(center, d * 5., 1.), at(center, 0., -3.));
-                c.finish(0x5cbf4e, 0x254a20, (1.4 * u).max(1.));
-            }
+    let dy = if matches!(a, Activity::Sit | Activity::Lie | Activity::Sleep) {
+        0.
+    } else {
+        (neck - 0.76).clamp(-0.12, 0.06)
+    };
+    for (i, (color, path)) in SHAPES[key].iter().enumerate() {
+        let points = path.as_chunks::<2>().0.iter().map(|p| {
+            (
+                b.origin.x + p[0] * 0.01 * b.size.width,
+                b.origin.y + (p[1] * 0.01 + dy) * b.size.height,
+            )
+        });
+        for (index, p) in points.enumerate() {
+            if index == 0 { c.begin(p) } else { c.line(p) }
         }
-        3 => {
-            let p = at(center, 0., -4.5);
-            let lw = (1.4 * u).max(1.);
-            polygon(
-                p,
-                &[(8., 2.5), (17., 3.5), (14., 17.5), (6., 15.5)],
-                0xc84630,
-                0x5c1b10,
-                lw,
-            );
-            polygon(
-                p,
-                &[(-22., -4.5), (22., -4.5), (22., 4.5), (-22., 4.5)],
-                0xe0583c,
-                0x5c1b10,
-                lw,
-            );
-            c.fill_rect(rect(p.0 - 10. * u, p.1 - 3. * u, 4. * u, 6. * u), 0xf9d69b);
-            c.fill_rect(rect(p.0 + 8. * u, p.1 + 9.5 * u, 7. * u, 2.5 * u), 0xf9d69b);
-        }
-        4 => {
-            let p = center;
-            for dx in [-11.5, 11.5] {
-                c.disc(
-                    at(p, dx, 0.),
-                    9. * u,
-                    (0x526471, 1.),
-                    Some((0xe2edf2, (2.2 * u).max(1.5))),
-                );
-                c.disc(at(p, dx - 3., -3.), 2. * u, (0xffffff, 0.72), None);
-            }
-            c.begin(at(p, -2.5, 0.));
-            c.line(at(p, 2.5, 0.));
-            c.stroke(0xe2edf2, (2. * u).max(1.5));
-            CGContext::stroke_path(c.0);
-        }
-        5.. => {
-            let crown = at(center, 0., 5.);
-            polygon(
-                crown,
-                &[
-                    (-14., 3.),
-                    (-16., -9.),
-                    (-6., -3.),
-                    (0., -13.),
-                    (6., -3.),
-                    (16., -9.),
-                    (14., 3.),
-                ],
-                0xf5bd38,
-                0x7a4f0a,
-                (1.6 * u).max(1.2),
-            );
-            c.disc(at(crown, 0., -1.5), 2.2 * u, (0xfff5d6, 1.), None);
-        }
-        _ => {}
+        let fill = if key == "laptop" && i == 2 && phase % 4 >= 2 {
+            0xc6e8da
+        } else {
+            u32::from_str_radix(color, 16).expect("pet color")
+        };
+        c.finish(fill, 0x423f43, (b.size.width / 96.).max(0.75));
     }
 }
 
 pub(super) struct Scene<'a> {
     pub snapshot: &'a PetSnapshot,
+    pub reduced: bool,
     pub frame: Frame,
+    pub activity_pose: Option<ActivityPose>,
     pub sparkle: bool,
     pub popover: Option<Popover<'a>>,
     pub dark: bool,
@@ -690,7 +874,13 @@ pub(super) fn draw(cg: &CGContext, size: CGSize, sprite: &mut Sprite, scene: Sce
     let u = w / 96.0;
     let pt = |(x, y)| (b.origin.x + w * x, b.origin.y + h * y);
     let (cx, cy) = pt((0.5, 0.56));
-    if level >= 5 {
+    let has_contact = !sprite.imported
+        || sprite
+            .heads
+            .get(scene.frame.0)
+            .and_then(|row| row.get(scene.frame.1))
+            .is_some_and(Option::is_some);
+    if s.decoration_level() == 5 && has_contact {
         let components = [
             0.965, 0.776, 0.282, 0.38, 0.965, 0.776, 0.282, 0.14, 0.965, 0.776, 0.282, 0.0,
         ];
@@ -727,26 +917,46 @@ pub(super) fn draw(cg: &CGContext, size: CGSize, sprite: &mut Sprite, scene: Sce
             ry * 2.,
         ),
     );
-    if !sprite.draw(cg, b, scene.frame) {
+    let prop_pose = scene
+        .activity_pose
+        .and_then(|pose| pose.prop.map(|a| (a, pose.phase)));
+    let mut sprite_box = b;
+    if let Some((a, phase)) = prop_pose {
+        if matches!(a, Activity::Sit | Activity::Lie) {
+            prop(&c, b, a, sprite.atlas.neck_y, phase);
+        }
+        if a == Activity::Eat && phase % 2 == 1 {
+            sprite_box.origin.y += 2. * u;
+        }
+    }
+    if sprite.draw(cg, sprite_box, scene.frame) {
+        sprite.draw_head(
+            cg,
+            sprite_box,
+            scene.frame,
+            s.decoration_level(),
+            scene.reduced,
+        );
+    } else {
         c.disc((cx, cy), w * 0.28, (0xe5813f, 0.35), None);
     }
 
+    if let Some((a, phase)) = prop_pose
+        && !matches!(a, Activity::Sit | Activity::Lie)
+    {
+        prop(&c, b, a, sprite.atlas.neck_y, phase);
+    }
     let spec = sprite.spec;
     let gutter = size.width * GUTTER_RATIO;
     let marker_u = gutter / 26.;
-    if !sprite.crowned {
-        growth_badge(
-            &c,
-            (gutter / 2., b.origin.y + h - gutter / 2.),
-            gutter * 0.39,
-            level,
-        );
-    }
     let at = |(x, y), dx, dy| (x + dx * marker_u, y + dy * marker_u);
     let right = (size.width - gutter / 2., b.origin.y + h * spec.right_y);
-    if s.state == State::Sleeping {
+    if prop_pose.is_some_and(|(a, _)| a == Activity::Sleep)
+        || (s.state == State::Sleeping && s.activity.is_none())
+    {
         for (letter, dx, dy, sz) in [("z", -3., 4., 10.), ("Z", 3., -6., 13.)] {
-            let (x, y) = at(right, dx, dy);
+            let drift = prop_pose.map_or(0., |(_, p)| (p % 4) as f64);
+            let (x, y) = at(right, dx + drift * 0.4, dy - drift);
             let label = text(letter, (sz * marker_u).round(), 0xf7f2e7, true, true);
             let size = label.size();
             label.drawAtPoint(CGPoint::new(x - size.width / 2., y - size.height / 2.));
@@ -826,8 +1036,12 @@ pub(super) fn fixture() -> PetSnapshot {
         click_through: false,
         bubbles: true,
         hover_card: true,
+        growth_decorations: true,
         state: State::Idle,
+        activity: None,
+        activity_line: None,
         one_shot: None,
+        notice: None,
         badges: Badges::default(),
         today: Today {
             total_tokens: Some(1_234_567.0),
@@ -889,7 +1103,7 @@ pub(super) fn review(dir: &std::path::Path) -> std::io::Result<()> {
             let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(&cg, true);
             let old = NSGraphicsContext::currentContext();
             NSGraphicsContext::setCurrentContext(Some(&graphics));
-            let mut sprite = Sprite::load(character(&s.character), s.growth.level);
+            let mut sprite = Sprite::load(character(&s.character), s.decoration_level());
             if sprite.image.is_none() {
                 return Err(std::io::Error::other("decode review character"));
             }
@@ -899,6 +1113,10 @@ pub(super) fn review(dir: &std::path::Path) -> std::io::Result<()> {
                 &mut sprite,
                 Scene {
                     snapshot: s,
+                    reduced: true,
+                    activity_pose: s
+                        .activity
+                        .map(|a| character(&s.character).atlas.activity_pose(a, 0, 0, false)),
                     frame,
                     sparkle,
                     popover: content,
@@ -968,6 +1186,66 @@ pub(super) fn review(dir: &std::path::Path) -> std::io::Result<()> {
             false,
         )?;
     }
+    for c in catalog() {
+        s.character = c.id.into();
+        for level in 2..=5 {
+            s.growth.level = level;
+            s.activity = None;
+            for state in [
+                State::Idle,
+                State::Sleeping,
+                State::Working,
+                State::Thinking,
+                State::Celebrating,
+                State::Attention,
+                State::Paused,
+                State::Exhausted,
+            ] {
+                s.state = state;
+                save(
+                    &s,
+                    &format!("state-{}-{level}-{state:?}", c.id).to_lowercase(),
+                    Frame(motion(state, c.atlas).row, 0),
+                    false,
+                    None,
+                    false,
+                )?;
+            }
+            s.state = State::Idle;
+            s.growth_decorations = false;
+            save(
+                &s,
+                &format!("off-{}-{level}", c.id),
+                Frame(0, 0),
+                false,
+                None,
+                false,
+            )?;
+            s.growth_decorations = true;
+            for a in [
+                Activity::Work,
+                Activity::Focus,
+                Activity::Sit,
+                Activity::Lie,
+                Activity::Sleep,
+                Activity::Eat,
+                Activity::Drink,
+                Activity::Stretch,
+                Activity::Yawn,
+            ] {
+                s.activity = Some(a);
+                let pose = c.atlas.activity_pose(a, 0, 0, false);
+                save(
+                    &s,
+                    &format!("activity-{}-{level}-{a:?}", c.id).to_lowercase(),
+                    pose.frame,
+                    false,
+                    None,
+                    false,
+                )?;
+            }
+        }
+    }
     s = fixture();
     save(&s, "hover", Frame(9, 0), false, Some(Popover::Hover), false)?;
     save(
@@ -1009,7 +1287,7 @@ mod tests {
 
     #[test]
     fn imported_blinks_use_the_midpoint_of_each_populated_row() {
-        let mut counts = [1; 12];
+        let mut counts = [1; MAX_FRAME_ROWS];
         counts[0] = 6;
         counts[11] = 4;
         let mut atlas = Atlas {
@@ -1128,7 +1406,10 @@ mod tests {
         let a = character("lensy").atlas;
         let (w, h) = (a.width as f64, a.height as f64);
         assert_eq!(a.frame_rect(Frame(11, 7)), rect(7. * w, 11. * h, w, h));
-        assert_eq!(a.frame_rect(Frame(13, 8)), rect(0., 11. * h, w, h));
+        assert_eq!(
+            a.frame_rect(Frame(a.rows + 1, 8)),
+            rect(0., (a.rows - 1) as f64 * h, w, h)
+        );
         assert_eq!(a.gaze(0., -5.), Some(Frame(9, 0)));
         assert_eq!(a.gaze(5., 0.), Some(Frame(9, 4)));
         assert_eq!(a.gaze(0., 5.), Some(Frame(10, 0)));
@@ -1170,6 +1451,91 @@ mod tests {
             one_shot_sentence(OneShot::Record, &s),
             "今日总量刷新个人纪录！"
         );
+    }
+
+    #[test]
+    fn frame_counts_cover_activity_rows_beyond_the_codex_twelve() {
+        use super::build_pet_catalog::generate;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let pet = root.join("own/lensy");
+        std::fs::create_dir_all(&pet).unwrap();
+        std::fs::write(pet.join("spritesheet.png"), character("lensy").sheet).unwrap();
+        let manifest = |rows: usize| {
+            let counts = vec!["6"; rows].join(",");
+            format!(
+                r#"{{"id":"lensy","spritesheetPath":"spritesheet.png","spriteVersionNumber":2,"rows":{rows},"tokenlens":{{"sleepRow":11,"frameCounts":[{counts}]}}}}"#
+            )
+        };
+        std::fs::write(pet.join("pet.json"), manifest(20)).unwrap();
+        let (generated, _) = generate(&root, out.path()).unwrap();
+        let padded = [6_u8; 20]
+            .iter()
+            .chain([1_u8; 12].iter())
+            .copied()
+            .collect::<Vec<_>>();
+        assert!(generated.contains(&format!("frame_counts: Some({padded:?})")));
+        assert_eq!(padded.len(), MAX_FRAME_ROWS);
+        std::fs::write(pet.join("pet.json"), manifest(MAX_FRAME_ROWS + 1)).unwrap();
+        assert!(generate(&root, out.path()).is_err());
+    }
+
+    #[test]
+    fn counted_activity_manifest_loads_valid_entries_and_skips_invalid_ones() {
+        let keys = [
+            "sleep", "work", "focus", "sit", "lie", "eat", "drink", "stretch", "yawn",
+        ];
+        let art: serde_json::Map<_, _> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                (
+                    k.to_string(),
+                    serde_json::json!({"row":11+i,"frames":6,"fps":3,"loop":"breathe"}),
+                )
+            })
+            .collect();
+        let counts = vec![6; 20];
+        let mut extras = serde_json::json!({"sleepRow":11,"frameCounts":counts,"activities":art});
+        assert_eq!(
+            super::build_pet_catalog::activity_specs(&extras, 8, 20)
+                .matches("Activity::")
+                .count(),
+            9
+        );
+        extras["activities"]["work"]["frames"] = 7.into();
+        extras["activities"]["lie"]["row"] = 20.into();
+        extras["activities"]["sit"]["clip"] = "absent".into();
+        extras["activities"]["sleep"] = serde_json::Value::Null;
+        let generated = super::build_pet_catalog::activity_specs(&extras, 8, 20);
+        assert_eq!(generated.matches("Activity::").count(), 5);
+        assert!(generated.contains("Activity::Stretch"));
+    }
+
+    #[test]
+    fn authored_wrapped_clip_uses_the_last_cell_then_rests() {
+        let Some(c) = catalog().iter().find(|c| c.id == "clawd") else {
+            return;
+        };
+        for level in [1, 5] {
+            let art = Sprite::load(c, level).atlas;
+            for (key, _) in art.activities {
+                assert!(art.activity_pose(*key, 0, 0, true).prop.is_none());
+            }
+            assert_eq!(art.activities.len(), 9);
+            let pose = art.activity_pose(Activity::Sit, 10_000 + 22 * 167, 0, true);
+            assert_eq!(pose.frame, Frame(50, 3));
+            assert_eq!(
+                art.activity_pose(Activity::Sit, 10_000 + 23 * 167, 0, true)
+                    .next_ms,
+                Some(10_000)
+            );
+            assert_eq!(
+                art.activity_pose(Activity::Yawn, 50_000, 0, true).frame,
+                Frame(58, 5)
+            );
+        }
     }
 
     #[test]

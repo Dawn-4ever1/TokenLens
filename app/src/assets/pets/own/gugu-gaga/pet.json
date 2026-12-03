@@ -6,6 +6,64 @@
   "cellWidth": 192,
   "cellHeight": 208,
   "tokenlens": {
-    "frameCounts": [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8]
-  }
+    "frameCounts": [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8, 6, 8, 6, 6, 6, 8, 6, 6, 6],
+    "sleepRow": 11,
+    "activities": {
+      "sleep": {
+        "row": 11,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "work": {
+        "row": 12,
+        "frames": 8,
+        "fps": 6,
+        "loop": "loop"
+      },
+      "focus": {
+        "row": 13,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "sit": {
+        "row": 14,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "lie": {
+        "row": 15,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "eat": {
+        "row": 16,
+        "frames": 8,
+        "fps": 4,
+        "loop": "loop"
+      },
+      "drink": {
+        "row": 17,
+        "frames": 6,
+        "fps": 3,
+        "loop": "loop"
+      },
+      "stretch": {
+        "row": 18,
+        "frames": 6,
+        "fps": 3,
+        "loop": "once"
+      },
+      "yawn": {
+        "row": 19,
+        "frames": 6,
+        "fps": 3,
+        "loop": "once"
+      }
+    }
+  },
+  "rows": 20
 }

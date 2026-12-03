@@ -4,10 +4,67 @@
   "description": "致敬 DeepSeek 标志性翘尾微笑蓝鲸形象，平滑曲线绘制，游动摆尾、抱终端工作。",
   "spriteVersionNumber": 2,
   "spritesheetPath": "spritesheet.png",
+  "rows": 20,
   "cellWidth": 120,
   "cellHeight": 130,
   "tokenlens": {
     "sleepRow": 11,
+    "activities": {
+      "sleep": {
+        "row": 11,
+        "frames": 8,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "work": {
+        "row": 12,
+        "frames": 8,
+        "fps": 6,
+        "loop": "loop"
+      },
+      "focus": {
+        "row": 13,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "sit": {
+        "row": 14,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "lie": {
+        "row": 15,
+        "frames": 6,
+        "fps": 3,
+        "loop": "breathe"
+      },
+      "eat": {
+        "row": 16,
+        "frames": 8,
+        "fps": 4,
+        "loop": "loop"
+      },
+      "drink": {
+        "row": 17,
+        "frames": 6,
+        "fps": 3,
+        "loop": "loop"
+      },
+      "stretch": {
+        "row": 18,
+        "frames": 6,
+        "fps": 3,
+        "loop": "once"
+      },
+      "yawn": {
+        "row": 19,
+        "frames": 6,
+        "fps": 3,
+        "loop": "once"
+      }
+    },
     "pixelArt": false,
     "anchors": {
       "hatY": 78,

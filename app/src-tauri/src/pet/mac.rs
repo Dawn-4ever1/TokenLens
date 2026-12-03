@@ -80,9 +80,13 @@ struct ViewState {
     hover_ready: bool,
     pointer: Option<NSPoint>,
     bubble: Option<(Instant, String)>,
+    notice_since: Option<Instant>,
     tap_index: usize,
     frame: Frame,
     sparkle: bool,
+    activity_start: Instant,
+    activity_variant: usize,
+    activity_pose: Option<render::ActivityPose>,
 }
 struct Drag {
     start: NSPoint,
@@ -95,10 +99,11 @@ impl ViewState {
     fn new(settings: Settings, snapshot: PetSnapshot, reduced: bool) -> Self {
         let sprite = Sprite::load(
             render::character(&snapshot.character),
-            snapshot.growth.level,
+            snapshot.decoration_level(),
         );
         let motion = render::motion(snapshot.state, sprite.atlas);
-        let burst = (motion.fps > 0 && !reduced).then(|| (Instant::now(), motion));
+        let burst = (motion.fps > 0 && !reduced && snapshot.activity.is_none())
+            .then(|| (Instant::now(), motion));
         Self {
             settings,
             snapshot,
@@ -120,9 +125,13 @@ impl ViewState {
             hover_ready: false,
             pointer: None,
             bubble: None,
+            notice_since: None,
             tap_index: 0,
             frame: Frame(motion.row, 0),
             sparkle: false,
+            activity_start: Instant::now(),
+            activity_variant: 0,
+            activity_pose: None,
         }
     }
 
@@ -136,8 +145,23 @@ impl ViewState {
         self.hover_ready = false;
     }
 
+    fn set_notice(&mut self, snapshot: &PetSnapshot, now: Instant) {
+        if let Some(super::notice::Notice::AgentDone { shown_at, .. }) = &snapshot.notice {
+            if snapshot.notice != self.snapshot.notice {
+                let age = (chrono::Utc::now() - *shown_at)
+                    .to_std()
+                    .unwrap_or_default();
+                self.notice_since = now.checked_sub(age).filter(|_| age < super::notice::SHOW);
+                self.bubble = None;
+                self.clear_hover();
+            }
+        } else {
+            self.notice_since = None;
+        }
+    }
+
     fn show_bubble(&mut self, now: Instant, duration: u64, text: String) {
-        if self.snapshot.bubbles {
+        if self.snapshot.bubbles && self.notice_since.is_none() {
             self.bubble = Some((now + Duration::from_millis(duration), text));
             self.hover_at = None;
             self.hover_ready = false;
@@ -177,9 +201,11 @@ impl ViewState {
         let atlas = self.sprite.atlas;
         let current = render::motion(self.snapshot.state, atlas);
         self.frame = Frame(current.row, 0);
+        self.activity_pose = None;
         self.sparkle = false;
         if !self.visible || self.suspended != 0 {
             self.clear_hover();
+            self.notice_since = None;
             self.bubble = None;
             self.burst = None;
             self.blink_at = None;
@@ -203,6 +229,13 @@ impl ViewState {
         }
         if let Some((at, _)) = &self.bubble {
             until(*at);
+        }
+        if let Some(start) = self.notice_since {
+            if now < start + super::notice::SHOW {
+                until(start + super::notice::SHOW);
+            } else {
+                self.notice_since = None;
+            }
         }
         let tap_frame = self.tap_reaction.and_then(|(start, motion)| {
             if !active {
@@ -250,12 +283,27 @@ impl ViewState {
                     millis: 0,
                 },
             );
+        } else if let Some(start) = self
+            .notice_since
+            .filter(|s| active && now < *s + Duration::from_secs(3))
+        {
+            self.frame = row(start, atlas.wave());
         } else if let Some((frame, deadline)) = tap_frame {
             self.frame = frame;
             until(deadline);
         } else if let Some((start, m)) = self.burst.filter(|_| active) {
             self.frame = row(start, m);
             self.sparkle = self.snapshot.state == State::Celebrating;
+        } else if let Some(a) = self.snapshot.activity {
+            let elapsed = now
+                .saturating_duration_since(self.activity_start)
+                .as_millis() as u64;
+            let pose = atlas.activity_pose(a, elapsed, self.activity_variant, active);
+            self.frame = pose.frame;
+            self.activity_pose = Some(pose);
+            if let Some(delay) = pose.next_ms {
+                until(now + Duration::from_millis(delay));
+            }
         } else if self.hover_ready
             && let Some(pointer) = self.pointer
         {
@@ -346,11 +394,12 @@ define_class!(
                 ).is_some_and(|name| &*name == NSAppearanceNameDarkAqua)
             };
             let mut data = self.ivars().state.borrow_mut();
-            let ViewState { snapshot, sprite, frame, sparkle, hover_ready, bubble, .. } = &mut *data;
-            let popover = bubble.as_ref().map(|(_,text)| Popover::Bubble(text))
+            let ViewState { snapshot, sprite, reduced, frame, activity_pose, sparkle, hover_ready, bubble, notice_since, .. } = &mut *data;
+            let popover = notice_since.and(snapshot.notice.as_ref()).map(|super::notice::Notice::AgentDone{text,..}| Popover::Bubble(text))
+                .or_else(|| bubble.as_ref().map(|(_,text)| Popover::Bubble(text)))
                 .or_else(|| hover_ready.then_some(Popover::Hover));
             render::draw(&graphics.CGContext(), self.bounds().size, sprite,
-                Scene { snapshot, frame: *frame, sparkle: *sparkle, popover, dark });
+                Scene { snapshot, reduced: *reduced, frame: *frame, activity_pose: *activity_pose, sparkle: *sparkle, popover, dark });
         }
 
         #[unsafe(method(mouseEntered:))]
@@ -410,7 +459,9 @@ define_class!(
             if drag.running.is_some() {
                 data.save_at = Some(now + SETTLE);
             } else if !double_click {
-                data.tap(now);
+                if data.snapshot.activity == Some(super::life::Activity::Sleep) {
+                    super::wake_sleeping(&self.ivars().app);
+                } else {data.tap(now);}
             }
             let closing = data.shutting_down;
             drop(data);
@@ -811,6 +862,9 @@ pub(super) fn reconcile(prefs: &Prefs, reset: bool) {
         if data.settings.click_through || !data.settings.hover_card {
             data.clear_hover();
         }
+        if !data.settings.agent_done_reminder {
+            data.notice_since = None;
+        }
         if !data.settings.bubbles {
             data.bubble = None;
         }
@@ -847,13 +901,14 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
     let mut data = view.ivars().state.borrow_mut();
     let custom = imported.and_then(Sprite::custom);
     let character_changed = custom.is_some() || snapshot.character != data.snapshot.character;
-    let crown_changed = (snapshot.growth.level == 5) != (data.snapshot.growth.level == 5);
+    let crown_changed =
+        (snapshot.decoration_level() == 5) != (data.snapshot.decoration_level() == 5);
     if let Some(sprite) = custom {
         data.sprite = sprite;
     } else if character_changed || (crown_changed && !data.sprite.imported) {
         data.sprite = Sprite::load(
             render::character(&snapshot.character),
-            snapshot.growth.level,
+            snapshot.decoration_level(),
         );
     }
     if character_changed {
@@ -871,7 +926,13 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
     let changed = snapshot.state != data.snapshot.state;
     let retrigger =
         matches!(snapshot.state, State::Thinking | State::Working) || snapshot.one_shot.is_some();
-    if changed || retrigger || (character_changed && data.sprite.imported) {
+    if character_changed || snapshot.activity != data.snapshot.activity {
+        data.activity_start = now;
+        data.activity_variant = getrandom::u32().unwrap_or_default() as usize;
+    }
+    if snapshot.activity.is_some() {
+        data.burst = None;
+    } else if changed || retrigger || (character_changed && data.sprite.imported) {
         let m = render::motion(snapshot.state, data.sprite.atlas);
         data.burst = (m.fps > 0 && data.can_animate()).then_some((now, m));
         if snapshot.state == State::Celebrating {
@@ -882,7 +943,9 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
             data.blink_end = None;
         }
     }
+    data.set_notice(&snapshot, now);
     let shot = snapshot.one_shot;
+    let activity_line = snapshot.activity_line;
     data.snapshot = snapshot;
     if let Some(shot) = shot
         && data.visible
@@ -890,6 +953,11 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
     {
         let text = render::one_shot_sentence(shot, &data.snapshot);
         data.show_bubble(now, 3600, text);
+    } else if let Some(line) = activity_line
+        && data.visible
+        && data.suspended == 0
+    {
+        data.show_bubble(now, 3200, line.into());
     }
     drop(data);
     view.refresh();
@@ -1080,6 +1148,61 @@ mod tests {
                 .is_none()
         );
         assert!(!data.hover_ready);
+    }
+
+    #[test]
+    fn activity_suspends_under_notice_lock_and_reduced_motion() {
+        use super::super::life::Activity;
+        let mut data = visible(State::Idle);
+        data.snapshot.activity = Some(Activity::Work);
+        let now = Instant::now();
+        let bounds = rect(0., 0., 136., 168.);
+        data.activity_start = now;
+        assert!(data.advance(now, bounds).is_some());
+        assert_eq!(data.frame.0, 12);
+        data.notice_since = Some(now);
+        data.advance(now + Duration::from_millis(150), bounds);
+        assert_eq!(data.frame.0, 3);
+        assert!(data.activity_pose.is_none());
+        data.notice_since = None;
+        data.reduced = true;
+        assert!(data.advance(now, bounds).is_none());
+        assert_eq!(data.frame, Frame(12, 0));
+        data.reduced = false;
+        data.suspended = LOCK;
+        assert!(data.advance(now, bounds).is_none());
+        data.suspended = 0;
+        data.visible = false;
+        assert!(data.advance(now, bounds).is_none());
+    }
+
+    #[test]
+    fn native_wave_preserves_state_and_chatter_off_notice_expires() {
+        let now = Instant::now();
+        let bounds = rect(0., 0., 136., 168.);
+        let mut snap = render::fixture();
+        snap.state = State::Sleeping;
+        snap.bubbles = false;
+        let mut view = ViewState::new(Settings::default(), snap.clone(), false);
+        view.visible = true;
+        snap.notice = Some(super::super::notice::Notice::AgentDone {
+            text: "Codex 做完了 · Fixture".into(),
+            shown_at: chrono::Utc::now(),
+        });
+        view.set_notice(&snap, now);
+        view.snapshot = snap.clone();
+        view.advance(now + Duration::from_millis(250), bounds);
+        assert_eq!(view.frame.0, 3);
+        assert_ne!(view.frame.1, 0);
+        view.set_notice(&snap, now + Duration::from_secs(2));
+        view.advance(now + Duration::from_secs(4), bounds);
+        assert_eq!(
+            view.frame.0,
+            render::motion(State::Sleeping, view.sprite.atlas).row
+        );
+        assert!(view.notice_since.is_some());
+        view.advance(now + Duration::from_secs(8), bounds);
+        assert!(view.notice_since.is_none());
     }
 
     #[test]

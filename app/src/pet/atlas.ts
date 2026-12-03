@@ -1,5 +1,5 @@
-import type { PetLevel, PetState } from "../lib/types";
-import type { PetCharacter, PetTapClip } from "./catalog";
+import type { PetActivity, PetLevel, PetState } from "../lib/types";
+import type { ActivityArt, ActivityClip, PetCharacter, PetTapClip } from "./catalog";
 
 /** Codex sprite atlas rows (v1: 0..8, v2: 0..10, optional sleep row: 11). */
 export const ATLAS_ROW = {
@@ -18,6 +18,7 @@ export const ATLAS_ROW = {
 } as const;
 
 export interface AtlasSpec {
+  activities?: ActivityArt;
   tapClips?: readonly PetTapClip[];
   frameCounts?: readonly number[];
   version: 1 | 2;
@@ -50,7 +51,7 @@ export interface RowAnimationSpec {
 }
 
 export function detectAtlasSpec(
-  character: Pick<PetCharacter, "spriteVersionNumber" | "columns" | "rows" | "cellWidth" | "cellHeight" | "hasSleepRow" | "tapClips" | "frameCounts">,
+  character: Pick<PetCharacter, "spriteVersionNumber" | "columns" | "rows" | "cellWidth" | "cellHeight" | "hasSleepRow" | "tapClips" | "frameCounts" | "activities">,
   naturalWidth?: number,
   naturalHeight?: number,
 ): AtlasSpec {
@@ -72,7 +73,7 @@ export function detectAtlasSpec(
   }
 
   const hasSleepRow = Boolean(character.hasSleepRow || rows >= 12);
-  return { version, columns, rows, cellWidth, cellHeight, hasSleepRow, ...(character.tapClips?.length ? { tapClips: character.tapClips } : {}), ...(character.frameCounts ? { frameCounts: character.frameCounts } : {}) };
+  return { version, columns, rows, cellWidth, cellHeight, hasSleepRow, ...(character.activities ? { activities: character.activities } : {}), ...(character.tapClips?.length ? { tapClips: character.tapClips } : {}), ...(character.frameCounts ? { frameCounts: character.frameCounts } : {}) };
 }
 
 const STATE_MAP: Record<PetState, [row: number, fps: number, burstMs: number | null, blink?: boolean]> = {
@@ -135,7 +136,7 @@ export function petSpriteUrl(character: PetCharacter, level: PetLevel): string {
   return (level === 5 && character.crownSpritesheetUrl) || character.spritesheetUrl;
 }
 
-function loadImage(url: string): Promise<HTMLImageElement | null> {
+export function loadImage(url: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const image = new Image();
     image.decoding = "async";
@@ -157,4 +158,71 @@ export async function loadPetSprite(character: PetCharacter, url: string) {
     }
   }
   return { image: await loadImage(character.spritesheetUrl), crowned: false };
+}
+
+/** Resolve artwork once on a look change, never inside the animation timer. */
+export async function loadPetLook(character: PetCharacter, url: string, decorated: boolean) {
+  const sprite = await loadPetSprite(character, url);
+  if (!decorated || sprite.crowned) return { ...sprite, head: undefined };
+  try {
+    const { loadHeadArt, drawHead } = await import("./headArt");
+    const art = await loadHeadArt(character);
+    const head = art ? {
+      has: (row: number, col: number) => Boolean(art.rows[row]?.[col]),
+      draw: (ctx: CanvasRenderingContext2D, row: number, col: number, level: PetLevel, reduced: boolean) =>
+        drawHead(ctx, art, row, col, level, reduced),
+    } : undefined;
+    return { ...sprite, head };
+  } catch {
+    return { ...sprite, head: undefined };
+  }
+}
+export type HeadPainter = Awaited<ReturnType<typeof loadPetLook>>["head"];
+
+export interface ActivityPose {
+  row: number;
+  col: number;
+  prop?: PetActivity;
+  phase: number;
+  nextMs?: number;
+}
+
+function fallbackClip(a: PetActivity, spec: AtlasSpec, variant: number): ActivityClip {
+  const clips = spec.tapClips;
+  if (a === "play" && clips?.length) return { ...clips[variant % clips.length]!, loop: "once" };
+  const fallback: Record<PetActivity, [number, number, ActivityClip["loop"]]> = {
+    work: [7, 4, "loop"], focus: [8, 3, "breathe"], sit: [0, 1, "breathe"],
+    eat: [0, 2, "loop"], drink: [0, 2, "loop"], lie: [5, 2, "breathe"],
+    sleep: [spec.hasSleepRow ? 11 : 5, 2, "breathe"], stretch: [4, 4, "once"], yawn: [3, 3, "once"],
+    play: [3 + variant % 2, 5, "once"], look: [spec.version === 2 ? 9 : 8, 3, "once"],
+  };
+  const [row, fps, loop] = fallback[a];
+  let frames = rowFrameCount(spec, row);
+  if (a === "sit") frames = 1;
+  if (a === "eat" || a === "drink" || a === "sleep") frames = 4;
+  if (a === "look" && spec.version === 2) frames = spec.columns * 2;
+  return { row, frames, fps, loop };
+}
+
+/** Elapsed time, rather than a permanent interval, drives a bounded burst. */
+export function activityPose(a: PetActivity, spec: AtlasSpec, elapsed: number, variant: number, animate: boolean): ActivityPose {
+  const art = spec.activities?.[a];
+  const clip = art ?? fallbackClip(a, spec, variant);
+  const period = Math.ceil(1000 / Math.min(6, clip.fps));
+  const slots = Math.min(clip.frames, Math.floor(4000 / period));
+  const pass = slots * period;
+  const burst = clip.loop === "loop" ? pass * Math.min(2, Math.floor(4000 / pass)) : pass;
+  const cycle = burst + 10000 + variant % 10001;
+  const t = clip.loop === "once" ? elapsed : (elapsed + (clip.loop === "breathe" ? burst : 0)) % cycle;
+  let step = 0;
+  let nextMs;
+  if (animate && clip.frames > 1) {
+    if (t < burst) {
+      step = Math.floor(Math.floor((t % pass) / period) * (clip.frames - 1) / Math.max(1, slots - 1));
+      nextMs = period - t % period;
+    } else if (clip.loop === "once") step = clip.frames - 1;
+    else nextMs = cycle - t;
+  }
+  const row = !art && (a === "eat" || a === "drink" || a === "sleep") ? clip.row : clip.row + Math.floor(step / spec.columns);
+  return { row, col: (step % spec.columns) % rowFrameCount(spec, row), prop: art ? undefined : a, phase: step, nextMs };
 }

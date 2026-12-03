@@ -384,7 +384,7 @@ test("sidebar keeps zero overlap at 600 px window height with 宠物 nav item", 
     const errors = await openDashboardPet(page, { query: "?server" });
     const layout = await page.evaluate(() => {
       const brand = document.querySelector<HTMLElement>("[data-sidebar-brand]")!.getBoundingClientRect();
-      const navButtons = ["总览", "趋势", "会话", "额度", "宠物", "设备", "云端"].map(
+      const navButtons = ["总览", "趋势", "会话", "订阅", "宠物", "设备", "云端"].map(
         (label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`)!.getBoundingClientRect(),
       );
       const account = document.querySelector<HTMLElement>('[role="group"][aria-label*="账号"]')!.getBoundingClientRect();
@@ -412,6 +412,8 @@ test("dashboard centers the painted sprite and plays the tap cycle with bubbles 
   const growth = page.getByText(/活跃、连签和会话合计最多/);
   await expect(growth).toContainText("最多 175 XP，token 最多 175 XP，每个活跃日合计上限 350 XP");
   await expect(page.getByText(/当天 token 各档可叠加/)).toContainText("≥1 加 50 XP、≥10 万 加 50 XP、≥100 万 加 75 XP");
+  // Measure Lensy, not the default pet still on the canvas while Lensy loads.
+  await expect(canvas).toHaveAttribute("data-preview-character", "lensy");
   await expect(canvas).toHaveAttribute("data-preview-loaded", "true");
   const centerOffset = await canvas.evaluate((element: HTMLCanvasElement) => {
     const { width, height } = element;
@@ -464,6 +466,16 @@ test("pet settings persist across reload, Mac-only toggle hides on Windows, grow
   await mainSwitch.click();
   await expect(mainSwitch).toBeChecked();
 
+  const reminder = page.getByRole("switch", { name: "AI 做完时提醒", exact: true });
+  await expect(reminder).toBeChecked();
+  await reminder.click();
+  await expect(reminder).not.toBeChecked();
+
+  const decorations = page.getByRole("switch", { name: "等级装饰", exact: true });
+  await expect(decorations).toBeChecked();
+  await decorations.click();
+  await expect(decorations).not.toBeChecked();
+
   // Stage tryout buttons work and tap shows bubble.
   await page.getByRole("radiogroup", { name: "试看宠物状态" }).getByRole("radio", { name: "干活", exact: true }).click();
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-state", "working");
@@ -496,6 +508,10 @@ test("pet settings persist across reload, Mac-only toggle hides on Windows, grow
   await expect(page.getByRole("switch", { name: "悬停显示状态卡片", exact: true })).not.toBeChecked();
   await expect(page.getByRole("switch", { name: "鼠标穿透", exact: true })).toBeChecked();
   await expect(page.getByRole("switch", { name: "在所有桌面显示", exact: true })).not.toBeChecked();
+
+  await expect(reminder).not.toBeChecked();
+
+  await expect(decorations).not.toBeChecked();
 
   // Reset growth requires confirmation step and updates level from Lv.3 -> Lv.1.
   await expect(page.getByTestId("pet-growth-summary")).toContainText("3,590");
@@ -592,4 +608,96 @@ test("when official/ characters are absent, gallery keeps both originals and pre
   // Growth level and XP are preserved despite missing official character.
   await expect(page.getByTestId("pet-growth-summary")).toContainText("3,590");
   expect(errors).toEqual([]);
+});
+
+test("a completion waves for three seconds and shows an eight-second bubble with chatter off", async ({ page }) => {
+  await page.goto("/pet.html?state=idle&bubbles=0&character=lensy");
+  const root = page.locator("#pet-root");
+  await expect(root).toHaveAttribute("data-character", "lensy");
+  await page.clock.install();
+  const snap = snapshotFromQuery("?state=sleeping&bubbles=0&character=lensy");
+  await page.evaluate((s) => {
+    s.notice = { kind: "agentDone", text: "Codex 做完了 · Fixture", shownAt: new Date().toISOString() };
+    (window as PetDebugWindow).__petApplySnapshot?.(s);
+    (window as PetDebugWindow).__petApplySnapshot?.({ ...s, generatedAt: "another-update" });
+  }, snap);
+  await expect(root).toHaveAttribute("data-row", "3");
+  await expect(page.locator("#pet-bubble")).toHaveText("Codex 做完了 · Fixture");
+  await page.clock.runFor(3_300);
+  await expect(root).toHaveAttribute("data-row", "11");
+  await expect(page.locator("#pet-bubble")).toBeVisible();
+  await page.clock.runFor(4_800);
+  await expect(page.locator("#pet-bubble")).toBeHidden();
+});
+
+test("idle life persists and the pet stage plays both states and daily activities in place", async ({ page }) => {
+  await openDashboardPet(page);
+  const mode = page.getByRole("radiogroup", {name: "挂机小动作"});
+  await expect(mode.getByRole("radio", {name:"正常"})).toBeChecked();
+  for (const label of ["活泼","安静"]) {
+    await mode.getByRole("radio", {name:label}).click();
+    await expect(mode.getByRole("radio", {name:label})).toBeChecked();
+    await page.reload();
+    await expect(mode.getByRole("radio", {name:label})).toBeChecked();
+  }
+  const preview = page.getByTestId("pet-preview-canvas");
+  const previewCard = page.locator("section.card").filter({ has: preview });
+  const controls = previewCard.getByRole("group", { name: "动作预览", exact: true });
+  const daily = controls.getByRole("group", { name: "日常动作" });
+  const states = controls.getByRole("radiogroup", { name: "试看宠物状态" });
+  await expect(states.getByRole("radio")).toHaveCount(8);
+  await expect(daily.getByRole("button")).toHaveCount(11);
+  const gallery = page.locator("section.card").filter({ has: page.getByTestId("pet-gallery") });
+  await expect(gallery.getByRole("button", { name: "盖被睡觉", exact: true })).toHaveCount(0);
+  const work = daily.getByRole("button", { name: "办公", exact: true });
+  await work.evaluate((button) => button.scrollIntoView({ block: "center" }));
+  const scrollTop = () => page.getByRole("main").evaluate((main) => main.scrollTop);
+  const before = await scrollTop();
+  await work.click();
+  await expect(preview).toHaveAttribute("data-preview-row","52");
+  expect(Math.abs((await scrollTop()) - before)).toBeLessThanOrEqual(1);
+  await expect(states.getByRole("radio", { checked: true })).toHaveCount(0);
+  await states.getByRole("radio", { name: "需处理", exact: true }).click();
+  await expect(preview).toHaveAttribute("data-preview-state", "attention");
+  await expect(work).toHaveAttribute("aria-pressed", "false");
+  await page.locator('[data-pet-character="codex"]').click();
+  const actions = {办公:"work",专注办公:"focus",坐下:"sit",吃饭:"eat",喝水:"drink",躺下:"lie",盖被睡觉:"sleep",伸懒腰:"stretch",打哈欠:"yawn"};
+  for (const [label, key] of Object.entries(actions)) {
+    await daily.getByRole("button", {name:label,exact:true}).click();
+    await expect(preview).toHaveAttribute("data-preview-prop",key);
+  }
+});
+
+test("growth decorations toggle live at levels 2–5, leaving the base sprite and clear gutters", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/pet.html?state=idle&character=clawd&level=2&growthDecorations=0");
+  const root = page.locator("#pet-root");
+  const pixels = () => page.locator("#pet-canvas").evaluate((c: HTMLCanvasElement) => {
+    // Include the whole head and halo. The independent elliptical ground shadow
+    // antialiases slightly differently after Chrome changes canvas backends.
+    const ctx = c.getContext("2d")!;
+    const data = ctx.getImageData(0, 0, c.width, Math.floor(c.height * .90)).data;
+    let hash = 2166136261;
+    for (const byte of data) hash = Math.imul(hash ^ byte, 16777619);
+    return hash >>> 0;
+  });
+  await expect(root).toHaveAttribute("data-loaded", "true");
+  const bare = await pixels();
+  const looks = new Set<number>();
+  for (const level of [2, 3, 4, 5]) {
+    const snap = snapshotFromQuery("?state=idle&character=clawd&level=" + level);
+    await page.evaluate(s => (window as PetDebugWindow).__petApplySnapshot?.(s), snap);
+    await expect(root).toHaveAttribute("data-loaded", "true");
+    await expect.poll(pixels).not.toBe(bare);
+    looks.add(await pixels());
+    const gutter = await page.locator("#pet-canvas").evaluate((c: HTMLCanvasElement) => {
+      const data = c.getContext("2d")!.getImageData(0, c.height * .7, c.width * .17, c.height * .3).data;
+      return data.some((a,i) => i % 4 === 3 && a > 128);
+    });
+    expect(gutter).toBe(false);
+    await page.evaluate(s => (window as PetDebugWindow).__petApplySnapshot?.(s), { ...snap, growthDecorations: false });
+    await expect(root).toHaveAttribute("data-level", String(level));
+    await expect.poll(pixels).toBe(bare);
+  }
+  expect(looks.size).toBe(4);
 });

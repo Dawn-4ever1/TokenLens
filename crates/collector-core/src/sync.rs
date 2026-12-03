@@ -5,7 +5,6 @@
 //! sends heartbeats. Printed lines carry numbers and short codes only.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -20,7 +19,7 @@ use usage_event::envelope::{
 
 use crate::credentials::Credentials;
 use crate::snapshot::{ScannedEvent, Scope, Snapshot};
-use crate::state::{self, Batch, Prepared, State, StateError, meta};
+use crate::state::{self, Batch, Prepared, QueueLock, State, StateError, meta};
 use crate::transport::{self, Transport};
 
 pub const COLLECTOR_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -721,7 +720,7 @@ pub struct Syncer {
     full_scans: u64,
     resync: Arc<AtomicBool>,
     pub prepared: Prepared,
-    _lock: Arc<File>,
+    _lock: Arc<QueueLock>,
 }
 
 impl Syncer {
@@ -746,7 +745,7 @@ impl Syncer {
         transport: Box<dyn Transport>,
         timing: SyncTiming,
         sink: LineSink,
-        lock: Arc<File>,
+        lock: Arc<QueueLock>,
     ) -> Result<Self, StateError> {
         let mut state = State::open(state_dir)?;
         let prepared = state.prepare(&credentials.device_id, crate::PARSER_GENERATION)?;

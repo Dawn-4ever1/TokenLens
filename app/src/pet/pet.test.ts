@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { PetSnapshot, PetState } from "../lib/types";
 import {
   ATLAS_ROW,
+  activityPose,
   detectAtlasSpec,
   frameRect,
   levelBodyScale,
@@ -429,5 +430,81 @@ describe("character catalog and missing-id fallback", () => {
     });
     expect(ownOnly.map((c) => c.id)).toEqual(["lensy"]);
     expect(resolvePetCharacter("clawd", ownOnly).id).toBe("lensy");
+  });
+});
+
+describe("idle life art and energy", () => {
+  const keys = ["sleep", "work", "focus", "sit", "lie", "eat", "drink", "stretch", "yawn"] as const;
+  it("reads the three T89b manifests and tomorrow's 20-row counted atlas independently per entry", () => {
+    for (const id of ["lensy","clawd","deepseek-whale"]) {
+      const pet = PET_CATALOG.find(p => p.id === id);
+      if (!pet) continue; // official art is removable
+      expect(pet.crownSpritesheetUrl).toBeTruthy();
+      const spec = detectAtlasSpec(pet);
+      for (const a of keys) {
+        expect(activityPose(a, spec, 0, 0, false)).toMatchObject({row: pet.activities![a]!.row, prop: undefined});
+      }
+    }
+    const activities = Object.fromEntries(keys.map((key,i) => [key, {row:11+i, frames:6, loop:"breathe", fps:3}]));
+    const build = (art: unknown) => buildPetCatalog({
+      ownMeta: {"./fixture/pet.json": { id:"fixture", rows:20, spriteVersionNumber:2, tokenlens:{
+        activities:art, sleepRow:11, frameCounts:Array(20).fill(6),
+      }}}, ownSheets:{"./fixture/spritesheet.webp":"fixture.webp"}, officialMeta:{}, officialSheets:{},
+    })[0]!;
+    expect(Object.keys(build(activities).activities!)).toHaveLength(9);
+    const bad = build({...activities, work:{...activities.work,frames:7}, sleep:null, sit:{...activities.sit,clip:"missing"}, lie:{...activities.lie, row:20}});
+    expect(Object.keys(bad.activities!)).toHaveLength(5);
+    expect(activityPose("work", detectAtlasSpec(bad), 0, 0, true).prop).toBe("work");
+  });
+
+  it("samples whole wrapped clips, holds once, and pauses between ≤6 fps bursts", () => {
+    const pet = PET_CATALOG.find(p => p.id === "clawd");
+    if (!pet) return;
+    const spec = detectAtlasSpec(pet);
+    // Clawd sits on the seated part of its meditation clip: rows 47–50, 28 frames.
+    expect(activityPose("sit",spec,0,0,true)).toMatchObject({row:47,col:0,nextMs:10000});
+    expect(activityPose("sit",spec,10000+22*167,0,true)).toMatchObject({row:50,col:3,nextMs:167});
+    expect(activityPose("sit",spec,10000+23*167,0,true)).toMatchObject({row:47,col:0,nextMs:10000});
+    expect(activityPose("stretch",spec,8000,0,true)).toMatchObject({col:5,nextMs:undefined});
+    expect(activityPose("work",spec,8*167,0,true)).toMatchObject({col:0,nextMs:167});
+    expect(activityPose("work",spec,16*167,0,true)).toMatchObject({col:0,nextMs:10000});
+  });
+
+  it("counts web timer wakes and draws over ten idle minutes, then zero suspended wakes", () => {
+    const spec = detectAtlasSpec(resolvePetCharacter("lensy"));
+    for (const activity of ["sit","work","sleep"] as const) {
+      const {clock, advance, pending} = createFakeClock();
+      const frames: SchedulerFrame[] = [];
+      const scheduler = createPetScheduler({clock, onFrame:f=>frames.push(f)});
+      scheduler.setState("idle",spec,{activity});
+      advance(600_000);
+      // No external redraws here: each timeout emits once plus one initial paint.
+      console.info("T88 web 600s",activity,"callbacks",frames.length-1,"draws",frames.length);
+      expect(frames.length).toBeLessThan(850);
+      scheduler.setEnvironment({hidden:true});
+      expect(pending()).toBe(0);
+      scheduler.setEnvironment({hidden:false,reducedMotion:true});
+      expect(pending()).toBe(0);
+      const fixed = frames.length;
+      advance(600_000);
+      expect(frames).toHaveLength(fixed);
+      scheduler.dispose();
+    }
+  });
+  it("tap and notice suppress props, then resume the same activity timeline", () => {
+    const spec = detectAtlasSpec({...resolvePetCharacter("lensy"),activities:undefined});
+    const {clock,advance} = createFakeClock();
+    const s = createPetScheduler({clock,onFrame:()=>{}});
+    s.setState("idle",spec,{activity:"eat"});
+    expect(s.currentFrame().pose?.prop).toBe("eat");
+    expect(s.triggerTapReaction(0)).toBe(true);
+    expect(s.currentFrame().pose).toBeUndefined();
+    s.setNoticeWave(3000);
+    expect(s.triggerTapReaction(0)).toBe(false);
+    advance(3300);
+    expect(s.currentFrame().pose?.prop).toBe("eat");
+    s.setState("attention",spec,{activity:"eat"});
+    expect(s.currentFrame().pose).toBeUndefined();
+    s.dispose();
   });
 });
