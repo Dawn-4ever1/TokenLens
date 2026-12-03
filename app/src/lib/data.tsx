@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { dashboardGet } from "./api";
+import { dashboardGet, isTauri } from "./api";
 import { DEFAULT_FILTERS, filterQuery, normalizeFilters, systemTimeZone, type Filters, type Query } from "./range";
 import { usePersistent } from "./store";
 import { useSettings } from "./settings";
@@ -10,8 +10,9 @@ interface DataContext {
   filters: Filters;
   setFilters: (next: Filters | ((previous: Filters) => Filters)) => void;
   timeZone: string;
+  waitingForTimeZone: boolean;
   options: FilterOptions | null;
-  /** Increments on manual refresh and on the auto-refresh interval. */
+  /** Current view re-reads on open, manual refresh, and visible periodic ticks. */
   tick: number;
   refresh: () => void;
   lastLoadedAt: number | null;
@@ -20,6 +21,19 @@ interface DataContext {
 }
 
 const Context = createContext<DataContext | null>(null);
+const MIN_AUTO_REFRESH_MS = 10_000;
+
+function readRememberedZone(storageKey: string | null): string | null {
+  if (!storageKey) return null;
+  try {
+    const timeZone = localStorage.getItem(storageKey);
+    if (!timeZone) return null;
+    new Intl.DateTimeFormat(undefined, { timeZone }); // Reject unsupported stored zones.
+    return timeZone;
+  } catch {
+    return null;
+  }
+}
 
 /** Source IDs are non-secret. Keep dates, but never carry device/project filters between sources. */
 function initialFilters(sourceKey: string): Filters {
@@ -54,6 +68,9 @@ function initialFilters(sourceKey: string): Filters {
 
 export function DataProvider({ children, enabled, sourceKey }: { children: ReactNode; enabled: boolean; sourceKey: string }) {
   const { settings } = useSettings();
+  // App remounts this provider whenever the source changes.
+  const zoneKey = sourceKey.startsWith("server:") ? `tokenlens.timeZone.v1.${sourceKey}` : null;
+  const [rememberedZone] = useState(() => readRememberedZone(zoneKey));
   const [initial] = useState(() => initialFilters(sourceKey));
   // `initialFilters` has already read the previous source and removed its
   // device/project filters. Reading the same storage again here would undo
@@ -67,19 +84,48 @@ export function DataProvider({ children, enabled, sourceKey }: { children: React
     }
   }, [sourceKey]);
   const [options, setOptions] = useState<FilterOptions | null>(null);
+  const [firstOptionsFailed, setFirstOptionsFailed] = useState(false);
   const hasOptions = useRef(false);
   hasOptions.current = options !== null;
   const [tick, setTick] = useState(0);
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
-  const refresh = useCallback(() => setTick((t) => t + 1), []);
+  // Each mounted page starts its own first read. An initial focus belongs to that read.
+  const lastRead = useRef(Date.now());
+  const refresh = useCallback(() => {
+    lastRead.current = Date.now();
+    setTick((t) => t + 1);
+  }, []);
   const markLoaded = useCallback(() => setLastLoadedAt(Date.now()), []);
   useEffect(() => {
-    if (!enabled || settings.refreshSeconds <= 0) return;
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") setTick((t) => t + 1);
-    }, settings.refreshSeconds * 1000);
-    return () => clearInterval(id);
-  }, [enabled, settings.refreshSeconds]);
+    if (!enabled) return;
+    let active = true;
+    const onOpen = () => {
+      const elapsed = Date.now() - lastRead.current;
+      if (elapsed < 0 || elapsed >= MIN_AUTO_REFRESH_MS) refresh();
+    };
+    const whileVisible = () => { if (document.visibilityState === "visible") onOpen(); };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) whileVisible();
+    };
+    window.addEventListener("focus", whileVisible);
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", whileVisible);
+    // The tray/Dock can reopen an already-focused WebView with no DOM focus event.
+    const stop = isTauri()
+      ? import("@tauri-apps/api/event")
+          .then(({ listen }) => listen("dashboard-opened", () => { if (active) onOpen(); }))
+          .catch(() => undefined)
+      : undefined;
+    const id = settings.refreshSeconds > 0 ? setInterval(whileVisible, settings.refreshSeconds * 1000) : undefined;
+    return () => {
+      active = false;
+      clearInterval(id);
+      window.removeEventListener("focus", whileVisible);
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", whileVisible);
+      void stop?.then(unlisten => unlisten?.());
+    };
+  }, [enabled, refresh, settings.refreshSeconds]);
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
@@ -87,10 +133,19 @@ export function DataProvider({ children, enabled, sourceKey }: { children: React
     const load = () => {
       dashboardGet<FilterOptions>("filters")
         .then((next) => {
-          if (alive) setOptions(next);
+          if (!alive) return;
+          setOptions(next);
+          if (zoneKey && next.timeZone) {
+            try {
+              localStorage.setItem(zoneKey, next.timeZone);
+            } catch {
+              // The current window can still use the server's reply.
+            }
+          }
         })
         .catch(() => {
           if (alive && !hasOptions.current && !retryTimer) {
+            setFirstOptionsFailed(true);
             retryTimer = setTimeout(() => {
               retryTimer = null;
               if (alive) load();
@@ -103,15 +158,17 @@ export function DataProvider({ children, enabled, sourceKey }: { children: React
       alive = false;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [enabled, tick]);
+  }, [enabled, tick, zoneKey]);
   const fallbackZone = useMemo(() => systemTimeZone(), []);
-  const timeZone = options?.timeZone ?? fallbackZone;
+  const timeZone = options?.timeZone ?? rememberedZone ?? fallbackZone;
+  const waitingForTimeZone = zoneKey !== null && !rememberedZone && !options && !firstOptionsFailed;
   const value = useMemo<DataContext>(
     () => ({
       sourceKey,
       filters,
       setFilters,
       timeZone,
+      waitingForTimeZone,
       options,
       tick,
       refresh,
@@ -119,7 +176,7 @@ export function DataProvider({ children, enabled, sourceKey }: { children: React
       markLoaded,
       query: (overrides) => filterQuery(filters, timeZone, overrides),
     }),
-    [sourceKey, filters, setFilters, timeZone, options, tick, refresh, lastLoadedAt, markLoaded],
+    [sourceKey, filters, setFilters, timeZone, waitingForTimeZone, options, tick, refresh, lastLoadedAt, markLoaded],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
@@ -139,7 +196,9 @@ export interface Loaded<T> {
 
 /** Fetches a dashboard endpoint; keeps the previous data while reloading. */
 export function useDashboard<T>(path: string | null, query: Query = {}): Loaded<T> {
-  const { tick, markLoaded, sourceKey } = useData();
+  const { tick, markLoaded, sourceKey, waitingForTimeZone, filters } = useData();
+  const waitingForDates = path !== null && waitingForTimeZone && filters.preset !== "custom"
+    && (query.from !== undefined || query.to !== undefined);
   const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>({
     data: null,
     error: null,
@@ -151,9 +210,9 @@ export function useDashboard<T>(path: string | null, query: Query = {}): Loaded<
   latest.current = key;
   const previousKey = useRef<string | null>(key);
   useEffect(() => {
-    if (path === null || key === null) {
+    if (path === null || key === null || waitingForDates) {
       previousKey.current = null;
-      setState({ data: null, error: null, loading: false });
+      setState({ data: null, error: null, loading: waitingForDates });
       return;
     }
     const changed = previousKey.current !== key;
@@ -175,7 +234,7 @@ export function useDashboard<T>(path: string | null, query: Query = {}): Loaded<
     };
     // `key` covers path and query.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, tick, local]);
+  }, [key, tick, local, waitingForDates]);
   const reload = useCallback(() => setLocal((n) => n + 1), []);
   return { ...state, reload };
 }

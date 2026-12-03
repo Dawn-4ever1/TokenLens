@@ -112,6 +112,7 @@ pub(crate) fn open_now(app: &AppHandle, pet_settings: bool) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = app.emit_to(MAIN, "dashboard-opened", ());
         if pet_settings {
             let _ = app.emit_to(MAIN, "pet://open-settings", ());
         }

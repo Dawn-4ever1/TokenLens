@@ -15,7 +15,8 @@ const VIEWS: { key: View; label: string }[] = [
   { key: "settings", label: "设置" },
 ];
 const WIDTHS = [1440, 1200, 900];
-const STORAGE_KEYS = ["tokenlens.filters.v1", "tokenlens.page.v1", "tokenlens.settings.v1", "tokenlens.source.v1", "tokenlens.subscriptions.v1", "tokenlens.yearReport.dismissed.v1"];
+const MOCK_ZONE_KEY = "tokenlens.timeZone.v1.server:https://tokenlens.online:dev_mock_mbp";
+const STORAGE_KEYS = ["tokenlens.filters.v1", "tokenlens.page.v1", "tokenlens.settings.v1", "tokenlens.source.v1", "tokenlens.subscriptions.v1", MOCK_ZONE_KEY, "tokenlens.yearReport.dismissed.v1"];
 
 interface Options {
   view?: View;
@@ -648,6 +649,7 @@ test("signing in never leaves the code or a session in web storage or the URL", 
     return { local: dump(localStorage), session: dump(sessionStorage), url: location.href, cookies: document.cookie };
   });
   expect(Object.keys(stored.local).sort()).toEqual(STORAGE_KEYS);
+  expect(stored.local[MOCK_ZONE_KEY]).toBe("Asia/Shanghai");
   // Key names are fixed above and contain "tokenlens", so only values are scanned.
   const everything = JSON.stringify([...Object.values(stored.local), ...Object.values(stored.session), stored.url, stored.cookies]);
   expect(everything).not.toContain("123456");

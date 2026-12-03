@@ -24,7 +24,7 @@ export function useValuations(
   projectMonth = false,
   byDay = false,
 ) {
-  const { options, tick, sourceKey } = useData();
+  const { options, tick, sourceKey, waitingForTimeZone } = useData();
   const scope = useReportScope();
   const { from, to } = range;
   const plans = useMemo(() => {
@@ -32,7 +32,7 @@ export function useValuations(
     return store.items.map((s) => planSubscription(s, { from, to }, today, store.cnyPerUsd, models, scope, byDay));
   }, [store, from, to, today, options, scope, byDay]);
   const queries = JSON.stringify(plans.map((p) => p.query));
-  const ready = options !== null || !store.items.some((s) => s.vendors.length);
+  const ready = !waitingForTimeZone && (options !== null || !store.items.some((s) => s.vendors.length));
   const key = JSON.stringify([sourceKey, queries, tick, ready]);
   const [result, setResult] = useState<{ key: string; readings: Reading[] }>();
   useEffect(() => {

@@ -18,6 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
+      # Tests and Clippy share a small runner disk. Keep debug assertions, skip debug artifacts.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v5
       - name: System dependencies for Tauri desktop crate
@@ -34,22 +38,26 @@ jobs:
           rustc --version
           cargo clippy --version
           cargo fmt --version
-      - name: Cargo cache
+      - name: Cache Cargo downloads
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ci-rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ci-rust-${{ runner.os }}-
+          key: ci-cargo-sources-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ci-cargo-sources-${{ runner.os }}-
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Test workspace crates
         run: cargo test --workspace
       - name: Clippy workspace crates
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Report build disk usage
+        if: always()
+        run: |
+          df -h .
+          if [ -d target ]; then du -sh target; fi
 
   frontend:
     name: Frontend typecheck, unit tests & script tests

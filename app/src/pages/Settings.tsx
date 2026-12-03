@@ -103,7 +103,7 @@ function Appearance() {
           ))}
         </div>
       </div>
-      <Row title="自动刷新" hint="看板窗口打开时多久重新读取一次数据；窗口关着时不会读取">
+      <Row title="自动刷新" hint="窗口可见时按此间隔刷新。切回时也会刷新，10 秒内不重复读取。">
         <Segmented
           label="自动刷新"
           size="sm"

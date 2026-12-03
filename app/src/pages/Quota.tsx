@@ -4,6 +4,7 @@ import { ClientName } from "@/components/common";
 import { Badge, Button, Card, EmptyState, Skeleton, Tip, cn } from "@/components/ui";
 import { app } from "@/lib/api";
 import { useData } from "@/lib/data";
+import { useSettings } from "@/lib/settings";
 import { dateTime, relativeTime } from "@/lib/format";
 import { clientLabel } from "@/lib/labels";
 import { hasReset, quotaTone, resetCountdown, usedText, windowLabel, type QuotaTone } from "@/lib/quota";
@@ -19,20 +20,20 @@ const POLL_MS = 60_000;
  */
 export function useQuotas(): { quotas: Quotas | null; failed: boolean; reload: () => void } {
   const { tick } = useData();
+  const { settings } = useSettings();
+  const needsQuotaTimer = settings.refreshSeconds === 0 || settings.refreshSeconds * 1000 > POLL_MS;
   const [quotas, setQuotas] = useState<Quotas | null>(null);
   const [failed, setFailed] = useState(false);
   const [poll, setPoll] = useState(0);
   const reload = useCallback(() => setPoll((n) => n + 1), []);
   useEffect(() => {
+    // Window opens and faster dashboard intervals already refresh this page via tick.
+    if (!needsQuotaTimer) return;
     const id = setInterval(() => {
       if (document.visibilityState === "visible") reload();
     }, POLL_MS);
-    window.addEventListener("focus", reload);
-    return () => {
-      clearInterval(id);
-      window.removeEventListener("focus", reload);
-    };
-  }, [reload]);
+    return () => clearInterval(id);
+  }, [reload, needsQuotaTimer]);
   useEffect(() => {
     let alive = true;
     app
