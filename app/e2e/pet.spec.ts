@@ -368,7 +368,7 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
         expect(await overflow(page)).toEqual({ document: false, main: false, offenders: [] });
         const stage = (await page.getByTestId("pet-preview-stage").boundingBox())!;
         const canvas = (await page.getByTestId("pet-preview-canvas").boundingBox())!;
-        const controls = (await page.getByRole("radiogroup", { name: "试看宠物状态" }).boundingBox())!;
+        const controls = (await page.getByRole("group", { name: "干活时", exact: true }).boundingBox())!;
         expect(Math.abs(canvas.x + canvas.width / 2 - (stage.x + stage.width / 2))).toBeLessThan(1);
         expect(Math.abs(canvas.y + canvas.height / 2 - (stage.y + stage.height / 2))).toBeLessThan(1);
         expect(controls.y).toBeGreaterThan(stage.y + stage.height);
@@ -450,7 +450,7 @@ test("dashboard centers the painted sprite and plays the tap cycle with bubbles 
   await tap.click();
   await expect(canvas).toHaveAttribute("data-preview-row", "10");
   await expect.poll(() => canvas.getAttribute("data-preview-row"), { intervals: [25] }).toBe("9");
-  await expect(canvas).toHaveAttribute("data-preview-row", "0");
+  await expect(canvas).toHaveAttribute("data-preview-row", "14");
   await tap.click();
   await expect(canvas).toHaveAttribute("data-preview-row", "3");
   await expect(page.getByTestId("pet-stage-bubble")).toHaveCount(0);
@@ -477,7 +477,7 @@ test("pet settings persist across reload, Mac-only toggle hides on Windows, grow
   await expect(decorations).not.toBeChecked();
 
   // Stage tryout buttons work and tap shows bubble.
-  await page.getByRole("radiogroup", { name: "试看宠物状态" }).getByRole("radio", { name: "干活", exact: true }).click();
+  await page.getByRole("group", { name: "干活时", exact: true }).getByRole("button", { name: "办公", exact: true }).click();
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-state", "working");
   await page.getByRole("button", { name: "点一下试看宠物反应", exact: true }).click();
   await expect(page.getByTestId("pet-stage-bubble")).toBeVisible();
@@ -585,13 +585,13 @@ test("Clawd cycles through nine real clips on desktop and previews a named move"
   }
   await expect(root).toHaveAttribute("data-row", "0");
   await openDashboardPet(page);
-  const combo = page.getByRole("combobox", { name: "互动动作" });
-  await expect(combo.locator("option")).toHaveCount(10);
-  await combo.selectOption({ label: "霹雳舞" });
+  const taps = page.getByRole("group", { name: "点一点", exact: true });
+  await expect(taps.getByRole("button")).toHaveCount(9);
+  await taps.getByRole("button", { name: "霹雳舞" }).click();
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "32");
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "33");
   await page.locator('[data-pet-character="lensy"]').click();
-  await expect(combo).toHaveCount(0);
+  await expect(taps.getByRole("button")).toHaveText(["招手", "小跳", "左右张望"]);
   await page.getByRole("button", { name: "点一下试看宠物反应" }).click();
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "3");
 });
@@ -630,7 +630,7 @@ test("a completion waves for three seconds and shows an eight-second bubble with
   await expect(page.locator("#pet-bubble")).toBeHidden();
 });
 
-test("idle life persists and the pet stage plays both states and daily activities in place", async ({ page }) => {
+test("idle life persists and preview plays authored art and imported-style fallbacks in place", async ({ page }) => {
   await openDashboardPet(page);
   const mode = page.getByRole("radiogroup", {name: "挂机小动作"});
   await expect(mode.getByRole("radio", {name:"正常"})).toBeChecked();
@@ -643,30 +643,127 @@ test("idle life persists and the pet stage plays both states and daily activitie
   const preview = page.getByTestId("pet-preview-canvas");
   const previewCard = page.locator("section.card").filter({ has: preview });
   const controls = previewCard.getByRole("group", { name: "动作预览", exact: true });
-  const daily = controls.getByRole("group", { name: "日常动作" });
-  const states = controls.getByRole("radiogroup", { name: "试看宠物状态" });
-  await expect(states.getByRole("radio")).toHaveCount(8);
-  await expect(daily.getByRole("button")).toHaveCount(11);
   const gallery = page.locator("section.card").filter({ has: page.getByTestId("pet-gallery") });
   await expect(gallery.getByRole("button", { name: "盖被睡觉", exact: true })).toHaveCount(0);
-  const work = daily.getByRole("button", { name: "办公", exact: true });
+  const work = controls.getByRole("button", { name: "办公", exact: true });
   await work.evaluate((button) => button.scrollIntoView({ block: "center" }));
   const scrollTop = () => page.getByRole("main").evaluate((main) => main.scrollTop);
   const before = await scrollTop();
   await work.click();
   await expect(preview).toHaveAttribute("data-preview-row","52");
   expect(Math.abs((await scrollTop()) - before)).toBeLessThanOrEqual(1);
-  await expect(states.getByRole("radio", { checked: true })).toHaveCount(0);
-  await states.getByRole("radio", { name: "需处理", exact: true }).click();
+  await expect(controls.getByRole("button", { pressed: true })).toHaveText("办公");
+  await controls.getByRole("button", { name: "需处理", exact: true }).click();
   await expect(preview).toHaveAttribute("data-preview-state", "attention");
   await expect(work).toHaveAttribute("aria-pressed", "false");
   await page.locator('[data-pet-character="codex"]').click();
   const actions = {办公:"work",专注办公:"focus",坐下:"sit",吃饭:"eat",喝水:"drink",躺下:"lie",盖被睡觉:"sleep",伸懒腰:"stretch",打哈欠:"yawn"};
   for (const [label, key] of Object.entries(actions)) {
-    await daily.getByRole("button", {name:label,exact:true}).click();
+    await controls.getByRole("button", {name:label,exact:true}).click();
     await expect(preview).toHaveAttribute("data-preview-prop",key);
   }
 });
+
+const previewHints: Record<string, string> = {
+  "坐下": "闲着时最常坐下休息。正常档每次坐 2–5 分钟，活泼档减半，安静档会一直坐到犯困。",
+  "办公": "最近 90 秒内有新用量时敲键盘。如果今天的用量已达到平时的日均水平，就转为专注办公。",
+  "专注办公": "最近 90 秒内有新用量，而且今天的用量达到此前 30 天的日均水平时，会盯着屏幕。此前没有用量时只会办公。",
+  "伸懒腰": "办公或专注办公后，超过 90 秒没有新用量时伸 3–4 秒。安静档会跳过这个动作。",
+  "东张西望": "闲着时偶尔抬头张望。正常档看 5–15 秒，活泼档时长减半。",
+  "喝水": "闲着时偶尔喝水，早上 8–10 点更常见。正常档喝 20–40 秒，活泼档时长减半。",
+  "吃饭": "闲着时偶尔吃饭，11:30–13:30 和 17:30–19:30 更常见。正常档吃 40–90 秒，活泼档时长减半。",
+  "玩一会儿": "闲着时偶尔玩一会儿。正常档玩 5–10 秒，活泼档更常玩，每次时长减半。",
+  "躺下": "闲着满 30 分钟就躺下，晚上 11 点到早上 6 点只需 15 分钟。点醒后会重新计时。",
+  "盖被睡觉": "躺下 2–5 分钟后入睡。今天还没用过，或超过 2 小时没有新用量时，也会直接睡。",
+  "打哈欠": "睡着时被点一下或来了新用量，先打 2–3 秒哈欠再醒来。",
+  "AI 跑完": "开启「AI 做完时提醒」后，Claude Code 或 Codex 跑完一轮至少 1 分钟的任务时，宠物会挥手提醒。",
+  "庆祝": "宠物升级、看到当天第一笔用量，或今天的用量首次超过以往单日纪录时，会跳起来庆祝。",
+  "额度用完": "任一订阅额度用到 100% 且还没重置时，会显示额度提醒。",
+  "需处理": "上传被拒、需要重新配对、登录失效或需要升级应用时，会提醒你处理。",
+  "暂停": "后台采集暂停时，会显示暂停标记。",
+};
+
+for (const character of ["clawd", "lensy"] as const) {
+  test(`dashboard previews each trigger, notice and tap for ${character}`, async ({ page }) => {
+    await openDashboardPet(page);
+    await page.locator(`[data-pet-character="${character}"]`).click();
+    const controls = page.getByRole("group", { name: "动作预览", exact: true });
+    const canvas = page.getByTestId("pet-preview-canvas");
+    const hint = page.getByTestId("pet-preview-hint");
+    const bubble = page.getByTestId("pet-stage-bubble");
+    await expect(canvas).toHaveAttribute("data-preview-loaded", "true");
+    await expect(controls.getByRole("button", { pressed: true })).toHaveText("坐下");
+
+    const tapLabels = character === "clawd"
+      ? ["挥手", "开心摇摆", "小跳", "捂脸", "四处张望", "霹雳舞", "晕头转向", "欢呼", "盘腿冥想"]
+      : ["招手", "小跳", "左右张望"];
+    const groups = [
+      ["干活时", ["办公", "专注办公"]],
+      ["闲下来", ["伸懒腰", "坐下", "东张西望", "喝水", "吃饭", "玩一会儿"]],
+      ["犯困了", ["躺下", "盖被睡觉", "打哈欠"]],
+      ["有提醒", ["AI 跑完", "庆祝", "额度用完", "需处理", "暂停"]],
+      ["点一点", tapLabels],
+    ] as const;
+    for (const old of ["平时", "干活", "专注", "睡觉"]) {
+      await expect(controls.getByText(old, { exact: true })).toHaveCount(0);
+    }
+    await expect(controls.getByRole("combobox")).toHaveCount(0);
+    const visibleGroups = controls.getByRole("group");
+    await expect(visibleGroups).toHaveCount(5);
+    for (const [i, [label, labels]] of groups.entries()) {
+      const group = visibleGroups.nth(i);
+      await expect(group).toHaveAccessibleName(label);
+      await expect(group.getByRole("button")).toHaveText([...labels]);
+      if (label === "点一点") continue;
+      for (const name of labels) {
+        await group.getByRole("button", { name, exact: true }).click();
+        await expect(controls.getByRole("button", { pressed: true })).toHaveText(name);
+        await expect(hint.locator("strong")).toHaveText(name);
+        await expect(hint).toHaveText(name + previewHints[name]);
+      }
+    }
+
+    const chatter = page.getByRole("switch", { name: "偶尔说话", exact: true });
+    await chatter.click();
+    await expect(chatter).not.toBeChecked();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date(Date.now() + 60_000));
+    const click = (name: string) => controls.getByRole("button", { name, exact: true }).click();
+    await click("AI 跑完");
+    await expect(canvas).toHaveAttribute("data-preview-row", "3");
+    await expect(bubble).toHaveText("Claude Code 做完了");
+    await page.clock.runFor(1900);
+    await click("AI 跑完");
+    await page.clock.runFor(2000);
+    await expect(canvas).toHaveAttribute("data-preview-row", "3");
+    await page.clock.runFor(1200);
+    // Clawd’s 28 seated frames span rows 47–50. Lensy’s six share row 14.
+    await expect(canvas).toHaveAttribute("data-preview-row", character === "clawd" ? /^(4[789]|50)$/ : "14");
+    await expect(bubble).toBeVisible();
+    await page.clock.runFor(5000);
+    await expect(bubble).toBeHidden();
+
+    for (const name of ["伸懒腰", "打哈欠", "庆祝"]) {
+      await click(name);
+      await page.clock.runFor(600);
+      await expect(canvas).not.toHaveAttribute("data-preview-col", "0");
+      await click(name);
+      await expect(canvas).toHaveAttribute("data-preview-col", "0");
+    }
+    // Named tryouts can interrupt a celebration, but never become a selection.
+    const rows = character === "clawd" ? [12, 15, 20, 23, 28, 32, 37, 43, 46] : [3, 4, 10];
+    for (const [i, name] of tapLabels.entries()) {
+      await click(name);
+      await expect(canvas).toHaveAttribute("data-preview-row", String(rows[i]));
+      await expect(controls.getByRole("button", { pressed: true })).toHaveText("庆祝");
+      await expect(hint.locator("strong")).toHaveText("庆祝");
+    }
+    await click("AI 跑完");
+    await click("办公");
+    await expect(canvas).toHaveAttribute("data-preview-row", character === "clawd" ? "52" : "12");
+    await expect(bubble).toBeHidden();
+  });
+}
 
 test("growth decorations toggle live at levels 2–5, leaving the base sprite and clear gutters", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });

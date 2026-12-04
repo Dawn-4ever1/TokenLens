@@ -1,5 +1,5 @@
 import { Check, RotateCcw, Sparkles, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge, Button, Card, Dialog, Segmented, Skeleton, Switch, cn } from "@/components/ui";
 import { app, errorMessage, isTauri } from "@/lib/api";
 import { usePetSettings } from "@/lib/petSettings";
@@ -27,16 +27,6 @@ import {
   type AtlasSpec,
 } from "@/pet/atlas";
 
-const PET_STATES: { key: PetState; label: string; hint: string }[] = [
-  { key: "idle", label: "平时", hint: "静置待机，偶有眨眼" },
-  { key: "working", label: "干活", hint: "最近 90 秒有新用量" },
-  { key: "thinking", label: "专注", hint: "今天用量达到或超过近 30 天日均" },
-  { key: "sleeping", label: "睡觉", hint: "今天还没使用，或超过 2 小时无新用量" },
-  { key: "celebrating", label: "庆祝", hint: "升级、当日首次使用或刷新日纪录" },
-  { key: "exhausted", label: "额度用完", hint: "任一未重置的订阅额度窗口达到 100%" },
-  { key: "attention", label: "需处理", hint: "上传被拒、凭据失效或需要重新登录" },
-  { key: "paused", label: "暂停", hint: "后台采集已暂停" },
-];
 import {
   getPetCatalog,
   hasOfficialCharacters,
@@ -50,10 +40,48 @@ import { BUBBLE_DURATION_MS, nextTapIndex, tapSentence } from "@/pet/interaction
 import { drawPetFrame, prepareActivityProps, measurePreviewCenter, type SpriteCenter } from "@/pet/overlays";
 import { createPetScheduler, type PetScheduler } from "@/pet/scheduler";
 
-const ACTIVITIES: Record<PetActivity, string> = {
-  work: "办公", focus: "专注办公", sit: "坐下", eat: "吃饭", drink: "喝水", lie: "躺下",
-  sleep: "盖被睡觉", stretch: "伸懒腰", yawn: "打哈欠", look: "东张西望", play: "玩一会儿",
+type PreviewOption = {
+  label: string;
+  hint: string;
+  state?: PetState;
+  activity?: PetActivity;
+  notice?: true;
 };
+
+const SITTING: PreviewOption = {
+  label: "坐下", activity: "sit",
+  hint: "闲着时最常坐下休息。正常档每次坐 2–5 分钟，活泼档减半，安静档会一直坐到犯困。",
+};
+
+const PREVIEW_GROUPS: { label: string; options: PreviewOption[] }[] = [
+  { label: "干活时", options: [
+    { label: "办公", state: "working", activity: "work", hint: "最近 90 秒内有新用量时敲键盘。如果今天的用量已达到平时的日均水平，就转为专注办公。" },
+    { label: "专注办公", state: "thinking", activity: "focus", hint: "最近 90 秒内有新用量，而且今天的用量达到此前 30 天的日均水平时，会盯着屏幕。此前没有用量时只会办公。" },
+  ] },
+  { label: "闲下来", options: [
+    { label: "伸懒腰", activity: "stretch", hint: "办公或专注办公后，超过 90 秒没有新用量时伸 3–4 秒。安静档会跳过这个动作。" },
+    SITTING,
+    { label: "东张西望", activity: "look", hint: "闲着时偶尔抬头张望。正常档看 5–15 秒，活泼档时长减半。" },
+    { label: "喝水", activity: "drink", hint: "闲着时偶尔喝水，早上 8–10 点更常见。正常档喝 20–40 秒，活泼档时长减半。" },
+    { label: "吃饭", activity: "eat", hint: "闲着时偶尔吃饭，11:30–13:30 和 17:30–19:30 更常见。正常档吃 40–90 秒，活泼档时长减半。" },
+    { label: "玩一会儿", activity: "play", hint: "闲着时偶尔玩一会儿。正常档玩 5–10 秒，活泼档更常玩，每次时长减半。" },
+  ] },
+  { label: "犯困了", options: [
+    { label: "躺下", activity: "lie", hint: "闲着满 30 分钟就躺下，晚上 11 点到早上 6 点只需 15 分钟。点醒后会重新计时。" },
+    { label: "盖被睡觉", state: "sleeping", activity: "sleep", hint: "躺下 2–5 分钟后入睡。今天还没用过，或超过 2 小时没有新用量时，也会直接睡。" },
+    { label: "打哈欠", activity: "yawn", hint: "睡着时被点一下或来了新用量，先打 2–3 秒哈欠再醒来。" },
+  ] },
+  { label: "有提醒", options: [
+    { label: "AI 跑完", activity: "sit", notice: true, hint: "开启「AI 做完时提醒」后，Claude Code 或 Codex 跑完一轮至少 1 分钟的任务时，宠物会挥手提醒。" },
+    { label: "庆祝", state: "celebrating", hint: "宠物升级、看到当天第一笔用量，或今天的用量首次超过以往单日纪录时，会跳起来庆祝。" },
+    { label: "额度用完", state: "exhausted", hint: "任一订阅额度用到 100% 且还没重置时，会显示额度提醒。" },
+    { label: "需处理", state: "attention", hint: "上传被拒、需要重新配对、登录失效或需要升级应用时，会提醒你处理。" },
+    { label: "暂停", state: "paused", hint: "后台采集暂停时，会显示暂停标记。" },
+  ] },
+];
+
+const DEFAULT_TAP_LABELS = ["招手", "小跳", "左右张望"];
+const NOTICE_EXAMPLE = "Claude Code 做完了";
 
 const SIZES: { key: PetSize; label: string }[] = [
   { key: "small", label: "小" },
@@ -573,10 +601,11 @@ function PreviewStage({
   snapshot: PetSnapshot | null;
   growth: PetGrowthInfo;
 }) {
-  const [selection, select] = useState<{ state: PetState } | { activity: PetActivity }>({ state: "idle" });
-  const selectedState = "state" in selection ? selection.state : null;
-  const previewState = selectedState ?? "idle";
-  const activityPreview = "activity" in selection ? selection : null;
+  // A new request also replays an already-selected one-shot.
+  const [selection, select] = useState({ option: SITTING });
+  const { option } = selection;
+  const previewState = option.state ?? "idle";
+  const activity = option.activity;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const schedulerRef = useRef<PetScheduler | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -588,6 +617,7 @@ function PreviewStage({
   const specRef = useRef<AtlasSpec>(detectAtlasSpec(character));
   const tapIndexRef = useRef(0);
   const bubbleTimerRef = useRef<number | null>(null);
+  const [noticeVisible, setNoticeVisible] = useState(false);
   const [bubble, setBubble] = useState<string | null>(null);
 
   const previewSnapshot = useMemo<PetSnapshot>(
@@ -651,7 +681,7 @@ function PreviewStage({
         head: headRef.current, growthDecorations,
         reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
         badges: previewSnapshot.badges,
-        sparkle, pose, hasActivity: Boolean(activityPreview),
+        sparkle, pose, hasActivity: Boolean(activity),
         previewCenter: paintCenterRef.current ?? { x: 0.5, y: 0.56 },
         characterHeightRatio: 0.66,
       });
@@ -661,29 +691,11 @@ function PreviewStage({
       canvas.dataset.previewLoaded = String(imageRef.current !== null);
       canvas.dataset.previewCrowned = String(crownedRef.current);
     },
-    [character, level, growthDecorations, previewSnapshot.badges, previewState, activityPreview],
+    [character, level, growthDecorations, previewSnapshot.badges, previewState, activity],
   );
 
   const drawRef = useRef(drawFrame);
   drawRef.current = drawFrame;
-
-  useEffect(() => {
-    const scheduler = createPetScheduler({
-      onFrame: (frame) => drawRef.current(frame.row, frame.col, frame.sparkle, frame.pose),
-    });
-    schedulerRef.current = scheduler;
-    const mq = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
-    const syncEnv = () => scheduler.setEnvironment({ hidden: document.hidden, reducedMotion: Boolean(mq?.matches) });
-    syncEnv();
-    document.addEventListener("visibilitychange", syncEnv);
-    mq?.addEventListener("change", syncEnv);
-    return () => {
-      document.removeEventListener("visibilitychange", syncEnv);
-      mq?.removeEventListener("change", syncEnv);
-      scheduler.dispose();
-      schedulerRef.current = null;
-    };
-  }, []);
 
   useEffect(() => { tapIndexRef.current = 0; }, [character.id]);
 
@@ -713,14 +725,35 @@ function PreviewStage({
   }, [character, spriteUrl, decorated]);
 
   useEffect(() => {
-    prepareActivityProps(specRef.current, activityPreview?.activity, () => schedulerRef.current?.redraw());
-    schedulerRef.current?.setState(previewState, specRef.current, {
-      sparkle: previewState === "celebrating",
-      activity: activityPreview?.activity,
-      restartActivity: true,
-      retriggerBurst: true,
+    const scheduler = createPetScheduler({
+      onFrame: (frame) => drawRef.current(frame.row, frame.col, frame.sparkle, frame.pose),
     });
-  }, [previewState, character, level, activityPreview]);
+    schedulerRef.current = scheduler;
+    const mq = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const syncEnv = () => scheduler.setEnvironment({ hidden: document.hidden, reducedMotion: Boolean(mq?.matches) });
+    syncEnv();
+    document.addEventListener("visibilitychange", syncEnv);
+    mq?.addEventListener("change", syncEnv);
+    const { activity, notice, state = "idle" } = selection.option;
+    prepareActivityProps(specRef.current, activity, () => scheduler.redraw());
+    scheduler.setState(state, specRef.current, {
+      activity, restartActivity: true, sparkle: state === "celebrating", retriggerBurst: true,
+    });
+    setBubble(null);
+    setNoticeVisible(Boolean(notice));
+    let noticeTimer: number | undefined;
+    if (notice) {
+      scheduler.setNoticeWave(3000);
+      noticeTimer = window.setTimeout(() => setNoticeVisible(false), 8000);
+    }
+    return () => {
+      clearTimeout(noticeTimer);
+      document.removeEventListener("visibilitychange", syncEnv);
+      mq?.removeEventListener("change", syncEnv);
+      scheduler.dispose();
+      schedulerRef.current = null;
+    };
+  }, [selection, character, level]);
 
   useEffect(() => {
     if (!bubblesEnabled) setBubble(null);
@@ -732,7 +765,15 @@ function PreviewStage({
     };
   }, [bubblesEnabled]);
 
-  const handleStageTap = (index = tapIndexRef.current) => {
+  const handleStageTap = (requestedIndex?: number) => {
+    const index = requestedIndex ?? tapIndexRef.current;
+    if (requestedIndex !== undefined) {
+      // An explicit tryout can interrupt even a notice or celebration. Canvas
+      // taps keep the desktop scheduler’s normal priority and rotation.
+      schedulerRef.current?.setNoticeWave(0);
+      schedulerRef.current?.setState(previewState, specRef.current, { activity });
+      setNoticeVisible(false);
+    }
     if (!schedulerRef.current?.triggerTapReaction(index)) return;
     tapIndexRef.current = nextTapIndex(index, specRef.current.tapClips?.length);
     if (!bubblesEnabled) return;
@@ -744,7 +785,8 @@ function PreviewStage({
     }, BUBBLE_DURATION_MS);
   };
 
-  const stateMeta = PET_STATES.find((item) => item.key === previewState) ?? PET_STATES[0]!;
+  const tapLabels = character.tapClips?.length ? character.tapClips.map(clip => clip.label) : DEFAULT_TAP_LABELS;
+  const visibleBubble = noticeVisible ? NOTICE_EXAMPLE : bubble;
 
   return (
     <div className="flex flex-1 flex-col gap-3">
@@ -752,13 +794,13 @@ function PreviewStage({
         className="relative grid min-h-[202px] flex-1 place-items-center rounded-[var(--radius-control)] border border-line bg-surface-2/60"
         data-testid="pet-preview-stage"
       >
-        {bubble && (
+        {visibleBubble && (
           <div
             role="status"
             data-testid="pet-stage-bubble"
             className="pointer-events-none absolute inset-x-2 top-2 z-10 mx-auto w-fit max-w-56 rounded-[var(--radius-small)] border border-line bg-raised px-2 py-1 text-center text-[11px] leading-4 text-ink shadow-sm"
           >
-            {bubble}
+            {visibleBubble}
           </div>
         )}
         <button
@@ -786,58 +828,44 @@ function PreviewStage({
             <span className="min-w-0 max-w-full whitespace-pre-wrap break-words text-sm font-semibold text-ink">{character.name}</span>
             <Badge tone="primary">Lv.{level} · {stageName}</Badge>
           </div>
-          <p className="mt-1 text-xs leading-5 text-ink-3">
-            当前试看：<span className="font-medium text-ink-2">{activityPreview ? ACTIVITIES[activityPreview.activity] : stateMeta.label}</span>{activityPreview ? "。" : " — " + stateMeta.hint + "。"}{character.tapClips?.length ? "点按宠物可轮换全部 " + character.tapClips.length + " 种互动动作。" : "点按宠物试看招手、小跳和左右张望。"}
+          <p aria-live="polite" data-testid="pet-preview-hint" className="mt-1 text-xs leading-5 text-ink-2">
+            <strong className="mr-2 text-ink">{option.label}</strong>{option.hint}
           </p>
         </div>
 
         <fieldset className="min-w-0 border-t border-line pt-2.5">
           <legend className="pr-2 text-xs font-semibold text-ink">动作预览</legend>
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2.5">
-            <span className="text-xs text-ink-2">状态</span>
-            <div role="radiogroup" aria-label="试看宠物状态" className="flex flex-wrap gap-1.5">
-              {PET_STATES.map(({ key, label }) => (
-                <Button
-                  key={key}
-                  size="sm"
-                  role="radio"
-                  aria-checked={selectedState === key}
-                  variant={selectedState === key ? "primary" : "outline"}
-                  onClick={() => select({ state: key })}
-                >
+            {PREVIEW_GROUPS.map(({ label, options }) => (
+              <Fragment key={label}>
+                <span id={`pet-preview-${label}`} className="text-xs text-ink-2">{label}</span>
+                <div role="group" aria-labelledby={`pet-preview-${label}`} className="flex flex-wrap gap-1.5">
+                  {options.map(item => (
+                    <Button
+                      key={item.label}
+                      size="sm"
+                      aria-pressed={option === item}
+                      variant={option === item ? "primary" : "outline"}
+                      onClick={() => select({ option: item })}
+                    >
+                      {item.label}
+                    </Button>
+                  ))}
+                </div>
+              </Fragment>
+            ))}
+            <span id="pet-preview-tap" className="text-xs text-ink-2">点一点</span>
+            <div role="group" aria-labelledby="pet-preview-tap" className="flex flex-wrap gap-1.5">
+              {tapLabels.map((label, index) => (
+                <Button key={label} size="sm" variant="outline" onClick={() => handleStageTap(index)}>
                   {label}
                 </Button>
               ))}
             </div>
-            <span id="pet-preview-daily-label" className="text-xs text-ink-2">日常动作</span>
-            <div role="group" aria-labelledby="pet-preview-daily-label" className="flex flex-wrap gap-1.5">
-              {(Object.keys(ACTIVITIES) as PetActivity[]).map((activity) => (
-                <Button
-                  key={activity}
-                  size="sm"
-                  aria-pressed={activityPreview?.activity === activity}
-                  variant={activityPreview?.activity === activity ? "primary" : "outline"}
-                  onClick={() => select({ activity })}
-                >
-                  {ACTIVITIES[activity]}
-                </Button>
-              ))}
-            </div>
-            {Boolean(character.tapClips?.length) && (
-              <>
-                <label htmlFor="pet-preview-interaction" className="text-xs text-ink-2">互动动作</label>
-                <select
-                  id="pet-preview-interaction"
-                  className="w-fit max-w-full rounded-[var(--radius-control)] border border-line bg-surface px-2 py-1 text-xs text-ink"
-                  value=""
-                  onChange={(event) => { if (event.target.value !== "") handleStageTap(Number(event.target.value)); }}
-                >
-                  <option value="">选择动作试看</option>
-                  {character.tapClips?.map((clip, index) => <option key={clip.row} value={index}>{clip.label}</option>)}
-                </select>
-              </>
-            )}
           </div>
+          <p className="mt-2.5 text-xs leading-5 text-ink-3">
+            提醒优先显示，结束后继续日常动作，闲时节奏可在「挂机小动作」里调。轻点桌面宠物也会轮流做「点一点」里的动作。
+          </p>
         </fieldset>
       </div>
     </div>
