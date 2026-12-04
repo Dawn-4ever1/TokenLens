@@ -785,11 +785,12 @@ function medianCutBuckets(entries, maxBuckets) {
 // Encodes an RGBA pixel buffer as a compact 8-bit indexed RGBA PNG (colorType=3)
 // with full 256-entry PLTE + tRNS alpha table so anti-aliased semi-transparent
 // edges remain silky smooth at ~4-5x smaller file size than 32-bit RGBA.
-export function encodeIndexedRgbaPng({ width, height, pixels }, maxColors = 256, pinnedHexes = []) {
+export function encodeIndexedRgbaPng({ width, height, pixels }, maxColors = 256, pinnedHexes = [], paletteHeight = height, accentBand) {
   const opaqueMap = new Map();
   const semiMap = new Map();
   const count = width * height;
-  for (let i = 0; i < count; i++) {
+  // Use the approved rows to lock the original palette when appending actions.
+  for (let i = 0; i < width * paletteHeight; i++) {
     const o = i * 4;
     const a = pixels[o + 3];
     if (a === 0) continue;
@@ -846,8 +847,17 @@ export function encodeIndexedRgbaPng({ width, height, pixels }, maxColors = 256,
     if (palette[i][3] === 255) opaqueIdx.push(i);
     else semiIdx.push(i);
   }
-  const cache = new Map();
-  const indices = Buffer.alloc(count);
+  // Local accent inks must not requantize any previously approved pixel.
+  const accentPool = [...opaqueIdx];
+  for (const hex of accentBand?.inks ?? []) {
+    accentPool.push(palette.length);
+    palette.push(hexToRgba(hex, 1).map(v => Math.round(v * 255)));
+  }
+  const accentStart = (accentBand?.y ?? height) * width;
+  const accentEnd = accentStart + (accentBand?.height ?? 0) * width;
+  const cache = new Map(), accentCache = new Map();
+  const expanded = palette.length > 256;
+  const indices = expanded ? new Uint16Array(count) : Buffer.alloc(count);
   for (let i = 0; i < count; i++) {
     const o = i * 4;
     const a = pixels[o + 3];
@@ -856,9 +866,11 @@ export function encodeIndexedRgbaPng({ width, height, pixels }, maxColors = 256,
     const g = pixels[o + 1];
     const b = pixels[o + 2];
     const key = (((r << 24) | (g << 16) | (b << 8) | a) >>> 0);
-    let idx = cache.get(key);
+    const accent = a === 255 && i >= accentStart && i < accentEnd;
+    const lookup = accent ? accentCache : cache;
+    let idx = lookup.get(key);
     if (idx === undefined) {
-      const pool = a === 255 ? opaqueIdx : (semiIdx.length ? semiIdx : opaqueIdx);
+      const pool = accent ? accentPool : a === 255 ? opaqueIdx : (semiIdx.length ? semiIdx : opaqueIdx);
       let best = pool[0] ?? 0;
       let bestDist = Infinity;
       for (let j = 0; j < pool.length; j++) {
@@ -876,9 +888,15 @@ export function encodeIndexedRgbaPng({ width, height, pixels }, maxColors = 256,
         }
       }
       idx = best;
-      cache.set(key, idx);
+      lookup.set(key, idx);
     }
     indices[i] = idx;
+  }
+
+  if (expanded) {
+    const rgba = Buffer.alloc(count * 4);
+    for (let i = 0; i < count; i++) rgba.set(palette[indices[i]], i * 4);
+    return encodeRgbaPng({width, height, pixels: rgba});
   }
 
   // Filter 0 (None) compresses best for indexed palettes; test None and Sub/Up per row.

@@ -3,8 +3,8 @@
   "displayName": "DeepSeek 小鲸鱼",
   "description": "致敬 DeepSeek 标志性翘尾微笑蓝鲸形象，平滑曲线绘制，游动摆尾、抱终端工作。",
   "spriteVersionNumber": 2,
-  "spritesheetPath": "spritesheet.png",
-  "rows": 20,
+  "spritesheetPath": "spritesheet.webp",
+  "rows": 27,
   "cellWidth": 120,
   "cellHeight": 130,
   "tokenlens": {
@@ -65,6 +65,62 @@
         "loop": "once"
       }
     },
+    "tapClips": [
+      {
+        "label": "招手",
+        "row": 3,
+        "frames": 8,
+        "fps": 9
+      },
+      {
+        "label": "喷水花",
+        "row": 20,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "小跳",
+        "row": 4,
+        "frames": 8,
+        "fps": 10
+      },
+      {
+        "label": "吐泡泡",
+        "row": 21,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "摆尾拍水",
+        "row": 22,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "开心摇摆",
+        "row": 23,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "左右张望",
+        "row": 24,
+        "frames": 6,
+        "fps": 10
+      },
+      {
+        "label": "翻个跟头",
+        "row": 25,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "害羞",
+        "row": 26,
+        "frames": 8,
+        "fps": 6
+      }
+    ],
     "pixelArt": false,
     "anchors": {
       "hatY": 78,

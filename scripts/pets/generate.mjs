@@ -22,9 +22,9 @@ for (const character of characters) {
   mkdirSync(destination, { recursive: true });
 
   if (character.customRenderer) {
-    const { manifest, spritesheetPng, contactPng, statesPng } = character.customRenderer();
+    const { manifest, spritesheet, contactPng, statesPng } = character.customRenderer();
     writeFileSync(join(destination, "pet.json"), JSON.stringify(manifest, null, 2) + "\n");
-    writeFileSync(join(destination, manifest.spritesheetPath), spritesheetPng);
+    writeFileSync(join(destination, manifest.spritesheetPath), spritesheet);
     if (values.previews) {
       mkdirSync(values.previews, { recursive: true });
       writeFileSync(join(values.previews, `${id}-contact.png`), contactPng);

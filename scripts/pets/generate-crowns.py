@@ -36,6 +36,16 @@ GUGU_ACTIVITY_CROWNS = {
     19: (2, [(97, 16), (96, 16), (97, 16), (97, 16), (96, 16), (96, 16)]),  # yawn
 }
 
+# Local scalp contacts (x, y, tilt) in the photographed interaction poses.
+GUGU_TAP_CROWNS = {
+    20: [(96, 16, 0), (97, 16, 0), (95, 16, 0), (96, 16, 0), (96, 16, 0), (96, 16, 0), (97, 16, 0), (96, 16, 0)],
+    21: [(96, 16, 0), (95, 16, 0), (96, 17, 0), (96, 17, 0), (94, 17, 0), (94, 17, 0), (95, 16, 0), (96, 16, 0)],
+    22: [(96, 16, 0), (96, 17, 0), (95, 17, 0), (96, 21, 0), (98, 14, 0), (96, 21, 0), (95, 17, 0), (96, 16, 0)],
+    23: [(96, 16, 0), (97, 16, 0), (93, 22, -18), (98, 17, 0), (96, 22, 13), (98, 17, 0), (97, 16, 0), (96, 16, 0)],
+    25: [(96, 16, 0), (96, 16, 0), (96, 16, 0), (96, 16, 0), (96, 16, 0), (96, 16, 0), (96, 16, 0), (96, 16, 0)],
+    26: [(96, 16, 0), (96, 17, 0), (96, 30, 0), (92, 54, 0), (92, 54, 0), (92, 54, 0), (96, 30, 0), (96, 16, 0)],
+}
+
 # Different cel/source art, same warm gold palette. Clawd stays on its native
 # pixel grid; the other crowns use higher-resolution linework.
 STYLE = {
@@ -136,6 +146,9 @@ def clawd_activity_anchor(frame):
 
 
 def position(frame, character, row, col, guides):
+    if character == "gugu-gaga" and row in GUGU_TAP_CROWNS:
+        x, y, tilt = GUGU_TAP_CROWNS[row][col]
+        return x, y, radians(tilt)
     if character == "gugu-gaga" and row in GUGU_ACTIVITY_CROWNS:
         tilt, contacts = GUGU_ACTIVITY_CROWNS[row]
         x, y = contacts[col]
@@ -230,6 +243,9 @@ def bake(manifest, output, guides, anchors_only=False):
                 frame_counts[offset] = min(remaining, columns)
                 remaining -= columns
                 offset += 1
+    for clip in config["tokenlens"].get("tapClips", []):
+        if character in ("lensy", "deepseek-whale") and clip["row"] >= 20:
+            frame_counts[clip["row"]] = clip["frames"]
     for row in range(rows):
         for col in range(frame_counts[row]):
             rect = (col*cw, row*ch, (col+1)*cw, (row+1)*ch)

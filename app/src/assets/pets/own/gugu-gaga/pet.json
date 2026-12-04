@@ -6,7 +6,7 @@
   "cellWidth": 192,
   "cellHeight": 208,
   "tokenlens": {
-    "frameCounts": [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8, 6, 8, 6, 6, 6, 8, 6, 6, 6],
+    "frameCounts": [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8, 6, 8, 6, 6, 6, 8, 6, 6, 6, 8, 8, 8, 8, 6, 8, 8],
     "sleepRow": 11,
     "activities": {
       "sleep": {
@@ -63,7 +63,63 @@
         "fps": 3,
         "loop": "once"
       }
-    }
+    },
+    "tapClips": [
+      {
+        "label": "招手",
+        "row": 3,
+        "frames": 4,
+        "fps": 9
+      },
+      {
+        "label": "拍手",
+        "row": 20,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "小跳",
+        "row": 4,
+        "frames": 5,
+        "fps": 10
+      },
+      {
+        "label": "躲猫猫",
+        "row": 21,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "要抱抱",
+        "row": 22,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "扭屁股跳舞",
+        "row": 23,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "左右张望",
+        "row": 24,
+        "frames": 6,
+        "fps": 10
+      },
+      {
+        "label": "飞吻",
+        "row": 25,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "摔个屁股墩",
+        "row": 26,
+        "frames": 8,
+        "fps": 6
+      }
+    ]
   },
-  "rows": 20
+  "rows": 27
 }

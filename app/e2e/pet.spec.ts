@@ -293,18 +293,17 @@ test("pet.html handles tap bubble rotation, hover 300ms card + v2 gaze, drag, db
   await expect(bubble).toContainText("含缓存");
 
   await canvas.click({ position: { x: 68, y: 115 } });
-  await expect(root).toHaveAttribute("data-row", "4");
+  await expect(root).toHaveAttribute("data-row", "20");
   await expect(bubble).toContainText("Lv.3");
   await expect(bubble).toContainText("6 天");
 
   await canvas.click({ position: { x: 68, y: 115 } });
-  await expect(root).toHaveAttribute("data-row", "10");
+  await expect(root).toHaveAttribute("data-row", "4");
   await expect(bubble).toContainText("Claude");
   await expect(bubble).toContainText("64%");
-  await expect.poll(() => root.getAttribute("data-row"), { intervals: [25] }).toBe("9");
   await expect(root).toHaveAttribute("data-row", "0");
   await canvas.click({ position: { x: 68, y: 115 } });
-  await expect(root).toHaveAttribute("data-row", "3");
+  await expect(root).toHaveAttribute("data-row", "21");
   await expect(bubble).toContainText("18.4M");
 
   // Drag > 4 px left triggers running-left (row 2) and startDragging call.
@@ -340,11 +339,11 @@ test("pet.html respects prefers-reduced-motion with zero pending timers", async 
   expect(stats?.pendingTimers).toBe(0);
 });
 
-test("pet.html plays all three reactions with bubbles disabled", async ({ page }) => {
+test("pet.html cycles all nine Lensy reactions with bubbles disabled", async ({ page }) => {
   await page.goto("/pet.html?state=idle&bubbles=0&hoverCard=0&character=lensy");
   const root = page.locator("#pet-root");
   const canvas = page.locator("#pet-canvas");
-  for (const row of ["3", "4", "10", "3"]) {
+  for (const row of ["3", "20", "4", "21", "22", "23", "24", "25", "26", "3"]) {
     await canvas.click({ position: { x: 68, y: 115 } });
     await expect(root).toHaveAttribute("data-row", row);
     await expect(page.locator("#pet-bubble")).toBeHidden();
@@ -445,11 +444,10 @@ test("dashboard centers the painted sprite and plays the tap cycle with bubbles 
   await tap.focus();
   await tap.press("Enter");
   await expect(canvas).toHaveAttribute("data-preview-row", "3");
-  await tap.click();
-  await expect(canvas).toHaveAttribute("data-preview-row", "4");
-  await tap.click();
-  await expect(canvas).toHaveAttribute("data-preview-row", "10");
-  await expect.poll(() => canvas.getAttribute("data-preview-row"), { intervals: [25] }).toBe("9");
+  for (const row of [20, 4, 21, 22, 23, 24, 25, 26]) {
+    await tap.click();
+    await expect(canvas).toHaveAttribute("data-preview-row", String(row));
+  }
   await expect(canvas).toHaveAttribute("data-preview-row", "14");
   await tap.click();
   await expect(canvas).toHaveAttribute("data-preview-row", "3");
@@ -591,7 +589,7 @@ test("Clawd cycles through nine real clips on desktop and previews a named move"
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "32");
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "33");
   await page.locator('[data-pet-character="lensy"]').click();
-  await expect(taps.getByRole("button")).toHaveText(["招手", "小跳", "左右张望"]);
+  await expect(taps.getByRole("button")).toHaveText(lensyTapLabels);
   await page.getByRole("button", { name: "点一下试看宠物反应" }).click();
   await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", "3");
 });
@@ -683,6 +681,8 @@ const previewHints: Record<string, string> = {
   "暂停": "后台采集暂停时，会显示暂停标记。",
 };
 
+const lensyTapLabels = ["招手", "咔嚓拍照", "小跳", "害羞捂眼", "对焦", "开心摇摆", "左右张望", "转个圈", "晕头转向"];
+
 for (const character of ["clawd", "lensy"] as const) {
   test(`dashboard previews each trigger, notice and tap for ${character}`, async ({ page }) => {
     await openDashboardPet(page);
@@ -696,7 +696,7 @@ for (const character of ["clawd", "lensy"] as const) {
 
     const tapLabels = character === "clawd"
       ? ["挥手", "开心摇摆", "小跳", "捂脸", "四处张望", "霹雳舞", "晕头转向", "欢呼", "盘腿冥想"]
-      : ["招手", "小跳", "左右张望"];
+      : lensyTapLabels;
     const groups = [
       ["干活时", ["办公", "专注办公"]],
       ["闲下来", ["伸懒腰", "坐下", "东张西望", "喝水", "吃饭", "玩一会儿"]],
@@ -751,7 +751,7 @@ for (const character of ["clawd", "lensy"] as const) {
       await expect(canvas).toHaveAttribute("data-preview-col", "0");
     }
     // Named tryouts can interrupt a celebration, but never become a selection.
-    const rows = character === "clawd" ? [12, 15, 20, 23, 28, 32, 37, 43, 46] : [3, 4, 10];
+    const rows = character === "clawd" ? [12, 15, 20, 23, 28, 32, 37, 43, 46] : [3, 20, 4, 21, 22, 23, 24, 25, 26];
     for (const [i, name] of tapLabels.entries()) {
       await click(name);
       await expect(canvas).toHaveAttribute("data-preview-row", String(rows[i]));
@@ -798,3 +798,20 @@ test("growth decorations toggle live at levels 2–5, leaving the base sprite an
   }
   expect(looks.size).toBe(4);
 });
+
+for (const [id, labels, rows] of [
+  ["deepseek-whale", ["招手", "喷水花", "小跳", "吐泡泡", "摆尾拍水", "开心摇摆", "左右张望", "翻个跟头", "害羞"], [3,20,4,21,22,23,24,25,26]],
+  ["gugu-gaga", ["招手", "拍手", "小跳", "躲猫猫", "要抱抱", "扭屁股跳舞", "左右张望", "飞吻", "摔个屁股墩"], [3,20,4,21,22,23,24,25,26]],
+  ["codex", ["招手", "小跳", "眯眼笑"], [3,4,8]],
+] as const) {
+  test(`dashboard taps show and play the named actions for ${id}`, async ({ page }) => {
+    await openDashboardPet(page);
+    await page.locator(`[data-pet-character="${id}"]`).click();
+    const taps = page.getByRole("group", { name: "点一点", exact: true });
+    await expect(taps.getByRole("button")).toHaveText([...labels]);
+    for (const [i, label] of labels.entries()) {
+      await taps.getByRole("button", { name: label, exact: true }).click();
+      await expect(page.getByTestId("pet-preview-canvas")).toHaveAttribute("data-preview-row", String(rows[i]));
+    }
+  });
+}

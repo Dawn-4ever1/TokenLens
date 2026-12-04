@@ -1,6 +1,6 @@
 # Pixel pets
 
-Run from the repository root with Node ≥ 20 (no install step):
+Run from the repository root with Node ≥ 20. Whale art generation uses the libwebp CLI tools `cwebp` and `dwebp` on PATH (encoding and test decoding).
 
 ```sh
 node scripts/pets/generate.mjs
@@ -24,8 +24,7 @@ idle, wave, jump, failed, waiting, working, review, sleeping.
 `deepseek-whale` (`scripts/pets/characters/deepseek-whale.mjs`, rasterizer
 `scripts/pets/deepseek-whale-raster.mjs`, standalone CLI
 `scripts/pets/generate-deepseek-whale.mjs`) renders a smooth anti-aliased
-120×130-per-cell (960×2600 sheet, 8-bit indexed RGBA PNG with full `PLTE` +
-`tRNS` alpha table, `tokenlens.pixelArt: false`) animated tribute redraw of the
+120×130-per-cell (960×3510 sheet, lossless RGBA WebP, `tokenlens.pixelArt: false`) animated tribute redraw of the
 official DeepSeek blue whale mark:
 
 - **Primary GitHub reference**: `https://github.com/deepseek-ai/DeepSeek-V2/blob/main/figures/logo.svg`
@@ -83,8 +82,7 @@ Clawd appends nine tap clips after the twelve standard rows. Each clip records t
 ### TokenLens activity art
 
 Lensy and the whale use their original rigs for rows 11–19. Row 11 contains
-eight breathing frames for existing sleep playback. Both manifests declare 20
-rows. The Clawd importer runs `generate-clawd-activities.mjs` after assembling
+eight breathing frames for existing sleep playback. The original activities occupy the first 20 rows. The Clawd importer runs `generate-clawd-activities.mjs` after assembling
 the 51 signed-source rows. For a local redraw, use the bundled pixels as input:
 
 ```sh
@@ -104,6 +102,22 @@ rows are transparent in both atlases. The shared prop artwork is in
 Review PNGs contain every frame in playback order, with the base sequence
 above the crowned sequence. The light/dark sheets show 96×104 cells. The
 looping lossless WebPs show ordinary and crowned versions side by side.
+
+### Tap art
+
+Lensy, DeepSeek whale and Gugu each use 27 rows. The nine tap clips reference
+rows 3, 20, 4, 21, 22, 23, 24, 25 and 26 in that order. Row 24 holds the old
+left and right gazes (row 10 then row 9, column 4) for three exposures each at
+10 fps. The last two cells are transparent. The other new clips use eight
+frames at 6 fps. The procedural pets quantize against the palette of their
+approved first 20 rows. A local pink palette is enabled only in each shy row.
+The whale uses lossless WebP to hold the full legacy 256 colors plus these inks. Regenerate the two sheets with their standalone CLIs,
+then run both crown passes for the changed pets:
+
+```sh
+python3 scripts/pets/generate-crowns.py --pet lensy --pet deepseek-whale --pet gugu-gaga
+python3 scripts/pets/generate-crowns.py --anchors-only --pet lensy --pet deepseek-whale --pet gugu-gaga
+```
 
 ### Level 5 crowns
 

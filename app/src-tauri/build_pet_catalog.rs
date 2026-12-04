@@ -278,7 +278,7 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                         .ok_or_else(|| invalid("missing tap clip row"))?;
                     let frames = clip["frames"].as_u64().unwrap_or(0);
                     let fps = clip["fps"].as_u64().unwrap_or(0);
-                    if row < 12
+                    if (row < 12 && row != 3 && row != 4)
                         || !(1..=240).contains(&frames)
                         || !(1..=24).contains(&fps)
                         || row.saturating_add(frames.div_ceil(columns)) > rows

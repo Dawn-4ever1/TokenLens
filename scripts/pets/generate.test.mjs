@@ -1,3 +1,4 @@
+import { decodeAtlas } from "./webp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -18,7 +19,6 @@ const paths = {
   "own/lensy": ["小镜", LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT],
   "official/deepseek-whale": ["DeepSeek 小鲸鱼", WHALE_CELL_WIDTH, WHALE_CELL_HEIGHT],
 };
-const files = ["pet.json", "spritesheet.png"];
 const root = mkdtempSync(join(tmpdir(), "tokenlens-pets-"));
 
 before(() => {
@@ -91,10 +91,11 @@ function rgbaCells(png, counts, cellWidth, cellHeight) {
 
 for (const [path, [displayName, cellWidth, cellHeight]] of Object.entries(paths)) {
   const id = path.split("/").at(-1);
+  const files = ["pet.json", id === "deepseek-whale" ? "spritesheet.webp" : "spritesheet.png"];
   test(`${id}: manifest, 88 standard cells and nine activity rows`, () => {
     const bytes = files.map((name) => generated(`${path}/${name}`));
     const manifest = JSON.parse(bytes[0]);
-    const atlas = decodeRgbaPng(bytes[1]);
+    const atlas = decodeAtlas(bytes[1]);
     assert.equal(manifest.id, id);
     assert.equal(manifest.displayName, displayName);
     assert.ok(manifest.description.trim());
@@ -110,9 +111,10 @@ for (const [path, [displayName, cellWidth, cellHeight]] of Object.entries(paths)
       owner: "Hangzhou DeepSeek Artificial Intelligence Co., Ltd.", product: "DeepSeek", kind: "tribute",
     });
     else assert.equal(manifest.tokenlens.attribution, undefined);
-    assert.equal(manifest.rows, 20);
+    assert.equal(manifest.rows, 27);
     const counts = Array(manifest.rows).fill(8);
     for (const {row, frames} of Object.values(manifest.tokenlens.activities)) counts[row] = frames;
+    for (const {row, frames} of manifest.tokenlens.tapClips) counts[row] = frames;
     const frames = rgbaCells(atlas, counts, cellWidth, cellHeight);
     assert.equal(new Set(frames.slice(9, 11).flat().map((frame) => frame.toString("hex"))).size, 16);
     const sleepFrames = frames[11];
@@ -123,7 +125,7 @@ for (const [path, [displayName, cellWidth, cellHeight]] of Object.entries(paths)
     // same image data differently without failing the stale-art check.
     const shipped = files.map((name) => readFileSync(new URL(`${path}/${name}`, bundled)));
     assert.deepEqual(JSON.parse(shipped[0]), manifest);
-    assert.deepEqual(decodeRgbaPng(shipped[1]), atlas);
+    assert.deepEqual(decodeAtlas(shipped[1]), atlas);
   });
 
   test(`${id}: half-size contact sheet and light/dark state strip`, () => {

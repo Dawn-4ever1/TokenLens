@@ -1357,6 +1357,7 @@ mod tests {
             rows: 9,
             v2: false,
             sleep: false,
+            tap_clips: &[],
             ..atlas
         };
         assert_eq!(motion(State::Sleeping, v1).row, 0);
@@ -1367,6 +1368,38 @@ mod tests {
             Some((Frame(8, 0), Duration::from_millis(125)))
         );
         assert_eq!(fallback.frame_at(Duration::from_secs(1), v1), None);
+    }
+
+    #[test]
+    fn authored_taps_and_idle_play_share_the_nine_sequences() {
+        for c in catalog()
+            .iter()
+            .filter(|c| matches!(c.id, "lensy" | "deepseek-whale" | "gugu-gaga"))
+        {
+            let a = c.atlas;
+            assert_eq!(a.tap_clips.len(), 9);
+            for (index, row) in [3, 20, 4, 21, 22, 23, 24, 25, 26, 3]
+                .into_iter()
+                .enumerate()
+            {
+                let tap = TapMotion::for_tap(index, a);
+                let (clip, _) = a.action(Activity::Play, index);
+                assert_eq!(clip.clip.row, row);
+                let tick = (1000 + clip.clip.fps / 2) / clip.clip.fps;
+                for col in 0..clip.clip.frames {
+                    assert_eq!(
+                        tap.frame_at(Duration::from_millis(tick * col as u64), a)
+                            .unwrap()
+                            .0,
+                        Frame(row, col)
+                    );
+                }
+                assert!(
+                    tap.frame_at(Duration::from_millis(tick * clip.clip.frames as u64), a)
+                        .is_none()
+                );
+            }
+        }
     }
 
     #[test]

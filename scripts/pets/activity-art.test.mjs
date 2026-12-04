@@ -1,3 +1,4 @@
+import { decodeAtlas } from "./webp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,8 +11,8 @@ import { decodeRgbaPng } from "./deepseek-whale-raster.mjs";
 
 const bundled = fileURLToPath(new URL("../../app/src/assets/pets/", import.meta.url));
 const budgets = {
-  "own/lensy": [184575, 638376],
-  "official/deepseek-whale": [154732, 549352],
+  "own/lensy": [292966, 1042286],
+  "official/deepseek-whale": [229107, 835455],
   "official/clawd": [17661, 31361],
 };
 const names = ["sleep", "work", "focus", "sit", "lie", "eat", "drink", "stretch", "yawn"];
@@ -34,14 +35,25 @@ for (const [path, sizes] of Object.entries(budgets)) {
     const clawd = cfg.id === "clawd";
     const { activities } = cfg.tokenlens;
     const { cellWidth: w, cellHeight: h } = cfg;
-    const [normal, crown] = ["spritesheet.png", "crown.png"].map((file, index) => {
+    const [normal, crown] = [cfg.spritesheetPath, "crown.png"].map((file, index) => {
       const png = readFileSync(join(folder, file));
-      assert.ok(png.length <= 2 * sizes[index], `${file}: ${png.length} bytes`);
-      const img = decodeRgbaPng(png);
+      assert.ok(png.length <= (clawd ? 2 : 1.6) * sizes[index], `${file}: ${png.length} bytes`);
+      const img = decodeAtlas(png);
       assert.deepEqual([img.width, img.height], [w * 8, h * cfg.rows]);
       return img;
     });
-    assert.equal(cfg.rows, clawd ? 59 : 20);
+    assert.equal(cfg.rows, clawd ? 59 : 27);
+    if (!clawd) {
+      const clips = cfg.tokenlens.tapClips;
+      assert.deepEqual(clips.map(c => c.row), [3,20,4,21,22,23,24,25,26]);
+      for (const atlas of [normal, crown]) {
+        for (let col = 0; col < 8; col++) {
+          const glance = tile(atlas, 24, col, w, h);
+          if (col < 6) assert.deepEqual(glance, tile(atlas, col < 3 ? 10 : 9, 4, w, h));
+          else assert.ok(glance.every(byte => byte === 0));
+        }
+      }
+    }
     assert.equal(cfg.tokenlens.sleepRow, 11);
     assert.deepEqual(Object.keys(activities).sort(), [...names].sort());
     let next = clawd ? 51 : 11;
@@ -116,5 +128,32 @@ test("Clawd regeneration from its original rows is idempotent and keeps all nine
     );
   } finally {
     rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("tap redraws preserve approved rows and expose pink cheeks in both sheets", () => {
+  for (const [pet, edited, shy, digest] of [
+    ["own/lensy", [20, 21, 23], 21, "054a26571452b0045c12c7ac3bceca25d1630f8e0780541217b30796a17f4068"],
+    ["official/deepseek-whale", [22, 26], 26, "a9f035309b9bc3bbf691b13e959952f31bc430fa3d97148c86d3706b97b2d82c"],
+  ]) {
+    const dir = join(bundled, pet);
+    const cfg = JSON.parse(readFileSync(join(dir, "pet.json")));
+    for (const name of [cfg.spritesheetPath, "crown.png"]) {
+      const sheet = decodeAtlas(readFileSync(join(dir, name)));
+      const cell = tile(sheet, shy, 3, cfg.cellWidth, cfg.cellHeight);
+      let pink = 0;
+      for (let i = 0; i < cell.length; i += 4) {
+        if (cell[i] > 225 && cell[i+1] < 160 && cell[i+2] > cell[i+1]+20 && cell[i+3] === 255) pink++;
+      }
+      assert.ok(pink >= 45, `${pet}/${name}: missing blush in the held pose`);
+      if (name === cfg.spritesheetPath) {
+        const hash = createHash("sha256");
+        const stride = sheet.width * cfg.cellHeight * 4;
+        for (let r = 0; r < cfg.rows; r++) {
+          if (!edited.includes(r)) hash.update(sheet.pixels.subarray(r * stride, (r + 1) * stride));
+        }
+        assert.equal(hash.digest("hex"), digest);
+      }
+    }
   }
 });

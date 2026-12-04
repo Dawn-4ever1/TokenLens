@@ -4,7 +4,7 @@
   "description": "TokenLens 的原创小伙伴，眨着一只暖橙色镜头眼。",
   "spriteVersionNumber": 2,
   "spritesheetPath": "spritesheet.png",
-  "rows": 20,
+  "rows": 27,
   "cellWidth": 120,
   "cellHeight": 130,
   "tokenlens": {
@@ -65,6 +65,62 @@
         "loop": "once"
       }
     },
+    "tapClips": [
+      {
+        "label": "招手",
+        "row": 3,
+        "frames": 8,
+        "fps": 9
+      },
+      {
+        "label": "咔嚓拍照",
+        "row": 20,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "小跳",
+        "row": 4,
+        "frames": 8,
+        "fps": 10
+      },
+      {
+        "label": "害羞捂眼",
+        "row": 21,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "对焦",
+        "row": 22,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "开心摇摆",
+        "row": 23,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "左右张望",
+        "row": 24,
+        "frames": 6,
+        "fps": 10
+      },
+      {
+        "label": "转个圈",
+        "row": 25,
+        "frames": 8,
+        "fps": 6
+      },
+      {
+        "label": "晕头转向",
+        "row": 26,
+        "frames": 8,
+        "fps": 6
+      }
+    ],
     "pixelArt": false,
     "anchors": {
       "hatY": 52,

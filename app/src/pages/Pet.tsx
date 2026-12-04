@@ -80,6 +80,7 @@ const PREVIEW_GROUPS: { label: string; options: PreviewOption[] }[] = [
   ] },
 ];
 
+const CODEY_TAP_LABELS = ["招手", "小跳", "眯眼笑"];
 const DEFAULT_TAP_LABELS = ["招手", "小跳", "左右张望"];
 const NOTICE_EXAMPLE = "Claude Code 做完了";
 
@@ -785,7 +786,7 @@ function PreviewStage({
     }, BUBBLE_DURATION_MS);
   };
 
-  const tapLabels = character.tapClips?.length ? character.tapClips.map(clip => clip.label) : DEFAULT_TAP_LABELS;
+  const tapLabels = character.tapClips?.length ? character.tapClips.map(clip => clip.label) : character.id === "codex" ? CODEY_TAP_LABELS : DEFAULT_TAP_LABELS;
   const visibleBubble = noticeVisible ? NOTICE_EXAMPLE : bubble;
 
   return (

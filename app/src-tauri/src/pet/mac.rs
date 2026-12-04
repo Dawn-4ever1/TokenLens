@@ -1237,16 +1237,22 @@ mod tests {
         data.snapshot.bubbles = false;
         for (frame, millis) in [
             (Frame(3, 0), 888),
+            (Frame(20, 0), 1336),
             (Frame(4, 0), 800),
-            (Frame(10, 4), 600),
+            (Frame(21, 0), 1336),
+            (Frame(22, 0), 1336),
+            (Frame(23, 0), 1336),
+            (Frame(24, 0), 600),
+            (Frame(25, 0), 1336),
+            (Frame(26, 0), 1336),
             (Frame(3, 0), 888),
         ] {
             data.tap(now);
             data.advance(now, bounds);
             assert_eq!(data.frame, frame);
-            if frame.0 == 10 {
+            if frame.0 == 24 {
                 data.advance(now + Duration::from_millis(300), bounds);
-                assert_eq!(data.frame, Frame(9, 4));
+                assert_eq!(data.frame, Frame(24, 3));
             }
             let end = now + Duration::from_millis(millis);
             assert!(data.advance(end, bounds).unwrap() >= end + Duration::from_secs(8));

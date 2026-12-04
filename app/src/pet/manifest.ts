@@ -193,7 +193,7 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
       const columns = raw.columns || 8;
       const rows = raw.rows || (version === 2 ? (hasSleepRow ? 12 : 11) : 9);
       const tapClips = raw.tokenlens?.tapClips?.filter(({ label, row, frames, fps }) =>
-        typeof label === "string" && label.length > 0 && Number.isInteger(row) && row >= 12 &&
+        typeof label === "string" && label.length > 0 && Number.isInteger(row) && (row === 3 || row === 4 || row >= 12) &&
         Number.isInteger(frames) && frames > 0 && frames <= 240 &&
         row + Math.ceil(frames / columns) <= rows && Number.isInteger(fps) && fps >= 1 && fps <= 24,
       );

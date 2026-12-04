@@ -1,3 +1,5 @@
+import { losslessWebp } from "../webp.mjs";
+import { glanceRow, tapClips, tapFrameCount } from "../tap-art.mjs";
 import {
   ACTIVITIES, bowl, breath, cup, cushion, laptop, pen, pillow, quilt, reach, scoop, sip, sleepBreath, spoon, tide, yawn,
 } from "../activity-art.mjs";
@@ -36,7 +38,7 @@ import {
 export const WHALE_CELL_WIDTH = 120;
 export const WHALE_CELL_HEIGHT = 130;
 export const WHALE_COLUMNS = 8;
-export const WHALE_ROWS = 20;
+export const WHALE_ROWS = 27;
 
 export const WHALE_PROVENANCE = {
   primaryReference: "https://github.com/deepseek-ai/DeepSeek-V2/blob/main/figures/logo.svg",
@@ -124,6 +126,61 @@ const BASE_LOWER_SHADE = parseSvgPath(
   "C39.2 42.5 23.0 43.2 12.2 40.2C6.4 38.2 3.8 34.4 3.0 30.0Z",
   12,
 )[0];
+
+// Trace from the narrow notch where the peduncle meets the back, around the
+// two flukes, and down to the lower tail root. The rest is the original body.
+// Matching cubic anchors interpolate the silhouette, never just the outline.
+const tailStart = [40.647, 15.9441];
+const tailRest = [
+  [41.5,16.4,41.6,14.8,42.04,13.67], [42.3,12.4,36.3,10,37.43,4.97],
+  [37.5,2.6,38.1,.6,39.25,.01], [40.4,.1,39.6,2.4,42.89,4.16],
+  [44.4,4.9,45.5,6.2,45.81,7.79], [48.9,4.1,51.5,7.8,54.41,4.02],
+  [56.5,1.8,56.6,4.2,56.19,4.85], [55.6,11.9,51.7,14,47.67,14.19],
+  [47.2,14.24,47.12,14.4,47.13,14.8],
+];
+const tailRaised = [
+  [43,15.2,43.8,11,44,8], [42.2,6,39.5,2.1,40,.2],
+  [40.2,-2.6,41.4,-6.4,43.3,-9], [43.8,-9.4,44.2,-7.6,45,-6],
+  [47,-3.4,48,-2,48.3,.4], [49.8,-2.8,54.4,-4.6,55.8,-7.2],
+  [57,-8.3,57,-5.6,56.9,-4.2], [57.6,1.2,53.3,5.8,50.7,7.7],
+  [49.7,10.2,49.2,13.8,47.13,14.8],
+];
+const tailImpact = [
+  [44,17.5,46.5,23.2,49.3,26], [50,23.5,48.8,19.9,50.4,18.9],
+  [51,18.5,52,20.6,53.2,21.5], [55.8,23.8,56.4,26,56,28.2],
+  [56,29.6,55.5,30.4,54.7,31], [56,31.9,58.3,32.5,59.2,32.1],
+  [60.6,31.4,60.5,32.9,59.5,34.3], [56.4,37.7,51.2,35.4,49,32.3],
+  [46,30.2,44.4,25.1,44.6,23.5],
+];
+const tailCurled = [
+  [43,16.6,47.1,13.2,47.8,10.9], [45.2,10.3,42.4,9.5,41.6,7],
+  [40.8,5.2,41.6,2.5,42.4,1.5], [43.2,2,43.7,3.7,45,4.3],
+  [46.8,5,48.6,6.4,49.6,8.1], [50,6.3,53,4.4,54.6,2.5],
+  [55.6,.9,56.4,2.7,56.3,4.5], [57.2,9.5,54.2,13.4,51.3,14.5],
+  [50.5,16.6,49.3,20.4,47.13,21],
+];
+const backJoin = BASE_OUTER.findIndex(([x,y]) => Math.abs(x - tailStart[0]) < .001 && Math.abs(y - tailStart[1]) < .001);
+const bellyJoin = BASE_OUTER.findIndex(([x,y]) => Math.abs(x - 39.1907) < .001 && Math.abs(y - 33.1733) < .001);
+const trunk = BASE_OUTER.slice(backJoin, bellyJoin + 1);
+const tuckedFin = parseSvgPath(
+  "M-2.7 1.5 C-5.8 -2.6 -4.4 -10 -.8 -14.4 C.8 -16.4 3.7 -17.3 5.1 -16.7 " +
+  "C6.5 -16 5.3 -13.2 5.1 -11.4 C4.9 -6.4 3.4 -.5 1.2 1.6 C-.3 2.6 -1.6 2.5 -2.7 1.5Z",
+  12,
+)[0];
+
+function posedTail(target, t) {
+  const curves = target.map((segment, i) => segment.map((value, j) => tailRest[i][j] + (value - tailRest[i][j]) * t));
+  let from = tailStart;
+  const tail = [];
+  for (const seg of curves) {
+    tail.push(...sampleCubicCurve(...from, ...seg, 12).slice(1));
+    from = seg.slice(4);
+  }
+  // The last handle bends the broad underside back into the belly instead of
+  // pulling the lower fork into a thin strap at impact.
+  const root = sampleCubicCurve(39.1907,33.1733, 43,29.2, from[0]-1,from[1]+5, ...from, 16);
+  return [...trunk, ...root.slice(1), ...tail.reverse().slice(1)];
+}
 
 // ---------- Math & skeletal articulation ----------
 
@@ -790,7 +847,7 @@ function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
       lip: "#2741B8",
     };
 
-  const outerPts = rig.poly(BASE_OUTER);
+  const outerPts = rig.poly(pose.flukes ? posedTail(pose.flukes, pose.flex) : BASE_OUTER);
   const smilePts = rig.poly(BASE_SMILE);
   const domeSheenPts = rig.poly(BASE_DOME_SHEEN);
   const tailSheenPts = rig.poly(BASE_TAIL_SHEEN);
@@ -816,8 +873,10 @@ function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
   // Soft glossy sheen along forehead dome & upturned split tail flukes.
   if (!exhausted) {
     canvas.fill(domeSheenPts, solid("#92ACFF", 0.56), bodyMask);
-    canvas.fill(tailSheenPts, solid("#9EB5FF", 0.48), bodyMask);
-    canvas.fill(tailRightSheenPts, solid("#92ACFF", 0.42), bodyMask);
+    if (!pose.flukes) {
+      canvas.fill(tailSheenPts, solid("#9EB5FF", 0.48), bodyMask);
+      canvas.fill(tailRightSheenPts, solid("#92ACFF", 0.42), bodyMask);
+    }
   }
 
   // 3. Iconic sweeping open smile / lower-left jaw-belly cavity (luminous ice-white fill
@@ -853,6 +912,7 @@ function renderWhaleFrame(pose, W = WHALE_CELL_WIDTH, H = WHALE_CELL_HEIGHT) {
     drawWorkConsole(canvas, W, H, pose);
   }
 
+  if (whaleTapRows.some(([state]) => state === pose.state)) drawWhaleTap(canvas, rig, pose, colors, W/120);
   if (ACTIVITIES[pose.state]) drawActivity(canvas, rig, pose, colors, W/120);
 
   // 7. State-specific dynamic effects (water bubbles, spout, sparkles, sleep bubble).
@@ -933,6 +993,103 @@ function gazePose(idx) {
     dy: gy * 2.1,
     face: "open",
   };
+}
+
+const whaleTapNames = ["喷水花", "吐泡泡", "摆尾拍水", "开心摇摆", "翻个跟头", "害羞"];
+const lift = [0,.4,.82,1,.84,.55,.25,0];
+const twist = [0,-.45,-1,-.38,.5,1,.44,0];
+
+const whaleTapRows = [
+  ["fountain", i => ({
+    spray: [0,0,.36,.88,1,.8,.39,0][i], scaleY: [1,.86,.96,1.05,1,1,1,1][i],
+    jump: [0,0,2,7,8,4,1,0][i], face: lift[i] ? "happy" : "open",
+  })],
+  ["bubble-kiss", i => ({ bubbles: i, lookX: -1.2 * lift[i], pitch: -.07 * lift[i] })],
+  ["tail-slap", i => ({
+    flukes: i === 0 || i === 7 ? null : i < 4 ? tailRaised : tailImpact,
+    flex: [0, .5, .91, 1, .37, 1, .48, 0][i],
+    dx: [0,-1,-2,-2,-3,-6,-2,0][i], jump: [0,0,1,1,0,0,4,0][i],
+    scaleX: 1 - .12 * lift[i], scaleY: [1,1,1.03,1.03,1,.88,.99,1][i],
+    splash: [0,0,0,0,0,1,.70,0][i],
+  })],
+  ["fin-dance", i => ({
+    scaleX: 1 - .16 * lift[i], dx: 4 * lift[i], pitch: .09 * twist[i], lean: 1.5 * twist[i], tailAngle: .23 * twist[i],
+    waveAngle: lift[i] ? .08+.52*twist[i] : undefined, swimPaddle: lift[i] ? .5 * twist[i] : undefined,
+    face: lift[i] ? "happy" : "open", blush: .8 * lift[i],
+  })],
+  glanceRow(gazePose),
+  ["somersault", i => ({
+    pitch: [0,.24,.98,2.2,3.42,4.82,5.94,2*Math.PI][i],
+    jump: [0,2,15,22,18,18,7,0][i], scaleX: 1-.13*lift[i], scaleY: 1-.11*lift[i],
+    tailAngle: -.18 * lift[i],
+  })],
+  ["shy-fin", i => ({
+    shy: lift[i], flukes: lift[i] ? tailCurled : null, flex: lift[i], scaleY: 1-.08*lift[i],
+    face: lift[i] > .4 ? "blink" : "open", blush: lift[i],
+  })],
+];
+
+function drawWhaleTap(canvas, rig, pose, colors, scale) {
+  const p = pen(canvas, scale);
+  const at = (x,y) => rig.map(x,y).map(n => n / scale);
+  function drop(x, y, r) {
+    const shape = ellipsePoly(x*scale,y*scale,r*scale,(r+1)*scale);
+    canvas.stroke(shape, 1.8*scale, solid("#3652AB"), {closed:true});
+    canvas.fill(shape, solid("#8DE7FF"));
+  }
+  if (pose.spray) {
+    const [x,y] = at(16,4), k = pose.spray;
+    for (const d of [-1,1]) {
+      const jet = sampleQuadCurve(x,y, x+d*4*k,y-42*k, x+d*19*k,y-24*k);
+      for (const [w,c] of [[4.4,"#3652AB"],[2.7,"#8DE7FF"]]) p.line(jet,w,c);
+      drop(x+d*(20*k + Math.max(0,pose.i-4)*3), y-23*k + Math.max(0,pose.i-4)*2, 1.8);
+    }
+  }
+  if (pose.bubbles > 0 && pose.bubbles < 7) {
+    for (let j=0;j<3;j++) {
+      const age = pose.i - j;
+      if (age < 1) continue;
+      const x = 16 + 1.9*age + 5*Math.sin(j*2), y = 76 - 9.3*age;
+      const r = 2.2 + j*1.1 + age*.52;
+      if (pose.i === 6 && j === 2) {
+        for(let n=0;n<5;n++) {
+          const a = n*2*Math.PI/5;
+          p.line([[x+Math.cos(a)*4,y+Math.sin(a)*4],[x+Math.cos(a)*7,y+Math.sin(a)*7]], 2, "#429BD1");
+        }
+      } else {
+        const ring = ellipsePoly(x*scale,y*scale,r*scale,r*scale);
+        canvas.fill(ring, solid("#A7ECFF",.66));
+        canvas.stroke(ring, 1.5*scale, solid("#458BC3"), {closed:true});
+        p.line([[x-r*.52,y-r*.1],[x-r*.18,y-r*.59]],1.5,"#FFFFFF");
+      }
+    }
+  }
+  if (pose.splash) {
+    const spread = pose.i === 5 ? 1 : 1.3;
+    const x = 90, y = pose.i === 5 ? 115 : 117, k = pose.splash;
+    for (const side of [-1, 1]) {
+      const water = pen(canvas, scale, x, y, side * spread, k);
+      water.path("M0 1 C3 -2 8 -18 16 -17 C19 -16 19 -12 17 -12 C15 -11 15 -15 13 -13 C8 -9 8 -1 2 1Z",
+        "#9ED8FF", "#2741B8", 1.9);
+      drop(x+side*18*spread, y-21*k, 2.6*k);
+      drop(x+side*12*spread, y-25*k, 1.5*k);
+    }
+  }
+  if (pose.shy) {
+    const k = pose.shy;
+    const root = [29, 31];
+    const place = ([x,y]) => {
+      const [u,v] = rotateAround(x,y,0,0,2.35*(1-k)+.08);
+      return [root[0]+u, root[1]+v];
+    };
+    const cheek = rig.poly(ellipsePoly(23,25.5,5.7*k,3.2*k,32,-.13));
+    canvas.fill(cheek, solid("#F883A1"));
+    const flipper = rig.poly(tuckedFin.map(place));
+    canvas.stroke(flipper, rig.uScale*1.65, solid(colors.outline), {closed:true});
+    canvas.fill(flipper, solid(colors.bodyLight));
+    const seam = [[-2.3,-5.7],[-1.5,-8.5],[.2,-11.1]].map(place);
+    canvas.stroke(rig.poly(seam), rig.uScale*1.3, solid("#A7BCFF"));
+  }
 }
 
 export const WHALE_STATE_ROWS = [
@@ -1028,6 +1185,7 @@ export const WHALE_STATE_ROWS = [
   // Row 10: look-down-half (clockwise 8..15 starting at DOWN)
   ["look-down-half", (i) => gazePose(i + WHALE_COLUMNS)],
   ...Object.keys(ACTIVITIES).map(action => [action, i => activityPose(action, i)]),
+  ...whaleTapRows,
 ];
 
 // The crown follows the same rig as the head. Each guide describes both ends
@@ -1035,7 +1193,7 @@ export const WHALE_STATE_ROWS = [
 export function whaleCrownGuides() {
   return WHALE_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: WHALE_COLUMNS }, (_, i) => {
-      if (i >= (ACTIVITIES[state]?.frames ?? 8)) return null;
+      if (i >= (ACTIVITIES[state]?.frames ?? tapFrameCount(state))) return null;
       const pose = makePose(i);
       const rig = makeRig(WHALE_CELL_WIDTH, WHALE_CELL_HEIGHT, pose);
       const point = (x) => {
@@ -1051,7 +1209,7 @@ export function whaleCrownGuides() {
 export function renderWhaleAtlas(cellWidth = WHALE_CELL_WIDTH, cellHeight = WHALE_CELL_HEIGHT) {
   const rows = WHALE_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: WHALE_COLUMNS }, (_, i) =>
-      i >= (ACTIVITIES[state]?.frames ?? WHALE_COLUMNS) ? null :
+      i >= (ACTIVITIES[state]?.frames ?? tapFrameCount(state)) ? null :
         renderWhaleFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight)),
   );
   return {
@@ -1069,13 +1227,14 @@ export function buildWhaleManifest() {
     displayName: "DeepSeek 小鲸鱼",
     description: "致敬 DeepSeek 标志性翘尾微笑蓝鲸形象，平滑曲线绘制，游动摆尾、抱终端工作。",
     spriteVersionNumber: 2,
-    spritesheetPath: "spritesheet.png",
+    spritesheetPath: "spritesheet.webp",
     rows: WHALE_ROWS,
     cellWidth: WHALE_CELL_WIDTH,
     cellHeight: WHALE_CELL_HEIGHT,
     tokenlens: {
       sleepRow: 11,
       activities: ACTIVITIES,
+      tapClips: tapClips(whaleTapNames),
       pixelArt: false,
       anchors: { hatY: 78, neckY: 164, eyeY: 130 },
       attribution: {
@@ -1098,7 +1257,9 @@ export function generateWhaleAssets() {
   const manifest = buildWhaleManifest();
   const atlas = renderWhaleAtlas(WHALE_CELL_WIDTH, WHALE_CELL_HEIGHT);
   const fullSheet = composeRgbaSheet(atlas.rows, WHALE_CELL_WIDTH, WHALE_CELL_HEIGHT);
-  const spritesheetPng = encodeIndexedRgbaPng(fullSheet, 256, PINNED_WHALE_COLORS);
+  const spritesheetPng = encodeIndexedRgbaPng(fullSheet, 256, PINNED_WHALE_COLORS, 20 * WHALE_CELL_HEIGHT, {
+    y: 26 * WHALE_CELL_HEIGHT, height: WHALE_CELL_HEIGHT, inks: ["#F883A1", "#E999AC", "#BC748B"],
+  });
 
   // Previews sized cleanly to 96×104 per cell to match existing preview layout:
   // - contact sheet: 8 × 11 main rows (768 × 1144) on transparent background
@@ -1127,7 +1288,7 @@ export function generateWhaleAssets() {
 
   return {
     manifest,
-    spritesheetPng,
+    spritesheet: losslessWebp(spritesheetPng),
     contactPng,
     statesPng,
     atlas,

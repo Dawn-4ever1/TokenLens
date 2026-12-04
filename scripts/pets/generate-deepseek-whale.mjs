@@ -15,11 +15,11 @@ const { values } = parseArgs({
   },
 });
 
-const { manifest, spritesheetPng, contactPng, statesPng } = generateWhaleAssets();
+const { manifest, spritesheet, contactPng, statesPng } = generateWhaleAssets();
 const destination = join(values.out, deepseekWhale.group, deepseekWhale.id);
 mkdirSync(destination, { recursive: true });
 writeFileSync(join(destination, "pet.json"), JSON.stringify(manifest, null, 2) + "\n");
-writeFileSync(join(destination, manifest.spritesheetPath), spritesheetPng);
+writeFileSync(join(destination, manifest.spritesheetPath), spritesheet);
 
 if (values.previews) {
   mkdirSync(values.previews, { recursive: true });

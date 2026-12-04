@@ -1,3 +1,4 @@
+import { decodeAtlas } from "./webp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -12,7 +13,6 @@ import {
   WHALE_PROVENANCE,
   WHALE_ROWS,
 } from "./characters/deepseek-whale.mjs";
-import { decodeRgbaPng } from "./deepseek-whale-raster.mjs";
 
 const standalone = fileURLToPath(new URL("./generate-deepseek-whale.mjs", import.meta.url));
 const shared = fileURLToPath(new URL("./generate.mjs", import.meta.url));
@@ -68,7 +68,7 @@ function cellBounds(cell) {
 }
 
 test("standalone whale generator is byte-for-byte deterministic and matches shared generator", () => {
-  for (const name of ["pet.json", "spritesheet.png"]) {
+  for (const name of ["pet.json", "spritesheet.webp"]) {
     const a = readFileSync(join(root, "alone1/official/deepseek-whale", name));
     const b = readFileSync(join(root, "alone2/official/deepseek-whale", name));
     const c = readFileSync(join(root, "shared/official/deepseek-whale", name));
@@ -84,8 +84,8 @@ test("standalone whale generator is byte-for-byte deterministic and matches shar
 
 test("upgraded DeepSeek whale atlas uses high-res anti-aliased RGBA, clean margins and brand palette", () => {
   const manifest = JSON.parse(readFileSync(join(root, "alone1/official/deepseek-whale/pet.json"), "utf8"));
-  const png = readFileSync(join(root, "alone1/official/deepseek-whale/spritesheet.png"));
-  const decoded = decodeRgbaPng(png);
+  const webp = readFileSync(join(root, "alone1/official/deepseek-whale/spritesheet.webp"));
+  const decoded = decodeAtlas(webp);
 
   assert.equal(manifest.id, "deepseek-whale");
   assert.equal(manifest.spriteVersionNumber, 2);
@@ -121,11 +121,11 @@ test("upgraded DeepSeek whale atlas uses high-res anti-aliased RGBA, clean margi
 
   // Shipped files match generated output.
   assert.deepEqual(JSON.parse(readFileSync(new URL("pet.json", shippedDir), "utf8")), manifest);
-  assert.deepEqual(decodeRgbaPng(readFileSync(new URL("spritesheet.png", shippedDir))), decoded);
+  assert.deepEqual(decodeAtlas(readFileSync(new URL("spritesheet.webp", shippedDir))), decoded);
 });
 
 test("resting, moving, expressive states, blinks and 16 gazes are visually distinct", () => {
-  const decoded = decodeRgbaPng(readFileSync(join(root, "alone1/official/deepseek-whale/spritesheet.png")));
+  const decoded = decodeAtlas(readFileSync(join(root, "alone1/official/deepseek-whale/spritesheet.webp")));
   const idle0 = extractCell(decoded, 0, 0);
   const idleBlinkWeb = extractCell(decoded, 0, 2);
   const idleBlinkMac = extractCell(decoded, 0, 6);

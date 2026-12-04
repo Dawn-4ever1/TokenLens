@@ -30,6 +30,9 @@ test("each authored frame has a finite fitted head contact and both sticker stri
     for (const {clip, row, frames} of Object.values(cfg.tokenlens.activities ?? {})) {
       if (!clip) for (let i = 0; i < frames; i += columns) counts[row + i / columns] = Math.min(columns, frames-i);
     }
+    for (const clip of cfg.tokenlens.tapClips ?? []) {
+      if (["lensy", "deepseek-whale"].includes(cfg.id)) counts[clip.row] = clip.frames;
+    }
     assert.deepEqual(rows.map(r => r.length), counts);
     for (const [x,y,angle,w,h] of rows.flat()) {
       assert.ok(x >= 0 && x <= cfg.cellWidth && y >= 0 && y <= cfg.cellHeight);

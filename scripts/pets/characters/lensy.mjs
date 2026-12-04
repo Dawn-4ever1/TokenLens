@@ -1,3 +1,4 @@
+import { glanceRow, tapClips, tapFrameCount } from "../tap-art.mjs";
 import {
   ACTIVITIES, bowl, breath, cushion, laptop, mug, pen, pillow, quilt, reach, scoop, sip, sleepBreath, spoon, studio, yawn,
 } from "../activity-art.mjs";
@@ -30,7 +31,7 @@ import {
 export const LENSY_CELL_WIDTH = 120;
 export const LENSY_CELL_HEIGHT = 130;
 export const LENSY_COLUMNS = 8;
-export const LENSY_ROWS = 20;
+export const LENSY_ROWS = 27;
 
 // Anchors in 192×208 reference coordinates (divided by 208 by web & macOS renderers):
 // - hatY 52  -> y ≈ 32.5 in 120×130 cell (top edge of lens barrel dome)
@@ -299,7 +300,10 @@ function drawFeet(canvas, rig, pose, colors) {
     let ankleX = f.side < 0 ? 47.0 : 73.0;
     let ankleY = 99.5;
 
-    if (pose.sprint) {
+    if (pose.stride) {
+      fx += f.side * pose.stride * 5;
+      fy -= Math.max(0, f.side * pose.stride) * 5;
+    } else if (pose.sprint) {
       const phase = ((pose.i ?? 0) + idx * 4) % 8;
       fx += strideMove[phase];
       fy -= strideRaise[phase];
@@ -550,6 +554,15 @@ function drawOpticalEye(canvas, rig, pose, colors) {
     }
   }
 
+  // A single positive arch is the entire expression in the tap dance.
+  if (pose.face === "smile-arc") {
+    const arch = rig.bodyPoly(sampleQuadCurve(48, 70.5, 59, 49, 72, 69.5, 24));
+    canvas.stroke(arch, 5 * s, solid(colors.pupilCore));
+    canvas.stroke(rig.bodyPoly(sampleQuadCurve(51, 62.8, 59, 52.6, 67.4, 61.3, 15)),
+      1.8 * s, solid(colors.catchlightSoft));
+    return;
+  }
+
   // --- Expressions inside the amber glass ---
 
   if (pose.face === "sleeping") {
@@ -662,8 +675,8 @@ function drawOpticalEye(canvas, rig, pose, colors) {
     pose.face === "focused" ? 0.86 :
     pose.face === "curious" ? 1.10 :
     pose.face === "starry" ? 1.15 : 1.0;
-  const irisR = 10.6 * pupilScale;
-  const pupilR = 7.6 * pupilScale;
+  const irisR = 10.6 * (pose.pupil ?? pupilScale);
+  const pupilR = 7.6 * (pose.pupil ?? pupilScale);
 
   // Warm mahogany-espresso outer iris ring.
   const irisPts = rig.bodyPoly(ellipsePoly(px, py, irisR, irisR * 0.98, 40));
@@ -1052,6 +1065,17 @@ function renderLensyFrame(pose, W = LENSY_CELL_WIDTH, H = LENSY_CELL_HEIGHT) {
     return canvas.toRgbaBytes();
   }
 
+  if (lensTapRows.some(([state]) => state === pose.state) && pose.state !== "tap-glance") {
+    drawFeet(canvas, rig, pose, colors);
+    if (!pose.grip && !pose.cover) drawArms(canvas, rig, pose, colors, "back");
+    drawLensHousing(canvas, rig, colors);
+    if (pose.back) drawRearCap(canvas, rig, pose, colors);
+    else drawOpticalEye(canvas, rig, pose, colors);
+    drawTapDetails(canvas, rig, pose, colors);
+    canvas.addOuterRim(1.32 * rig.s, colors.rimHalo, 0.88);
+    return canvas.toRgbaBytes();
+  }
+
   // 1. Articulated feet & legs behind barrel.
   drawFeet(canvas, rig, pose, colors);
 
@@ -1150,6 +1174,154 @@ function gazePose(idx) {
   };
 }
 
+const lensTapNames = ["咔嚓拍照", "害羞捂眼", "对焦", "开心摇摆", "转个圈", "晕头转向"];
+const beat = [0, .42, .89, 1, .87, .64, .27, 0];
+const rock = [0, -.42, -.95, -.5, .54, 1, .43, 0];
+
+const lensTapRows = [
+  ["snapshot", i => ({
+    grip: beat[i], shutter: [0, .25, .72, 1, .45, .12, 0, 0][i],
+    scaleY: [1,.99,.97,.95,.87,.94,.98,1][i], flash: [0,0,0,0,1,.70,0,0][i],
+  })],
+  ["bashful", i => ({
+    cover: [0,.44,.82,1,.56,1,.45,0][i], cheek: beat[i], lookX: .2 * rock[i], scaleY: 1 - .06 * beat[i],
+  })],
+  ["refocus", i => ({
+    pupil: [1,1.68,.55,.35,1.7,1.45,.48,1][i], scaleX: 1 + .10 * beat[i],
+    scaleY: 1 + .07 * beat[i], pitch: -.07 * beat[i], lookY: -.55 * beat[i],
+  })],
+  ["shimmy", i => ({
+    pitch: .16 * rock[i], dx: 3 * rock[i], jumpArms: beat[i] || undefined,
+    face: "smile-arc", blush: beat[i],
+  })],
+  glanceRow(gazePose),
+  ["turn", i => ({
+    scaleX: [1,.79,.45,.84,.99,.53,.77,1][i], back: i >= 3 && i <= 5,
+    // The short dimension is barrel depth when the face turns edge-on.
+    side: [0,.5,1,-.34,0,.8,-.55,0][i], stride: rock[i], dy: -1.8 * beat[i],
+  })],
+  ["woozy", i => ({
+    orbit: beat[i], pitch: rock[i] * .19, dx: rock[i] * 5, lookX: 2 * Math.sin(i * 1.8) * beat[i],
+    lookY: 1.5 * Math.cos(i * 1.8) * beat[i], stride: rock[i],
+  })],
+];
+
+// Six overlapping sectors form a changing hexagonal opening. The leading edges
+// stay visible throughout closure instead of scaling the pupil down to nothing.
+function drawDiaphragm(canvas, rig, amount) {
+  const colors = ["#655B52", "#3E3731", "#584E44", "#302924", "#655B52", "#413831"];
+  const opening = 19 - 16.8 * amount;
+  const turn = .69 * amount;
+  const point = (r, a) => [60 + r * Math.cos(a), 67.5 + r * Math.sin(a)];
+  for (let i = 0; i < 6; i++) {
+    const a = turn + i * Math.PI / 3;
+    const b = a + Math.PI / 3;
+    const innerA = point(opening, a + .88);
+    const innerB = point(opening, b + .88);
+    const outer = Array.from({length: 9}, (_, j) => point(20.5, a + j * Math.PI / 24));
+    canvas.fill(rig.bodyPoly([...outer, innerB, innerA]), solid(colors[i]));
+  }
+  for (let i = 0; i < 6; i++) {
+    const a = turn + i * Math.PI / 3;
+    canvas.stroke(rig.bodyPoly([point(20.2, a), point(opening, a + .88)]),
+      1.4 * rig.s, solid("#C9B9A1"));
+  }
+}
+
+function drawFlash(canvas, rig, strength) {
+  const cx = 84, cy = 43;
+  const burst = Array.from({length: 16}, (_, i) => {
+    const a = i * Math.PI / 8;
+    const r = (i % 2 ? 4.8 : i % 4 ? 11 : 17) * strength;
+    return [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  });
+  const pts = rig.bodyPoly(burst);
+  canvas.stroke(pts, 3.8 * rig.s, solid("#BA4D1D"), {closed: true});
+  canvas.stroke(pts, 2.1 * rig.s, solid("#FFD479"), {closed: true});
+  canvas.fill(pts, solid("#FFFDF7"));
+  for (const [dx, dy] of [[1,-1],[-1,-1],[1,1]]) {
+    const ray = rig.bodyPoly([[cx+dx*12*strength, cy+dy*12*strength],
+      [cx+dx*17*strength, cy+dy*17*strength]]);
+    canvas.stroke(ray, 3.4*rig.s, solid("#BA4D1D"));
+    canvas.stroke(ray, 1.8*rig.s, solid("#FFFDF7"));
+  }
+}
+
+// Rounded fingertips, a separate thumb lobe, a contrasting palm and a cuff
+// remain visible when the two palms meet over the eye.
+const mittenSilhouette = [
+  [-5,7],[-7,2],[-7,-7],[-6,-9],[-4.5,-9.5],[-3,-8],[-3,-11],
+  [-1.5,-12.3],[.5,-11.8],[1.6,-9.7],[2,-10.4],[4,-10.6],[5.5,-9],
+  [6.3,-4],[6.8,-1.7],[8,-3.2],[10,-3],[11,-1.2],[10.2,.8],
+  [7.6,4.5],[4.6,7.5],[1.5,9],[-2,8.8],
+];
+function bashfulPalm(canvas, rig, side, reach, colors) {
+  const x = 60 + side * (36 - 27.5 * reach);
+  const y = 82 - 21 * reach;
+  const size = .65 + .41 * reach;
+  const tilt = side * (.50 - .30 * reach);
+  const local = ([u,v]) => rotateAround(x - side*u*size, y + v*size, x, y, tilt);
+  const shape = rig.bodyPoly(mittenSilhouette.map(local));
+  canvas.stroke(shape, 3.4*rig.s, solid(colors.outline), {closed:true});
+  canvas.fill(shape, solid("#655B52"));
+  canvas.stroke(shape, 1.3*rig.s, solid("#EDE3D2"), {closed:true});
+  canvas.fill(rig.bodyPoly(ellipsePoly(.2,1,4,4.4).map(local)), solid("#A8937E"));
+  const seam = rig.bodyPoly([[-4,7.4],[1.8,8.4],[4.5,7.1]].map(local));
+  canvas.stroke(seam, 2.3*rig.s, solid(colors.cuffCream));
+}
+
+function drawTapDetails(canvas, rig, pose, colors) {
+  const {s, bodyPoly} = rig;
+  const stroke = (pts, width, color) => canvas.stroke(bodyPoly(pts), width * s, solid(color));
+  if (pose.shutter) drawDiaphragm(canvas, rig, pose.shutter);
+  if (pose.grip || pose.cover) {
+    const lift = pose.grip || pose.cover;
+    for (const side of [-1, 1]) {
+      const x = d => 60 + side * d;
+      if (pose.cover) {
+        const tipX = x(36 - 27.5 * lift);
+        drawCapsuleArm(canvas, rig, sampleQuadCurve(x(31), 77, x(44), 94 - 9 * lift,
+          tipX, 87 - 21 * lift), colors);
+        bashfulPalm(canvas, rig, side, lift, colors);
+      } else {
+        drawCapsuleArm(canvas, rig, sampleQuadCurve(x(32),77,x(44),94-15*lift,
+          x(38-10*lift),89-27*lift), colors);
+      }
+    }
+    if (pose.cheek) {
+      for (const side of [-1,1]) {
+        const cheek = bodyPoly(ellipsePoly(60+side*22, 84, 7.2*pose.cheek, 4.4*pose.cheek, 32, side*.13));
+        canvas.fill(cheek, solid("#F883A1"));
+      }
+    }
+  }
+  if (pose.flash) drawFlash(canvas, rig, pose.flash);
+  if (pose.orbit) {
+    for (let j=0;j<3;j++) {
+      const a = pose.i * .86 + j * 2*Math.PI / 3;
+      const points = rig.stagePoly(sparklePoly(60 + 28*Math.cos(a), 19 + 6*Math.sin(a), (3.3 + Math.sin(a))*pose.orbit + 1));
+      canvas.stroke(points, 1.8 * s, solid("#7E4820"), {closed:true});
+      canvas.fill(points, solid("#FFD479"));
+    }
+    const spiral = Array.from({length:35}, (_,j) => {
+      const a = j * .32 + pose.i, r = j / 35 * 8 * pose.orbit;
+      return [60 + Math.cos(a)*r, 67.5 + Math.sin(a)*r];
+    });
+    stroke(spiral, 1.6, "#FFE3B4");
+  }
+}
+
+function drawRearCap(canvas, rig, pose, colors) {
+  const center = 60 + 8 * pose.side;
+  const cap = rig.bodyPoly(ellipsePoly(center, 67.5, 31, 30));
+  canvas.stroke(cap, 3*rig.s, solid(colors.outline), {closed:true});
+  canvas.fill(cap, solid(colors.shellDeep));
+  for (const x of [-13,-6,1,8,15]) {
+    const rib = rig.bodyPoly(sampleQuadCurve(center+x,52,center+x-1,67,center+x,82));
+    canvas.stroke(rib, 2*rig.s, solid(colors.shellRimLight));
+  }
+}
+
 export const LENSY_STATE_ROWS = [
   // Row 0: idle (col 0 = neutral resting; col 2 = web blink; col 6 = macOS blink)
   ["idle", (i) => {
@@ -1239,6 +1411,7 @@ export const LENSY_STATE_ROWS = [
   // Row 10: look-down-half (clockwise 8..15 starting at DOWN)
   ["look-down-half", (i) => gazePose(i + LENSY_COLUMNS)],
   ...Object.keys(ACTIVITIES).map(action => [action, i => activityPose(action, i)]),
+  ...lensTapRows,
 ];
 
 // The crown follows the same rig as the head. Each guide describes both ends
@@ -1246,7 +1419,7 @@ export const LENSY_STATE_ROWS = [
 export function lensyCrownGuides() {
   return LENSY_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: LENSY_COLUMNS }, (_, i) => {
-      if (i >= (ACTIVITIES[state]?.frames ?? 8)) return null;
+      if (i >= (ACTIVITIES[state]?.frames ?? tapFrameCount(state))) return null;
       const pose = makePose(i);
       const rig = makeRig(LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT, pose);
       const point = (x) => {
@@ -1262,7 +1435,7 @@ export function lensyCrownGuides() {
 export function renderLensyAtlas(cellWidth = LENSY_CELL_WIDTH, cellHeight = LENSY_CELL_HEIGHT) {
   const rows = LENSY_STATE_ROWS.map(([state, makePose]) =>
     Array.from({ length: LENSY_COLUMNS }, (_, i) =>
-      i >= (ACTIVITIES[state]?.frames ?? LENSY_COLUMNS) ? null :
+      i >= (ACTIVITIES[state]?.frames ?? tapFrameCount(state)) ? null :
         renderLensyFrame({ state, i, ...makePose(i) }, cellWidth, cellHeight)),
   );
   return {
@@ -1287,6 +1460,7 @@ export function buildLensyManifest() {
     tokenlens: {
       sleepRow: 11,
       activities: ACTIVITIES,
+      tapClips: tapClips(lensTapNames),
       pixelArt: false,
       anchors: { ...LENSY_ANCHORS },
     },
@@ -1307,7 +1481,9 @@ export function generateLensyAssets() {
   const atlas = renderLensyAtlas(LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT);
   const fullSheet = composeRgbaSheet(atlas.rows, LENSY_CELL_WIDTH, LENSY_CELL_HEIGHT);
   // Retain an indexed RGBA palette, including the prop and glass colors.
-  const spritesheetPng = encodeIndexedRgbaPng(fullSheet, 144, PINNED_LENSY_COLORS);
+  const spritesheetPng = encodeIndexedRgbaPng(fullSheet, 144, PINNED_LENSY_COLORS, 20 * LENSY_CELL_HEIGHT, {
+    y: 21 * LENSY_CELL_HEIGHT, height: LENSY_CELL_HEIGHT, inks: ["#F883A1", "#E999AC", "#BC748B"],
+  });
 
   // Previews normalized to 96×104 per cell to match existing preview layout:
   // - contact sheet: 8 × 11 main rows (768 × 1144) on transparent background
@@ -1336,7 +1512,7 @@ export function generateLensyAssets() {
 
   return {
     manifest,
-    spritesheetPng,
+    spritesheet: spritesheetPng,
     contactPng,
     statesPng,
     atlas,
