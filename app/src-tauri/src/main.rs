@@ -11,7 +11,6 @@ mod menu;
 mod pet;
 mod quota;
 mod remote;
-mod share_image;
 mod tray;
 mod updater;
 mod window;
@@ -136,8 +135,6 @@ fn main() {
             updater::install_update,
             updater::set_auto_check_updates,
             quota::subscription_quotas,
-            share_image::save_share_image,
-            share_image::copy_share_image,
             pet::pet_import_catalog,
             pet::pet_import_archive_preview,
             pet::pet_import_archive_commit,

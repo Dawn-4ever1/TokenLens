@@ -10,7 +10,7 @@ export const PAGES: { key: Page; label: string }[] = [
   { key: "overview", label: "总览" },
   { key: "trends", label: "趋势" },
   { key: "sessions", label: "会话" },
-  { key: "quota", label: "订阅" },
+  { key: "quota", label: "额度" },
   { key: "pet", label: "宠物" },
   { key: "devices", label: "设备" },
   { key: "cloud", label: "云端" },

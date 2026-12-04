@@ -40,8 +40,6 @@
     "allow-install-update",
     "allow-set-auto-check-updates",
     "allow-subscription-quotas",
-    "allow-save-share-image",
-    "allow-copy-share-image",
     "allow-pet-settings",
     "allow-set-pet-settings",
     "allow-pet-growth",

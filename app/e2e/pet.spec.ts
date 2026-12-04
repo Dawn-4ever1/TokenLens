@@ -384,7 +384,7 @@ test("sidebar keeps zero overlap at 600 px window height with 宠物 nav item", 
     const errors = await openDashboardPet(page, { query: "?server" });
     const layout = await page.evaluate(() => {
       const brand = document.querySelector<HTMLElement>("[data-sidebar-brand]")!.getBoundingClientRect();
-      const navButtons = ["总览", "趋势", "会话", "订阅", "宠物", "设备", "云端"].map(
+      const navButtons = ["总览", "趋势", "会话", "额度", "宠物", "设备", "云端"].map(
         (label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`)!.getBoundingClientRect(),
       );
       const account = document.querySelector<HTMLElement>('[role="group"][aria-label*="账号"]')!.getBoundingClientRect();

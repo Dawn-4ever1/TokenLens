@@ -8,7 +8,7 @@ const VIEWS: { key: View; label: string }[] = [
   { key: "overview", label: "总览" },
   { key: "trends", label: "趋势" },
   { key: "sessions", label: "会话" },
-  { key: "quota", label: "订阅" },
+  { key: "quota", label: "额度" },
   { key: "pet", label: "宠物" },
   { key: "devices", label: "设备" },
   { key: "cloud", label: "云端" },
@@ -16,7 +16,7 @@ const VIEWS: { key: View; label: string }[] = [
 ];
 const WIDTHS = [1440, 1200, 900];
 const MOCK_ZONE_KEY = "tokenlens.timeZone.v1.server:https://tokenlens.online:dev_mock_mbp";
-const STORAGE_KEYS = ["tokenlens.filters.v1", "tokenlens.page.v1", "tokenlens.settings.v1", "tokenlens.source.v1", "tokenlens.subscriptions.v1", MOCK_ZONE_KEY, "tokenlens.yearReport.dismissed.v1"];
+const STORAGE_KEYS = ["tokenlens.filters.v1", "tokenlens.page.v1", "tokenlens.settings.v1", "tokenlens.source.v1", MOCK_ZONE_KEY];
 
 interface Options {
   view?: View;
@@ -142,7 +142,7 @@ test("the Windows sidebar aligns the brand with the page title and keeps navigat
     const brand = document.querySelector<HTMLElement>("[data-sidebar-brand]");
     const title = document.querySelector<HTMLElement>("header h1");
     const nav = document.querySelector<HTMLElement>('nav[aria-label="主导航"]');
-    const buttons = ["总览", "趋势", "会话", "订阅", "宠物", "设备", "云端"].map((label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`));
+    const buttons = ["总览", "趋势", "会话", "额度", "宠物", "设备", "云端"].map((label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`));
     if (!image || !settings || !brand || !title || !nav || buttons.some((button) => !button)) throw new Error("Sidebar layout pieces are missing");
     const box = (element: HTMLElement) => {
       const rect = element.getBoundingClientRect();
@@ -204,9 +204,9 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
     await expect(page.getByTestId("quota-page")).toHaveCount(0);
     await expect(page.getByTestId("quota-claude")).toHaveCount(0);
     const nav = page.getByRole("navigation", { name: "主导航" });
-    await nav.getByRole("button", { name: "订阅", exact: true }).click();
-    await settle(page, "订阅");
-    await expect(nav.getByRole("button", { name: "订阅", exact: true })).toHaveAttribute("aria-current", "page");
+    await nav.getByRole("button", { name: "额度", exact: true }).click();
+    await settle(page, "额度");
+    await expect(nav.getByRole("button", { name: "额度", exact: true })).toHaveAttribute("aria-current", "page");
     // Quotas ignore the date range and filters, so the page has none.
     await expect(page.getByRole("button", { name: "筛选", exact: true })).toHaveCount(0);
     const quota = page.getByTestId("quota-page");
@@ -233,7 +233,7 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
 
 test("the quota page explains how to get a quota when no agent keeps one", async ({ page }) => {
   const errors = await open(page, { view: "quota", query: "?server&quota=none" });
-  await settle(page, "订阅");
+  await settle(page, "额度");
   await expect(page.getByText("这台电脑上还没有订阅额度")).toBeVisible();
   await expect(page.getByText(/用订阅账号登录 Codex 或 Claude Code 并使用一次后/)).toBeVisible();
   await expect(page.getByRole("meter")).toHaveCount(0);
@@ -242,7 +242,7 @@ test("the quota page explains how to get a quota when no agent keeps one", async
 
 test("subscription quotas mark windows near or at the limit", async ({ page }) => {
   const errors = await open(page, { view: "quota", query: "?server&quota=alert" });
-  await settle(page, "订阅");
+  await settle(page, "额度");
   const used = page.getByRole("meter", { name: "Claude Code 5 小时" });
   await expect(used).toHaveAttribute("data-tone", "bad");
   await expect(page.getByTestId("quota-claude").getByText("已用完")).toBeVisible();
@@ -260,14 +260,14 @@ test("subscription quotas mark windows near or at the limit", async ({ page }) =
 
 test("a renewed window and an unknown format never show a stale number", async ({ page }) => {
   let errors = await open(page, { view: "quota", query: "?server&quota=reset" });
-  await settle(page, "订阅");
+  await settle(page, "额度");
   await expect(page.getByRole("meter", { name: "Claude Code 5 小时" })).toHaveAttribute("aria-valuenow", "0");
   await expect(page.getByTestId("quota-claude").getByText("已重置", { exact: true })).toBeVisible();
   await expect(page.getByTestId("quota-claude").getByText("上次读数之后已重置，下次使用后更新")).toBeVisible();
   expect(errors).toEqual([]);
   await page.evaluate(() => sessionStorage.clear());
   errors = await open(page, { view: "quota", query: "?server&quota=unreadable" });
-  await settle(page, "订阅");
+  await settle(page, "额度");
   const codex = page.getByTestId("quota-codex");
   await expect(codex.getByText(/暂时读不到额度/)).toBeVisible();
   await expect(codex.getByRole("meter")).toHaveCount(0);
