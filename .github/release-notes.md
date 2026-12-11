@@ -1,8 +1,16 @@
+<!-- 发布检查：首个含 notesByLocale.en 的版本发布前，必须先部署支持该字段的新服务端。旧版官网镜像会拒绝清单并停在上一版。 -->
+
 ## 本版变化
 
-- 小镜、小鲸鱼、咕咕嘎嘎各新增 6 个点一点动作
-- 三只宠物闲下来也会随机做这些新动作
-- Codey 第三个互动按钮改名为「眯眼笑」
+- 设置里新增「语言」，可切换简体中文和 English
+- 托盘、菜单和桌面宠物会跟着一起切换语言
+- 窄窗口下会话表格不再需要左右滚动
+
+## What's new
+
+- Switch between 简体中文 and English in Settings → Appearance
+- The tray, menus, and desktop pet follow your language choice
+- The sessions table now fits narrow windows without scrolling
 
 ## 下载
 

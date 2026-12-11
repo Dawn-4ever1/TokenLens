@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 test("ZIP preview failure, explicit import, gallery persistence and webview waving", async ({ page }) => {
   const key = `custom-${"a".repeat(56)}`;
   const title = "  雪糕 <玩家>\n 第 2 行  ";
-  const prompt = readFileSync(new URL("../src/pet/import-prompt.txt", import.meta.url), "utf8");
+  const prompt = readFileSync(new URL("../src/i18n/zh-CN/import-prompt.txt", import.meta.url), "utf8");
   await page.addInitScript(({ key, title }) => {
     localStorage.setItem("tokenlens.page.v1", JSON.stringify("pet"));
     const pack = {

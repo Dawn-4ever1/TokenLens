@@ -1,0 +1,15 @@
+export const en = {
+  waiting: "No work yet today. Ready when you are",
+  today: ({ tokens }: { tokens: string }) => `Today ${tokens} (incl. cache)`,
+  streak: ({ level, currentStreak }: { level: number; currentStreak: number }) => `Lv.${level} · ${currentStreak}-day streak`,
+  exhausted: "Limit reached",
+  used: ({ percent }: { percent: number }) => `${percent}% used`,
+  activeDays: ({ activeDays }: { activeDays: number }) => `${activeDays} active ${activeDays === 1 ? "day" : "days"}`,
+  levelUp: ({ level, stage }: { level: number; stage: string }) => `Level up! Lv.${level} ${stage}`,
+  morning: "Morning! Let's get to work",
+  drink: "Time for a drink",
+  eat: "Time to eat",
+  sleepy: "Feeling sleepy",
+  record: "New daily record!",
+  todayStreak: ({ todayText, currentStreak }: { todayText: string; currentStreak: number }) => `Today ${todayText} · ${currentStreak}-day streak`,
+};

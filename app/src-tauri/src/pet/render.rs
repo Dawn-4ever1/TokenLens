@@ -114,6 +114,7 @@ impl Atlas {
 pub(super) struct CharacterSpec {
     pub id: &'static str,
     pub name: &'static str,
+    pub name_en: &'static str,
     sheet: &'static [u8],
     anchor_json: &'static str,
     crown_sheet: Option<&'static [u8]>,
@@ -604,23 +605,30 @@ fn tool(q: &Quota) -> &str {
         q.tool
     }
 }
-fn percent(q: &Quota, prefix: &str) -> String {
+fn percent(q: &Quota, with_label: bool) -> String {
     if q.used_percent >= 100.0 {
-        "已用完".into()
+        crate::i18n::current().limit_reached().into()
     } else {
-        format!("{prefix}{}%", (q.used_percent + 0.5).floor() as i64)
+        let value = (q.used_percent + 0.5).floor() as i64;
+        if with_label {
+            crate::i18n::current().usage_percent(value)
+        } else {
+            format!("{value}%")
+        }
     }
 }
 pub(super) fn tap_sentence(s: &PetSnapshot, index: usize) -> String {
     let g = &s.growth;
     match index % TAP_REACTION_COUNT {
-        0 if s.today.total_tokens.is_none_or(|n| n <= 0.0) => "今天还没开工，随时待命".into(),
-        0 => format!("今日 {}（含缓存）", total(s)),
-        1 if g.current_streak > 0 => format!("Lv.{} · 已连续 {} 天", g.level, g.current_streak),
+        0 if s.today.total_tokens.is_none_or(|n| n <= 0.0) => {
+            crate::i18n::current().waiting().into()
+        }
+        0 => crate::i18n::current().today_total(total(s)),
+        1 if g.current_streak > 0 => crate::i18n::current().streak(g.level, g.current_streak),
         1 => format!("Lv.{} {}", g.level, g.stage),
         _ => s.quota.as_ref().map_or_else(
-            || format!("累计活跃 {} 天", g.active_days),
-            |q| format!("{} {} {}", tool(q), q.label, percent(q, "已用 ")),
+            || crate::i18n::current().active_days(g.active_days),
+            |q| format!("{} {} {}", tool(q), q.label, percent(q, true)),
         ),
     }
 }
@@ -628,18 +636,18 @@ pub(super) fn hover_card_lines(s: &PetSnapshot) -> [String; 2] {
     let g = &s.growth;
     let extra = s.quota.as_ref().map_or_else(
         || g.stage.to_string(),
-        |q| format!("{} {}", tool(q), percent(q, "")),
+        |q| format!("{} {}", tool(q), percent(q, false)),
     );
     [
-        format!("今日 {} · 连续 {} 天", total(s), g.current_streak),
+        crate::i18n::current().today_streak(total(s), g.current_streak),
         format!("Lv.{} · {extra}", g.level),
     ]
 }
 pub(super) fn one_shot_sentence(shot: OneShot, s: &PetSnapshot) -> String {
     match shot {
-        OneShot::LevelUp => format!("升级啦！Lv.{} {}", s.growth.level, s.growth.stage),
-        OneShot::FirstToday => "早安，今天开工啦".into(),
-        OneShot::Record => "今日总量刷新个人纪录！".into(),
+        OneShot::LevelUp => crate::i18n::current().level_up(s.growth.level, s.growth.stage),
+        OneShot::FirstToday => crate::i18n::current().morning().into(),
+        OneShot::Record => crate::i18n::current().record().into(),
     }
 }
 
@@ -1049,13 +1057,13 @@ pub(super) fn fixture() -> PetSnapshot {
         },
         quota: Some(Quota {
             tool: "codex",
-            label: "5 小时".into(),
+            label: crate::i18n::current().five_hours().into(),
             used_percent: 82.5,
             resets_at: None,
         }),
         growth: Growth {
             level: 3,
-            stage: "默契 · 搭档",
+            stage: crate::i18n::current().partner(),
             current_streak: 8,
             active_days: 12,
             ..Growth::default()

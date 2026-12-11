@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "collector"
-version = "0.5.51"
+version = "0.5.52"
 dependencies = [
  "chrono",
  "clap",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "collector-core"
-version = "0.5.51"
+version = "0.5.52"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -5257,6 +5257,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "system-configuration"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5826,7 +5835,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenlens-app"
-version = "0.5.51"
+version = "0.5.52"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5850,6 +5859,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sys-locale",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

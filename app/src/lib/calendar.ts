@@ -1,3 +1,4 @@
+import { calendarText } from "../i18n/zh-CN/calendar";
 import { addDays, daysBetween, weekStart } from "./range";
 
 export const MIN_DATE = "2000-01-01";
@@ -18,13 +19,13 @@ export interface RangeShortcut {
 }
 
 export const WEEKDAYS: readonly { short: string; full: string }[] = [
-  { short: "一", full: "星期一" },
-  { short: "二", full: "星期二" },
-  { short: "三", full: "星期三" },
-  { short: "四", full: "星期四" },
-  { short: "五", full: "星期五" },
-  { short: "六", full: "星期六" },
-  { short: "日", full: "星期日" },
+  { get short() { return calendarText().monShort; }, get full() { return calendarText().monday; } },
+  { get short() { return calendarText().tueShort; }, get full() { return calendarText().tuesday; } },
+  { get short() { return calendarText().wedShort; }, get full() { return calendarText().wednesday; } },
+  { get short() { return calendarText().thuShort; }, get full() { return calendarText().thursday; } },
+  { get short() { return calendarText().friShort; }, get full() { return calendarText().friday; } },
+  { get short() { return calendarText().satShort; }, get full() { return calendarText().saturday; } },
+  { get short() { return calendarText().sunShort; }, get full() { return calendarText().sunday; } },
 ];
 
 export function parseDate(date: string): { year: number; month: number; day: number } {
@@ -105,11 +106,11 @@ export function rangeShortcuts(today: string): RangeShortcut[] {
           to: clampDate(formatIsoDate(prev.year, prev.month, daysInMonth(prev.year, prev.month)), MIN_DATE, clampedToday),
         };
   return [
-    { id: "7d", label: "最近 7 天", ...recent(7) },
-    { id: "30d", label: "最近 30 天", ...recent(30) },
-    { id: "90d", label: "最近 90 天", ...recent(90) },
-    { id: "last_month", label: "上个月", ...lastMonth },
-    { id: "ytd", label: "今年", from: clampDate(formatIsoDate(year, 1, 1), MIN_DATE, clampedToday), to: clampedToday },
+    { id: "7d", label: calendarText().recentWeek, ...recent(7) },
+    { id: "30d", label: calendarText().recentMonth, ...recent(30) },
+    { id: "90d", label: calendarText().recentQuarter, ...recent(90) },
+    { id: "last_month", label: calendarText().lastMonth, ...lastMonth },
+    { id: "ytd", label: calendarText().thisYear, from: clampDate(formatIsoDate(year, 1, 1), MIN_DATE, clampedToday), to: clampedToday },
   ];
 }
 
@@ -118,31 +119,31 @@ export function inclusiveDays(from: string, to: string): number {
   return daysBetween(start, end) + 1;
 }
 
-export function formatMonthTitleZh(ym: YearMonth): string {
-  return `${ym.year}年${ym.month}月`;
+export function formatMonthTitle(ym: YearMonth): string {
+  return calendarText().monthTitle({ year: ym.year, month: ym.month });
 }
 
-export function formatFullDateZh(date: string): string {
+export function formatFullDate(date: string): string {
   const { year, month, day } = parseDate(date);
-  return `${year}年${month}月${day}日`;
+  return calendarText().fullDate({ year, month, day });
 }
 
-export function formatShortDateZh(date: string): string {
+export function formatShortDate(date: string): string {
   const { month, day } = parseDate(date);
-  return `${month}月${day}日`;
+  return calendarText().shortDate({ month, day });
 }
 
-export function formatDateZh(date: string, includeYear: boolean): string {
-  return includeYear ? formatFullDateZh(date) : formatShortDateZh(date);
+export function formatDate(date: string, includeYear: boolean): string {
+  return includeYear ? formatFullDate(date) : formatShortDate(date);
 }
 
-export function formatRangeZh(from: string, to: string, today: string): string {
+export function formatRange(from: string, to: string, today: string): string {
   const todayYear = parseDate(today).year;
   const fromYear = parseDate(from).year;
   const toYear = parseDate(to).year;
   const includeYear = fromYear !== todayYear || toYear !== todayYear || fromYear !== toYear;
-  if (from === to) return formatDateZh(from, includeYear);
-  return `${formatDateZh(from, includeYear)} – ${formatDateZh(to, includeYear)}`;
+  if (from === to) return formatDate(from, includeYear);
+  return `${formatDate(from, includeYear)} – ${formatDate(to, includeYear)}`;
 }
 
 /** Sunday of the Monday-first calendar week containing `date`. */

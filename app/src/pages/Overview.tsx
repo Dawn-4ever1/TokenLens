@@ -1,3 +1,4 @@
+import { overviewText } from "../i18n/zh-CN/overview";
 import { ChevronRight } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Chart, baseOption, type ChartOption } from "@/components/Chart";
@@ -121,14 +122,14 @@ export function Overview() {
         className="overview-kpis"
       >
         <Kpi label="TOKENS" value={<Num value={s.totalTokens} />} valueRef={tokensValue} primary />
-        <Kpi label="成本" value={<span className="num">{usd(s.costUsd)}</span>} />
-        <Kpi label="缓存命中率" value={<span className="num">{percent(s.cacheHitRate)}</span>} />
-        <Kpi label="会话" value={<span className="num">{exact(s.sessionCount)}</span>} />
+        <Kpi label={overviewText().cost} value={<span className="num">{usd(s.costUsd)}</span>} />
+        <Kpi label={overviewText().cacheHit} value={<span className="num">{percent(s.cacheHitRate)}</span>} />
+        <Kpi label={overviewText().sessions} value={<span className="num">{exact(s.sessionCount)}</span>} />
       </div>
 
       {empty ? (
         <Card>
-          <EmptyState title="这个时间范围内没有用量" hint="可以换一个时间范围，或清除筛选条件。如果刚配对，第一次上传可能需要几分钟。" />
+          <EmptyState title={overviewText().empty} hint={overviewText().emptyHint} />
         </Card>
       ) : (
         <>
@@ -139,7 +140,7 @@ export function Overview() {
           <TrendCard data={trend.data} error={trend.error} reload={trend.reload} bucket={bucket} preset={filters.preset} today={today} />
         </>
       )}
-      <Card title="Token 构成">
+      <Card title={overviewText().breakdown}>
         <Composition value={s} />
       </Card>
       <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
@@ -184,10 +185,10 @@ function TerminalTools({ summary }: { summary: Summary }) {
       <table className="terminal-table w-full min-w-[520px] table-fixed text-left text-xs">
         <thead className="text-[10px] uppercase tracking-[0.08em] text-ink-3">
           <tr>
-            <th className="w-[32%] px-3 py-2 font-medium">工具</th>
+            <th className="w-[32%] px-3 py-2 font-medium">{overviewText().tool}</th>
             <th className="px-3 py-2 font-medium">Tokens</th>
-            <th className="w-[22%] px-3 py-2 text-right font-medium">成本</th>
-            <th className="w-[18%] px-3 py-2 text-right font-medium">占比</th>
+            <th className="w-[22%] px-3 py-2 text-right font-medium">{overviewText().cost}</th>
+            <th className="w-[18%] px-3 py-2 text-right font-medium">{overviewText().share}</th>
           </tr>
         </thead>
         <tbody>
@@ -211,7 +212,7 @@ function TerminalTools({ summary }: { summary: Summary }) {
         </tbody>
       </table>
     </div>
-  ) : <EmptyState title="没有工具数据" />;
+  ) : <EmptyState title={overviewText().emptyTool} />;
 }
 
 function TerminalOverview({ summary, empty, trend, trendError, trendReload, bucket, preset, today, recent, recentError, recentReload, devices, devicesError, devicesReload }: OverviewVariantProps) {
@@ -219,17 +220,17 @@ function TerminalOverview({ summary, empty, trend, trendError, trendReload, buck
     <div className="terminal-layout space-y-[var(--stack-space)]">
       <div data-testid="overview-kpis" className="grid grid-cols-2 gap-0 border-l border-t border-line min-[900px]:grid-cols-5">
         <TerminalMetric label="TOKENS" value={<Num value={summary.totalTokens} />} />
-        <TerminalMetric label="成本" value={usd(summary.costUsd)} />
-        <TerminalMetric label="缓存命中率" value={percent(summary.cacheHitRate)} />
-        <TerminalMetric label="会话" value={exact(summary.sessionCount)} />
-        <TerminalMetric label="轮次" value={exact(summary.turnCount)} />
+        <TerminalMetric label={overviewText().cost} value={usd(summary.costUsd)} />
+        <TerminalMetric label={overviewText().cacheHit} value={percent(summary.cacheHitRate)} />
+        <TerminalMetric label={overviewText().sessions} value={exact(summary.sessionCount)} />
+        <TerminalMetric label={overviewText().turns} value={exact(summary.turnCount)} />
       </div>
-      {empty ? <Card><EmptyState title="这个时间范围内没有用量" hint="可以换一个时间范围，或清除筛选条件。" /></Card> : (
+      {empty ? <Card><EmptyState title={overviewText().empty} hint={overviewText().tryRange} /></Card> : (
         <>
           <TrendCard data={trend} error={trendError} reload={trendReload} bucket={bucket} preset={preset} today={today} />
-          <Card title="Token 构成"><Composition value={summary} /></Card>
+          <Card title={overviewText().breakdown}><Composition value={summary} /></Card>
           <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-[1.15fr_0.85fr]">
-            <Card title="工具" subtitle="按工具查看用量"><TerminalTools summary={summary} /></Card>
+            <Card title={overviewText().tool} subtitle={overviewText().toolUsage}><TerminalTools summary={summary} /></Card>
             <ModelCard summary={summary} />
           </div>
           <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
@@ -237,9 +238,9 @@ function TerminalOverview({ summary, empty, trend, trendError, trendReload, buck
             <DeviceStrip data={devices} error={devicesError} reload={devicesReload} />
           </div>
           <div className="terminal-status flex flex-wrap gap-x-4 gap-y-1 pt-2 text-[11px]">
-            <span>ACTIVE DAYS {exact(summary.activeDays)}</span>
-            <span>MESSAGES {exact(summary.messageCount)}</span>
-            <span>UPDATED {relativeTime(summary.generatedAt)}</span>
+            <span>{overviewText().activeDays({ value: summary.activeDays })}</span>
+            <span>{overviewText().messages({ value: summary.messageCount })}</span>
+            <span>{overviewText().updated({ value: relativeTime(summary.generatedAt) })}</span>
           </div>
         </>
       )}
@@ -257,28 +258,29 @@ function PaperMetric({ label, value }: { label: string; value: ReactNode }) {
 }
 
 function paperConclusion(summary: Summary): string {
-  if (summary.messageCount === 0) return "这个时间范围没有用量记录。";
-  const cache = summary.cacheHitRate == null ? "缓存读取比例尚未计算" : `${percent(summary.cacheHitRate)} 是缓存读取`;
-  return `本时间范围共用 ${compact(summary.totalTokens)}，其中 ${cache}。`;
+  if (summary.messageCount === 0) return overviewText().noRecords;
+  const total = compact(summary.totalTokens);
+  return summary.cacheHitRate == null ? overviewText().summaryWithoutCache({ total })
+    : overviewText().summaryWithCache({ total, share: percent(summary.cacheHitRate) });
 }
 
 function PaperOverview({ summary, empty, trend, trendError, trendReload, bucket, preset, today, recent, recentError, recentReload, devices, devicesError, devicesReload }: OverviewVariantProps) {
   return (
     <div className="paper-layout space-y-[var(--stack-space)]">
       <div className="paper-masthead">
-        <div className="text-xs tracking-[0.16em] text-ink-3">TOKENLENS · USAGE REPORT</div>
+        <div className="text-xs tracking-[0.16em] text-ink-3">{overviewText().reportTitle}</div>
         <div className="paper-conclusion mt-3">{paperConclusion(summary)}</div>
       </div>
       <div data-testid="overview-kpis" className="grid grid-cols-2 gap-x-6 gap-y-4 min-[900px]:grid-cols-4">
         <PaperMetric label="TOKENS" value={<Num value={summary.totalTokens} />} />
-        <PaperMetric label="成本" value={usd(summary.costUsd)} />
-        <PaperMetric label="缓存命中率" value={percent(summary.cacheHitRate)} />
-        <PaperMetric label="会话" value={exact(summary.sessionCount)} />
+        <PaperMetric label={overviewText().cost} value={usd(summary.costUsd)} />
+        <PaperMetric label={overviewText().cacheHit} value={percent(summary.cacheHitRate)} />
+        <PaperMetric label={overviewText().sessions} value={exact(summary.sessionCount)} />
       </div>
-      {empty ? <Card><EmptyState title="这个时间范围内没有用量" hint="可以换一个时间范围，或清除筛选条件。" /></Card> : (
+      {empty ? <Card><EmptyState title={overviewText().empty} hint={overviewText().tryRange} /></Card> : (
         <>
           <div className="paper-rule pt-4"><TrendCard data={trend} error={trendError} reload={trendReload} bucket={bucket} preset={preset} today={today} /></div>
-          <Card title="Token 构成"><Composition value={summary} /></Card>
+          <Card title={overviewText().breakdown}><Composition value={summary} /></Card>
           <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
             <ToolCard summary={summary} />
             <ModelCard summary={summary} />
@@ -432,10 +434,10 @@ function TrendCard({
                 formatter: (value: string) => {
                   if (kind === "hour") {
                     return multiDayHour
-                      ? `${dayLabel(value.slice(0, 10))} ${value.slice(11, 13)}时`
-                      : `${value.slice(11, 13)}时`;
+                      ? overviewText().hourWithDate({ date: dayLabel(value.slice(0, 10)), hour: value.slice(11, 13) })
+                      : overviewText().hour({ hour: value.slice(11, 13) });
                   }
-                  return bucketLabel(value, kind).replace("起一周", "");
+                  return bucketLabel(value, kind, true);
                 },
               },
         },
@@ -454,9 +456,9 @@ function TrendCard({
             const key = buckets[first.dataIndex] ?? "";
             const val = values[first.dataIndex] ?? null;
             if (weekly) {
-              const heading = `${escapeHtml(dayLabel(key))} ${escapeHtml(weekdayLabel(key))}${key === today ? "（今天）" : ""}`;
+              const heading = `${escapeHtml(dayLabel(key))} ${escapeHtml(weekdayLabel(key))}${key === today ? overviewText().today : ""}`;
               if (val === null) {
-                return `${heading}<br/><span style="color:${palette.ink3}">尚未到达</span>`;
+                return overviewText().future({ heading, ink3: palette.ink3 });
               }
               return `${heading}<br/><b>${formatExact(val)}</b>`;
             }
@@ -497,22 +499,25 @@ function TrendCard({
     },
     [data, buckets, values, weekly, today, mode, bucket],
   );
-  const unit = { hour: "每小时", day: "每天", week: "每周", month: "每月" }[data?.bucket ?? bucket];
+  const unit = { hour: overviewText().hourly, day: overviewText().daily, week: overviewText().weekly, month: overviewText().monthly }[data?.bucket ?? bucket];
   return (
     <Card
       bodyClassName="flex flex-col"
-      title="趋势"
-      subtitle={`${unit}${mode === "cost" ? "成本（API 等价估算）" : mode === "nonCache" ? "非缓存 tokens（输入 + 输出 + 推理）" : "总 tokens"}`}
+      title={overviewText().trends}
+      subtitle={overviewText().trendSubtitle({
+        interval: unit,
+        metric: mode === "cost" ? overviewText().estimatedCost : mode === "nonCache" ? overviewText().nonCacheTokens : overviewText().totalTokens,
+      })}
       action={
         <Segmented
           size="sm"
-          label="趋势指标"
+          label={overviewText().trendMetric}
           value={mode}
           onChange={setMode}
           options={[
-            { key: "total", label: "总量" },
-            { key: "nonCache", label: "非缓存" },
-            { key: "cost", label: "成本" },
+            { key: "total", label: overviewText().total },
+            { key: "nonCache", label: overviewText().nonCache },
+            { key: "cost", label: overviewText().cost },
           ]}
         />
       }
@@ -523,7 +528,7 @@ function TrendCard({
         <Skeleton className="h-[260px]" />
       ) : (
         <div className="relative min-h-[260px] flex-1">
-          <Chart option={option} height="100%" className="absolute inset-0" label="用量趋势柱状图" />
+          <Chart option={option} height="100%" className="absolute inset-0" label={overviewText().chartDescription} />
         </div>
       )}
     </Card>
@@ -535,9 +540,9 @@ function ToolCard({ summary }: { summary: Summary }) {
   const rows = summary.byClient.slice(0, 8);
   const max = Math.max(0, ...rows.map((row) => row.totalTokens));
   return (
-    <Card title="工具" subtitle="点击查看该工具的会话">
+    <Card title={overviewText().tool} subtitle={overviewText().drillTool}>
       {rows.length === 0 ? (
-        <EmptyState title="没有工具数据" />
+        <EmptyState title={overviewText().emptyTool} />
       ) : (
         <ul className="-mx-2 grid grid-cols-1 gap-x-6 gap-y-0.5 min-[700px]:grid-cols-2">
           {rows.map((row) => {
@@ -575,17 +580,17 @@ function ModelCard({ summary }: { summary: Summary }) {
   const rows = summary.byModel.slice(0, 8);
   const max = Math.max(0, ...rows.map((row) => row.totalTokens));
   return (
-    <Card title="模型" subtitle={`前 ${rows.length} 个模型`} bodyClassName="px-0 pb-2">
+    <Card title={overviewText().model} subtitle={overviewText().topModels({ count: rows.length })} bodyClassName="px-0 pb-2">
       {rows.length === 0 ? (
-        <EmptyState title="没有模型数据" />
+        <EmptyState title={overviewText().noModels} />
       ) : (
         <table className="w-full table-fixed text-left text-[13px]">
           <thead className="text-xs text-ink-3">
             <tr>
-              <th className="w-[38%] px-5 pb-2 font-medium">模型</th>
+              <th className="w-[38%] px-5 pb-2 font-medium">{overviewText().model}</th>
               <th className="px-2 pb-2 font-medium">Tokens</th>
-              <th className="w-[16%] px-2 pb-2 text-right font-medium">成本</th>
-              <th className="w-[18%] px-5 pb-2 text-right font-medium">缓存命中</th>
+              <th className="w-[16%] px-2 pb-2 text-right font-medium">{overviewText().cost}</th>
+              <th className="w-[18%] px-5 pb-2 text-right font-medium">{overviewText().cacheHits}</th>
             </tr>
           </thead>
           <tbody>
@@ -619,10 +624,9 @@ function RecentCard({ page, error, reload }: { page: SessionPage | null; error: 
   const { go, openSession } = useNav();
   return (
     <Card
-      title="最近会话"
+      title={overviewText().recentSessions}
       action={
-        <Button variant="ghost" size="sm" onClick={() => go("sessions")}>
-          全部 <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+        <Button variant="ghost" size="sm" onClick={() => go("sessions")}>{overviewText().all}<ChevronRight className="h-3.5 w-3.5" aria-hidden />
         </Button>
       }
       bodyClassName="px-2 pb-2"
@@ -636,7 +640,7 @@ function RecentCard({ page, error, reload }: { page: SessionPage | null; error: 
           ))}
         </div>
       ) : page.sessions.length === 0 ? (
-        <EmptyState title="没有会话" hint="当前时间范围和筛选条件下没有会话。" />
+        <EmptyState title={overviewText().noSessions} hint={overviewText().noSessionsHint} />
       ) : (
         <ul>
           {page.sessions.map((session) => (
@@ -656,7 +660,7 @@ function RecentCard({ page, error, reload }: { page: SessionPage | null; error: 
                     {session.models[0] ? <ModelName id={session.models[0]} /> : "—"}
                     {session.models.length > 1 ? ` +${session.models.length - 1}` : ""}
                     {session.projectLabel ? ` · ${session.projectLabel}` : ""}
-                    {session.subagentCount > 0 ? ` · ${session.subagentCount} 个子代理` : ""}
+                    {session.subagentCount > 0 ? overviewText().subagents({ subagentCount: session.subagentCount }) : ""}
                   </span>
                   <span className="shrink-0">{relativeTime(session.lastUsedAt)}</span>
                 </div>
@@ -670,10 +674,10 @@ function RecentCard({ page, error, reload }: { page: SessionPage | null; error: 
 }
 
 export function deviceTone(device: DeviceStatus): { tone: "good" | "neutral" | "warn" | "bad"; label: string } {
-  if (device.clients.some((client) => client.errorCode)) return { tone: "bad", label: "有 agent 读取出错" };
-  if (device.connection === "online") return { tone: "good", label: "在线" };
-  if (device.connection === "long_offline") return { tone: "warn", label: "长期未上线" };
-  return { tone: "neutral", label: "离线" };
+  if (device.clients.some((client) => client.errorCode)) return { tone: "bad", label: overviewText().agentError };
+  if (device.connection === "online") return { tone: "good", label: overviewText().online };
+  if (device.connection === "long_offline") return { tone: "warn", label: overviewText().longOffline };
+  return { tone: "neutral", label: overviewText().offline };
 }
 
 function DeviceStrip({ data, error, reload }: { data: Devices | null; error: unknown; reload: () => void }) {
@@ -682,11 +686,10 @@ function DeviceStrip({ data, error, reload }: { data: Devices | null; error: unk
   const local = status?.mode === "local";
   return (
     <Card
-      title="设备"
-      subtitle="台式机关机、笔记本合盖时显示离线是正常的，开机后会自动补传"
+      title={overviewText().devices}
+      subtitle={overviewText().offlineHint}
       action={
-        <Button variant="ghost" size="sm" onClick={() => go("devices")}>
-          管理 <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+        <Button variant="ghost" size="sm" onClick={() => go("devices")}>{overviewText().manage}<ChevronRight className="h-3.5 w-3.5" aria-hidden />
         </Button>
       }
     >
@@ -713,7 +716,7 @@ function DeviceStrip({ data, error, reload }: { data: Devices | null; error: unk
                 <div className="flex items-center gap-2">
                   <StatusDot tone={tone.tone} />
                   <span className="truncate text-[13px] font-medium text-ink">{device.displayName}</span>
-                  {device.isCurrent && <Badge tone="primary">本机</Badge>}
+                  {device.isCurrent && <Badge tone="primary">{overviewText().current}</Badge>}
                 </div>
                 <div className="mt-1 truncate text-xs text-ink-3">
                   {platformLabel(device.platform)} {formFactorLabel(device.formFactor)} · {tone.label}
@@ -723,8 +726,11 @@ function DeviceStrip({ data, error, reload }: { data: Devices | null; error: unk
                   <Num value={usage?.totalTokens ?? 0} plain className="text-base font-semibold text-ink" />
                   <span className={cn("text-[11px]", device.backfillComplete ? "text-ink-3" : "text-[color-mix(in_oklch,var(--warn)_60%,var(--ink))]")}>
                     {device.backfillComplete
-                      ? "历史已补齐"
-                      : `${local && device.isCurrent ? "历史整理中" : "历史上传中"}${device.outboxBacklog ? `（${compact(device.outboxBacklog)}）` : ""}`}
+                      ? overviewText().historyReady
+                      : overviewText().backfillStatus({
+                        status: local && device.isCurrent ? overviewText().localBackfill : overviewText().remoteBackfill,
+                        count: device.outboxBacklog ? compact(device.outboxBacklog) : null,
+                      })}
                   </span>
                 </div>
               </button>

@@ -1,6 +1,24 @@
 {
   "id": "clawd",
   "displayName": "Clawd",
+  "locales": {
+    "en": {
+      "displayName": "Clawd",
+      "subtitle": "Claude Code · Original Clawd",
+      "description": "Anthropic's Clawd, with character art and animation frames from the Claude desktop app.",
+      "tapLabels": [
+        "Wave",
+        "Happy wiggle",
+        "Hop",
+        "Cover face",
+        "Look around",
+        "Breakdance",
+        "Dizzy",
+        "Cheer",
+        "Meditate"
+      ]
+    }
+  },
   "description": "Anthropic 出品的 Clawd，使用 Claude 桌面应用内置的角色和动作帧。",
   "spriteVersionNumber": 2,
   "spritesheetPath": "spritesheet.png",

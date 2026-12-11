@@ -327,7 +327,10 @@ pub fn login(server: &str, email: &str, code: &str) -> CmdResult<SignedIn> {
     Ok(SignedIn {
         session,
         email: body["email"].as_str().unwrap_or(&email).to_owned(),
-        space_name: body["spaceName"].as_str().unwrap_or("我的空间").to_owned(),
+        space_name: body["spaceName"]
+            .as_str()
+            .unwrap_or(crate::i18n::Lang::ZhCn.my_space())
+            .to_owned(),
         avatar_url,
         provider,
         display_name: body["displayName"].as_str().map(str::to_owned),
@@ -579,7 +582,10 @@ fn signed_in_from(server: &str, body: &Value) -> CmdResult<SignedIn> {
     Ok(SignedIn {
         session,
         email: body["email"].as_str().unwrap_or_default().to_owned(),
-        space_name: body["spaceName"].as_str().unwrap_or("我的空间").to_owned(),
+        space_name: body["spaceName"]
+            .as_str()
+            .unwrap_or(crate::i18n::Lang::ZhCn.my_space())
+            .to_owned(),
         avatar_url,
         provider,
         display_name: body["displayName"].as_str().map(str::to_owned),

@@ -1,6 +1,13 @@
 {
   "id": "codex",
   "displayName": "Codex · Codey",
+  "locales": {
+    "en": {
+      "displayName": "Codey",
+      "subtitle": "OpenAI Codex · Default pet",
+      "description": "Codey, the blue robot from OpenAI's official Codex demo."
+    }
+  },
   "subtitle": "OpenAI Codex · 默认宠物",
   "description": "OpenAI Codex 官方演示中的蓝色机器人 Codey。",
   "spriteVersionNumber": 1,

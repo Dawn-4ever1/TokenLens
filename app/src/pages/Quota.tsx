@@ -1,3 +1,4 @@
+import { quotaText } from "../i18n/zh-CN/quota";
 import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ClientName } from "@/components/common";
@@ -77,17 +78,14 @@ export function Quota() {
   return (
     <div className="space-y-[var(--stack-space)]" data-testid="quota-page">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
-        <p className="max-w-2xl text-xs leading-5 text-ink-3">
-          Codex、Claude Code 记在这台电脑上的最新订阅额度。只读本机记录，不联网、不读取登录信息，也不上传；数字截至工具上一次更新，不受日期和筛选影响。
-        </p>
+        <p className="max-w-2xl text-xs leading-5 text-ink-3">{quotaText().intro}</p>
         <Button variant="ghost" size="sm" onClick={reload}>
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden /> 重新读取
-        </Button>
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden />{quotaText().reread}</Button>
       </div>
       {quotas === null ? (
         failed ? (
           <Card>
-            <EmptyState title="暂时读不到额度" hint="请稍后点「重新读取」。" />
+            <EmptyState title={quotaText().unavailable} hint={quotaText().retryHint} />
           </Card>
         ) : (
           <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
@@ -98,8 +96,8 @@ export function Quota() {
       ) : quotas.subscriptions.length === 0 ? (
         <Card>
           <EmptyState
-            title="这台电脑上还没有订阅额度"
-            hint="用订阅账号登录 Codex 或 Claude Code 并使用一次后，额度会出现在这里。用 API Key 登录的工具没有订阅额度。"
+            title={quotaText().empty}
+            hint={quotaText().emptyHint}
           />
         </Card>
       ) : (
@@ -115,7 +113,7 @@ export function Quota() {
 
 function updatedText(updatedAt: string, now: number): string {
   const ago = relativeTime(updatedAt, now);
-  return ago === "刚刚" ? "刚刚更新" : `${ago}更新`;
+  return ago === quotaText().justNow ? quotaText().updatedNow : quotaText().updatedAgo({ ago });
 }
 
 function SubscriptionCard({ subscription, now }: { subscription: SubscriptionQuota; now: number }) {
@@ -131,14 +129,14 @@ function SubscriptionCard({ subscription, now }: { subscription: SubscriptionQuo
       }
       action={
         subscription.updatedAt ? (
-          <Tip content={`${name} 上次读取额度：${dateTime(subscription.updatedAt)}`}>
+          <Tip content={quotaText().lastRead({ name, time: dateTime(subscription.updatedAt) })}>
             <span className="text-xs leading-6 text-ink-3">{updatedText(subscription.updatedAt, now)}</span>
           </Tip>
         ) : undefined
       }
     >
       {subscription.status === "unreadable" ? (
-        <p className="py-2 text-sm leading-6 text-ink-3">暂时读不到额度：{name} 可能换了记录方式，需要等 TokenLens 更新适配。</p>
+        <p className="py-2 text-sm leading-6 text-ink-3">{quotaText().unsupported({ name })}</p>
       ) : (
         <ul className="space-y-5 pt-1">
           {subscription.windows.map((limit, index) => (
@@ -160,7 +158,7 @@ function QuotaRow({ name, limit, now }: { name: string; limit: QuotaWindow; now:
     <li className="min-w-0">
       <div className="flex min-w-0 items-baseline justify-between gap-3">
         <span className="truncate text-[13px] text-ink-2">{label}</span>
-        <span className={cn("num shrink-0 text-base font-semibold", TEXT[tone])}>{renewed ? "已重置" : usedText(used)}</span>
+        <span className={cn("num shrink-0 text-base font-semibold", TEXT[tone])}>{renewed ? quotaText().reset : usedText(used)}</span>
       </div>
       <div
         role="meter"
@@ -174,8 +172,8 @@ function QuotaRow({ name, limit, now }: { name: string; limit: QuotaWindow; now:
         <div className="h-full rounded-[var(--radius-small)]" style={{ width: `${used}%`, background: BAR[tone] }} />
       </div>
       <div className="mt-1.5 flex min-w-0 flex-wrap justify-between gap-x-3 text-[11px] text-ink-3">
-        <span>{renewed ? "上次读数之后已重置，下次使用后更新" : countdown ?? ""}</span>
-        {!renewed && limit.resetsAt && <span className="num">重置于 {dateTime(limit.resetsAt)}</span>}
+        <span>{renewed ? quotaText().resetHint : countdown ?? ""}</span>
+        {!renewed && limit.resetsAt && <span className="num">{quotaText().resetAt({ time: dateTime(limit.resetsAt) })}</span>}
       </div>
     </li>
   );

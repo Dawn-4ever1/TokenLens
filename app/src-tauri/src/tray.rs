@@ -43,6 +43,8 @@ pub enum Poke {
 }
 
 struct Items {
+    open: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
     today: MenuItem<Wry>,
     status: MenuItem<Wry>,
     sync: MenuItem<Wry>,
@@ -73,18 +75,46 @@ pub fn poke<R: tauri::Runtime>(app: &AppHandle<R>, poke: Poke) {
     }
 }
 
+pub fn refresh_language(app: &AppHandle) -> tauri::Result<()> {
+    let tray = app.state::<Tray<Wry>>();
+    let items = &tray.items;
+    let lang = crate::i18n::current();
+    items.open.set_text(lang.open_dashboard())?;
+    items.quit.set_text(lang.quit())?;
+    items.sync.set_text(lang.sync())?;
+    items.autostart.set_text(lang.autostart())?;
+    items.show_pet.set_text(lang.show_pet())?;
+    items.pet_passthrough.set_text(lang.pet_pass())?;
+    poke(app, Poke::Status);
+    Ok(())
+}
+
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let none = None::<&str>;
     let pet = pet::tray_settings(app);
     let items = Items {
-        today: MenuItem::with_id(app, TODAY, "今日 —", false, none)?,
-        status: MenuItem::with_id(app, STATUS, "读取中", false, none)?,
-        sync: MenuItem::with_id(app, SYNC, "立即同步", true, none)?,
-        pause: MenuItem::with_id(app, PAUSE, "暂停采集", true, none)?,
+        open: MenuItem::with_id(
+            app,
+            OPEN,
+            crate::i18n::current().open_dashboard(),
+            true,
+            none,
+        )?,
+        quit: MenuItem::with_id(app, QUIT, crate::i18n::current().quit(), true, none)?,
+        today: MenuItem::with_id(
+            app,
+            TODAY,
+            crate::i18n::current().today_empty(),
+            false,
+            none,
+        )?,
+        status: MenuItem::with_id(app, STATUS, crate::i18n::current().reading(), false, none)?,
+        sync: MenuItem::with_id(app, SYNC, crate::i18n::current().sync(), true, none)?,
+        pause: MenuItem::with_id(app, PAUSE, crate::i18n::current().pause(), true, none)?,
         autostart: CheckMenuItem::with_id(
             app,
             AUTOSTART,
-            "开机启动",
+            crate::i18n::current().autostart(),
             !cfg!(debug_assertions),
             false,
             none,
@@ -92,7 +122,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         show_pet: CheckMenuItem::with_id(
             app,
             "pet-toggle",
-            "显示桌面宠物",
+            crate::i18n::current().show_pet(),
             true,
             pet.enabled,
             none,
@@ -100,21 +130,19 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         pet_passthrough: CheckMenuItem::with_id(
             app,
             "pet-pass",
-            "宠物鼠标穿透",
+            crate::i18n::current().pet_pass(),
             pet.enabled,
             pet.click_through,
             none,
         )?,
     };
-    let open = MenuItem::with_id(app, OPEN, "打开看板", true, none)?;
-    let quit = MenuItem::with_id(app, QUIT, "退出 TokenLens", true, none)?;
     let menu = Menu::with_items(
         app,
         &[
             &items.today,
             &items.status,
             &PredefinedMenuItem::separator(app)?,
-            &open,
+            &items.open,
             &items.sync,
             &items.pause,
             &items.autostart,
@@ -122,7 +150,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             &items.show_pet,
             &items.pet_passthrough,
             &PredefinedMenuItem::separator(app)?,
-            &quit,
+            &items.quit,
         ],
     )?;
     let builder = TrayIconBuilder::with_id("main")
@@ -222,30 +250,30 @@ pub fn on_menu_event(app: &AppHandle, event: &MenuEvent) {
 pub fn state_label(status: &AppStatus) -> &'static str {
     let c = &status.collector;
     if !status.paired {
-        return "未配对";
+        return crate::i18n::current().unpaired();
     }
     if c.paused {
-        return "采集已暂停";
+        return crate::i18n::current().paused();
     }
     if c.last_error.is_some() {
-        return "采集出错";
+        return crate::i18n::current().scan_error();
     }
     if !c.running {
-        return "采集未运行";
+        return crate::i18n::current().stopped();
     }
     let upload = c.upload_state.as_deref().unwrap_or("ok");
     if upload == "queue_error" {
-        "服务器同步出错，本机继续记录"
+        crate::i18n::current().sync_error()
     } else if upload == "pairing_required" {
-        "凭据失效，需重新配对"
+        crate::i18n::current().revoked()
     } else if upload == "upgrade_required" || status.app_outdated {
-        "需要升级应用"
+        crate::i18n::current().upgrade()
     } else if upload.starts_with("blocked:") {
-        "上传被服务器拒绝"
+        crate::i18n::current().rejected()
     } else if upload.starts_with("backoff:") {
-        "等待重试上传"
+        crate::i18n::current().retry_upload()
     } else {
-        "后台采集中"
+        crate::i18n::current().tracking()
     }
 }
 
@@ -258,13 +286,13 @@ fn status_line(status: &AppStatus, now: i64) -> String {
         .collector
         .last_upload_at
         .or(status.collector.last_heartbeat_at);
-    format!("{label} · 最后同步 {}", format::relative(now, last))
+    crate::i18n::current().last_sync(label, format::relative(now, last))
 }
 
 fn today_line(total: Option<f64>) -> String {
     match total {
-        Some(total) => format!("今日 {} tokens", format::compact(total)),
-        None => "今日 —".to_owned(),
+        Some(total) => crate::i18n::current().today_tokens(format::compact(total)),
+        None => crate::i18n::current().today_empty().to_owned(),
     }
 }
 
@@ -278,9 +306,9 @@ fn menu_bar_title(total: Option<f64>, enabled: bool) -> Option<String> {
 #[cfg(any(target_os = "macos", test))]
 fn menu_bar_tooltip(status: &AppStatus) -> String {
     if status.server.is_some() {
-        "TokenLens · 今日全部设备 · 包含缓存读取".to_owned()
+        crate::i18n::current().all_today().to_owned()
     } else {
-        "TokenLens · 今日本机 · 包含缓存读取".to_owned()
+        crate::i18n::current().local_today().to_owned()
     }
 }
 
@@ -426,9 +454,9 @@ fn refresh_loop(app: &AppHandle, receiver: &Receiver<Poke>) {
             .sync
             .set_enabled(status.paired && !status.collector.paused);
         let _ = items.pause.set_text(if status.collector.paused {
-            "恢复采集"
+            crate::i18n::current().resume()
         } else {
-            "暂停采集"
+            crate::i18n::current().pause()
         });
         let _ = items.pause.set_enabled(status.paired);
         let _ = items.autostart.set_checked(status.autostart == Some(true));

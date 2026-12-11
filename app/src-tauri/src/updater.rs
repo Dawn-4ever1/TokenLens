@@ -18,19 +18,19 @@ const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const CHECK_ERROR: &str = "暂时连不上更新服务，请稍后再试";
-const MIRROR_BEHIND: &str = "更新源尚未同步到此版本，请稍后重试";
-const DOWNLOAD_ERROR: &str = "更新包没能下载完成，请稍后重试";
+const CHECK_ERROR: &str = "updater_check_error";
+const MIRROR_BEHIND: &str = "updater_mirror_behind";
+const DOWNLOAD_ERROR: &str = "updater_download_error";
 const GITHUB_ORIGIN: &str = "https://github.com";
 const MIRROR_ORIGIN: &str = "https://tokenlens.online";
 const GITHUB_MANIFEST: &str =
     "https://github.com/Dawn-4ever1/TokenLens/releases/latest/download/latest.json";
 const MIRROR_MANIFEST: &str = "https://tokenlens.online/downloads/latest.json";
 const GITHUB_RELEASE_PATH: &str = "/Dawn-4ever1/TokenLens/releases/download/";
-const VERIFY_ERROR: &str = "更新包校验失败，没有安装；请稍后重试";
-const FALLBACK_ERROR: &str = "更新服务提供的下载地址无效，没有安装";
-const INSTALL_ERROR: &str = "更新没能安装，请稍后重试";
-const SETTINGS_ERROR: &str = "没能保存自动检查设置，请再试一次";
+const VERIFY_ERROR: &str = "updater_verify_error";
+const FALLBACK_ERROR: &str = "updater_fallback_error";
+const INSTALL_ERROR: &str = "updater_install_error";
+const SETTINGS_ERROR: &str = "updater_settings_error";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -61,6 +61,7 @@ pub struct UpdateStatus {
     pub phase: Phase,
     pub version: Option<String>,
     pub notes: Option<String>,
+    pub notes_en: Option<String>,
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub error: Option<&'static str>,
@@ -99,6 +100,7 @@ impl UpdateState {
                     phase: Phase::Idle,
                     version: None,
                     notes: None,
+                    notes_en: None,
                     downloaded_bytes: 0,
                     total_bytes: None,
                     error: None,
@@ -331,6 +333,14 @@ fn source_download_url(source: Source, version: &str, filename: &str) -> Option<
 
 /// Change only the selected platform's URL. The signature and signed-version
 /// policy still come from the same manifest and the official updater config.
+fn english_notes(raw: &Value) -> Option<String> {
+    raw.pointer("/notesByLocale/en")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 fn rewritten_manifest(raw_json: &Value, target: &str, source: Source) -> Option<Value> {
     let version = raw_json.get("version")?.as_str()?;
     let platforms = raw_json.get("platforms").and_then(Value::as_object);
@@ -491,6 +501,7 @@ fn finish_check(
             };
             inner.status.version = Some(fresh.clone());
             inner.status.notes = candidate.update.body.clone();
+            inner.status.notes_en = english_notes(&candidate.update.raw_json);
             inner.status.error = None;
             inner.status.downloaded_bytes = 0;
             inner.status.total_bytes = None;
@@ -506,6 +517,7 @@ fn finish_check(
             inner.status.phase = Phase::Latest;
             inner.status.version = None;
             inner.status.notes = None;
+            inner.status.notes_en = None;
             inner.status.error = None;
             inner.candidate = None;
             None
@@ -806,6 +818,7 @@ mod tests {
         let mut raw_json = json!({
             "version": "2.0.0",
             "notes": "保留这些更新说明",
+            "notesByLocale": {"en": "English release notes"},
             "pub_date": "2025-01-01T00:00:00Z",
             "platforms": {
                 "darwin-aarch64": {
@@ -873,6 +886,14 @@ mod tests {
             assert_eq!(
                 fallback.update.raw_json["platforms"][other_target],
                 primary.update.raw_json["platforms"][other_target]
+            );
+            assert_eq!(
+                english_notes(&primary.update.raw_json).as_deref(),
+                Some("English release notes")
+            );
+            assert_eq!(
+                english_notes(&fallback.update.raw_json),
+                english_notes(&primary.update.raw_json)
             );
             let mut expected_raw = primary.update.raw_json.clone();
             expected_raw["platforms"][target]["url"] = json!(expected);

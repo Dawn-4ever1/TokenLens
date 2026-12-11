@@ -1,3 +1,5 @@
+import { initialLanguage, languageOf, settingsKey, type Language } from "../i18n/language";
+import { preferencesText } from "../i18n/zh-CN/preferences";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { usePersistent } from "./store";
 
@@ -5,12 +7,13 @@ export type ThemeMode = "light" | "dark" | "system";
 export type Direction = "editorial" | "graphite" | "paper";
 
 export const DIRECTIONS: { key: Direction; label: string; description: string }[] = [
-  { key: "editorial", label: "舒适", description: "大数字、暖色构成条与暖色圆角柱（推荐）" },
-  { key: "graphite", label: "终端", description: "等宽数字、格线分区与规整柱状图" },
-  { key: "paper", label: "书卷", description: "报纸式标题、自动结论句与纤细墨色柱" },
+  { key: "editorial", get label() { return preferencesText().cozy; }, get description() { return preferencesText().cozyDescription; } },
+  { key: "graphite", get label() { return preferencesText().terminal; }, get description() { return preferencesText().terminalDescription; } },
+  { key: "paper", get label() { return preferencesText().paper; }, get description() { return preferencesText().paperDescription; } },
 ];
 
 export interface Settings {
+  language: Language;
   theme: ThemeMode;
   direction: Direction;
   refreshSeconds: number;
@@ -18,7 +21,7 @@ export interface Settings {
   exactNumbers: boolean;
 }
 
-const DEFAULTS: Settings = { theme: "system", direction: "editorial", refreshSeconds: 60, exactNumbers: false };
+const DEFAULTS: Settings = { get language() { return initialLanguage(); }, theme: "system", direction: "editorial", refreshSeconds: 60, exactNumbers: false };
 const REFRESH_CHOICES = new Set([0, 30, 60, 300]);
 
 export function normalizeSettings(value: unknown): Settings | null {
@@ -30,7 +33,7 @@ export function normalizeSettings(value: unknown): Settings | null {
     ? c.refreshSeconds
     : DEFAULTS.refreshSeconds;
   const exactNumbers = typeof c.exactNumbers === "boolean" ? c.exactNumbers : DEFAULTS.exactNumbers;
-  return { theme, direction, refreshSeconds, exactNumbers };
+  return { language: languageOf(c.language), theme, direction, refreshSeconds, exactNumbers };
 }
 
 interface SettingsContext {
@@ -59,7 +62,7 @@ function applyRootTheme(direction: Direction, dark: boolean): { direction: Direc
 }
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = usePersistent<Settings>("tokenlens.settings.v1", DEFAULTS, undefined, normalizeSettings);
+  const [settings, setSettings] = usePersistent<Settings>(settingsKey, DEFAULTS, undefined, normalizeSettings);
   const [prefersDark, setPrefersDark] = useState(systemDark);
   useEffect(() => {
     if (typeof matchMedia === "undefined") return;

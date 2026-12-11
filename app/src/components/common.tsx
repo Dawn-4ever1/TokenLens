@@ -1,3 +1,6 @@
+import { serverCaveat } from "../i18n/zh-CN/server";
+import { useNotice } from "../i18n/react";
+import { commonText } from "../i18n/zh-CN/common";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -14,7 +17,7 @@ import { compact, exact, percent } from "@/lib/format";
 import { useExactNumbers } from "@/lib/settings";
 import { clientColor, clientIcon, clientLabel, isBrandIcon, modelBrand, modelLabel, type BrandName, type IdentityIconName } from "@/lib/labels";
 import { useStatus } from "@/lib/status";
-import { ApiError, type Caveat } from "@/lib/types";
+import { ApiError, type Caveat, type DeviceStatus } from "@/lib/types";
 import { BrandMark } from "./brandMarks";
 import { Badge, Button, ErrorState, Tip, cn } from "./ui";
 
@@ -30,7 +33,7 @@ export function Num({ value, className, suffix, plain }: { value: number; classN
   const unit = suffix ? ` ${suffix}` : "";
   if (short === full) return <span className={cn("num", className)}>{short}</span>;
   const text = showExact ? full : short;
-  const other = showExact ? `约 ${short}${unit}` : `精确值 ${full}${unit}`;
+  const other = showExact ? commonText().approximate({ short, unit }) : commonText().exactValue({ full, unit });
   // Lets a `.num-fit` container shrink a long exact count instead of overflowing.
   const fit = showExact ? ({ "--num-chars": text.length } as CSSProperties) : undefined;
   if (plain) {
@@ -47,7 +50,7 @@ export function Num({ value, className, suffix, plain }: { value: number; classN
       content={
         <>
           {other}
-          <div className="text-ink-3">{showExact ? "点击切回简写" : "点击显示精确数字"}</div>
+          <div className="text-ink-3">{showExact ? commonText().switchCompact : commonText().switchExact}</div>
         </>
       }
     >
@@ -69,14 +72,14 @@ export function Num({ value, className, suffix, plain }: { value: number; classN
 }
 
 /** Period-over-period change; usage going up is not "bad", so it stays neutral. */
-export function Delta({ current, previous, points, label = "与上一周期相比" }: { current: number | null; previous: number | null | undefined; points?: boolean; label?: string }) {
+export function Delta({ current, previous, points, label = commonText().previousPeriod }: { current: number | null; previous: number | null | undefined; points?: boolean; label?: string }) {
   if (current === null || previous === null || previous === undefined) return null;
   let text: string;
   let direction: number;
   if (points) {
     const diff = (current - previous) * 100;
     direction = Math.abs(diff) < 0.05 ? 0 : Math.sign(diff);
-    text = `${diff >= 0 ? "+" : ""}${diff.toFixed(1)} 个百分点`;
+    text = commonText().percentagePoints({ sign: diff >= 0 ? "+" : "", points: diff.toFixed(1) });
   } else {
     if (previous === 0) return null;
     const rate = (current - previous) / previous;
@@ -84,7 +87,7 @@ export function Delta({ current, previous, points, label = "与上一周期相�
     text = `${rate >= 0 ? "+" : ""}${percent(rate)}`;
   }
   const Icon = direction > 0 ? ArrowUpRight : direction < 0 ? ArrowDownRight : Minus;
-  if (direction === 0) text = "持平";
+  if (direction === 0) text = commonText().flat;
   return (
     <Tip content={label}>
       <span className="num inline-flex items-center gap-0.5 text-xs text-ink-2">
@@ -153,7 +156,7 @@ export function ShareBar({ value, max, color, className }: { value: number; max:
 
 const CAVEAT_TONE = { info: "neutral", warning: "warn", error: "bad" } as const;
 
-export function CaveatList({ caveats, className }: { caveats: Caveat[]; className?: string }) {
+export function CaveatList({ caveats, className, devices, unpriced }: { caveats: Caveat[]; className?: string; devices?: DeviceStatus[]; unpriced?: number }) {
   // Token precision and cost-estimate chips are hidden (D065); the data and
   // the separate cost wording in charts/settings remain available.
   const visible = caveats.filter(
@@ -166,7 +169,7 @@ export function CaveatList({ caveats, className }: { caveats: Caveat[]; classNam
   return (
     <div className={cn("flex flex-wrap items-center gap-1.5", className)}>
       {visible.map((caveat, index) => (
-        <Tip key={`${caveat.code}-${caveat.deviceId ?? ""}-${caveat.client ?? ""}-${index}`} content={caveat.message}>
+        <Tip key={`${caveat.code}-${caveat.deviceId ?? ""}-${caveat.client ?? ""}-${index}`} content={serverCaveat(caveat, devices?.find(d => d.deviceId === caveat.deviceId), unpriced)}>
           <span>
             <Badge tone={CAVEAT_TONE[caveat.severity]} className="max-w-80">
               <Info className="h-3 w-3 shrink-0" aria-hidden />
@@ -182,21 +185,21 @@ export function CaveatList({ caveats, className }: { caveats: Caveat[]; classNam
 function caveatTitle(caveat: Caveat): string {
   switch (caveat.code) {
     case "partial_cost":
-      return "部分价格不全";
+      return commonText().incompletePrices;
     case "unpriced_tokens":
-      return "部分未定价";
+      return commonText().unpriced;
     case "device_long_offline":
-      return "设备长期未上线";
+      return commonText().offlineOutdated;
     case "collector_outdated":
-      return "采集端需要升级";
+      return commonText().collectorOutdated;
     case "app_outdated":
-      return "应用需要升级";
+      return commonText().appOutdated;
     case "backfill_incomplete":
-      return "历史数据仍在上传";
+      return commonText().backfilling;
     case "client_error":
-      return "某个 agent 读取出错";
+      return commonText().readError;
     case "imported_history":
-      return "含导入的历史";
+      return commonText().imported;
     default:
       return caveat.code;
   }
@@ -206,7 +209,7 @@ function caveatTitle(caveat: Caveat): string {
 export function LoadError({ error, onRetry, compact: small }: { error: unknown; onRetry?: () => void; compact?: boolean }) {
   const { set } = useStatus();
   const [busy, setBusy] = useState(false);
-  const [unpairError, setUnpairError] = useState<string | null>(null);
+  const [unpairError, setUnpairError] = useNotice(null);
   const kind = error instanceof ApiError ? error.kind : null;
   if (kind === "unauthorized" || kind === "not_paired") {
     const repair = () => {
@@ -216,7 +219,7 @@ export function LoadError({ error, onRetry, compact: small }: { error: unknown; 
       void app
         .unpair()
         .then(set)
-        .catch((reason: unknown) => setUnpairError(errorMessage(reason)))
+        .catch((reason: unknown) => setUnpairError(() => errorMessage(reason)))
         .finally(() => setBusy(false));
     };
     return (
@@ -224,7 +227,7 @@ export function LoadError({ error, onRetry, compact: small }: { error: unknown; 
         <p className="text-sm leading-6 text-ink-2">{errorMessage(error)}</p>
         {unpairError && <p className="text-xs text-bad">{unpairError}</p>}
         <Button variant="primary" disabled={busy} onClick={repair}>
-          {busy ? "处理中…" : "重新配对"}
+          {busy ? commonText().busy : commonText().pairAgain}
         </Button>
       </div>
     );

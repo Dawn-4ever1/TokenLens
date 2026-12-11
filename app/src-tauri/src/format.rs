@@ -66,14 +66,14 @@ fn grouped(value: u64) -> String {
 
 pub fn relative(now_ms: i64, then_ms: Option<i64>) -> String {
     let Some(then) = then_ms else {
-        return "从未".to_owned();
+        return crate::i18n::current().never().to_owned();
     };
     let seconds = (now_ms - then).max(0) / 1000;
     match seconds {
-        0..60 => "刚刚".to_owned(),
-        60..3600 => format!("{} 分钟前", seconds / 60),
-        3600..86_400 => format!("{} 小时前", seconds / 3600),
-        _ => format!("{} 天前", seconds / 86_400),
+        0..60 => crate::i18n::current().just_now().to_owned(),
+        60..3600 => crate::i18n::current().minutes_ago(seconds / 60),
+        3600..86_400 => crate::i18n::current().hours_ago(seconds / 3600),
+        _ => crate::i18n::current().days_ago(seconds / 86_400),
     }
 }
 

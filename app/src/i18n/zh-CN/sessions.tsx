@@ -1,0 +1,45 @@
+import { en } from "../en/sessions";
+import { exact } from "../number";
+import { messages } from "../locale";
+
+const zhCN = {
+  recent: "最近",
+  cost: "成本",
+  turns: "轮次",
+  searchHint: "搜索标题、会话 ID、模型或项目",
+  search: "搜索会话",
+  clearSearch: "清除搜索",
+  sort: "排序",
+  total: ({ rangeLabel, count }: { rangeLabel: string; count: number }) => `${rangeLabel} · 共 ${exact(count)} 个会话`,
+  noMatches: "没有匹配的会话",
+  empty: "这个范围内没有会话",
+  searchDescription: "搜索会匹配会话标题、ID、模型名和项目名。",
+  clearOrChange: "当前筛选条件下没有会话，可以清除筛选或换一个时间范围。",
+  tryRange: "换一个时间范围试试。如果刚配对，第一次上传可能需要几分钟。",
+  clearFilters: "清除筛选",
+  loading: "加载中…",
+  loadMore: ({ shown, total }: { shown: number; total: number }) => `加载更多（已显示 ${shown} / ${exact(total)}）`,
+  privacy: "只显示数字统计、会话标题和项目名；提示词、回答和代码不会上传。",
+  session: "会话",
+  device: "设备",
+  model: "模型",
+  totalTokens: "总 tokens",
+  cacheRead: "缓存读取",
+  output: "输出",
+  lastUsed: "最后使用",
+  unknownModel: "未知模型",
+  sessionIdentity: ({ tool, deviceName, models, sessionId }: { tool: string; deviceName: string; models: string; sessionId: string }) => `${tool} · ${deviceName} · ${models} · 会话 ${sessionId}`,
+  subagentCount: ({ subagentCount }: { subagentCount: number }) => <>{"含 "}{subagentCount}{" 个子代理"}</>,
+  timestamps: ({ firstUsed, lastUsed }: { firstUsed: string; lastUsed: string }) => `开始 ${firstUsed} · 最后 ${lastUsed}`,
+  allProjects: "所有项目",
+  selectedProject: "已选项目",
+  selectedProjects: ({ selectedCount }: { selectedCount: number }) => `已选 ${selectedCount} 个项目`,
+  filterProject: "按项目筛选",
+  project: "项目",
+  clear: "清除",
+  loadingProjects: "正在读取项目…",
+  noProjects: "暂无项目",
+  untagged: "未标记项目",
+};
+
+export const sessionsText = messages({ "zh-CN": zhCN, en });

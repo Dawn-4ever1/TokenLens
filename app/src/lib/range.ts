@@ -1,12 +1,13 @@
+import { rangeText } from "../i18n/zh-CN/range";
 export type RangePreset = "today" | "week" | "month" | "all" | "custom";
 export type DeviceScope = "all" | "current";
 
 export const RANGE_PRESETS: { key: RangePreset; label: string }[] = [
-  { key: "today", label: "日" },
-  { key: "week", label: "周" },
-  { key: "month", label: "月" },
-  { key: "all", label: "总计" },
-  { key: "custom", label: "自定义" },
+  { key: "today", get label() { return rangeText().day; } },
+  { key: "week", get label() { return rangeText().week; } },
+  { key: "month", get label() { return rangeText().month; } },
+  { key: "all", get label() { return rangeText().all; } },
+  { key: "custom", get label() { return rangeText().custom; } },
 ];
 
 export interface Filters {
@@ -142,7 +143,7 @@ export function previousSpan(span: DateSpan): DateSpan | null {
 }
 
 export function rangeLabel(filters: Filters, span: DateSpan): string {
-  if (filters.preset === "all") return "总计";
+  if (filters.preset === "all") return rangeText().all;
   if (filters.preset === "custom" && span.from && span.to) return `${span.from} – ${span.to}`;
   return RANGE_PRESETS.find((preset) => preset.key === filters.preset)?.label ?? "";
 }

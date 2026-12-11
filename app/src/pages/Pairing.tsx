@@ -1,3 +1,5 @@
+import { useNotice } from "../i18n/react";
+import { pairingText } from "../i18n/zh-CN/pairing";
 import { Check, ChevronDown, Copy, Mail, ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Dialog, Field, Segmented, cn, inputClass } from "@/components/ui";
@@ -34,18 +36,18 @@ function GoogleIcon({ className }: { className?: string }) {
 function loginError(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.kind === "bad_code" || error.kind === "unauthorized") {
-      return "验证码不对或已过期，请重新获取一封。";
+      return pairingText().badCode;
     }
-    if (error.kind === "bad_email") return "邮箱格式不对，请检查后重试。";
-    if (error.kind === "rate_limited") return "发送太频繁，请稍等一分钟再试。";
-    if (error.kind === "unavailable") return "服务器暂时不能发信，请稍后再试。";
+    if (error.kind === "bad_email") return pairingText().badEmail;
+    if (error.kind === "rate_limited") return pairingText().rateLimited;
+    if (error.kind === "unavailable") return pairingText().mailUnavailable;
   }
   return errorMessage(error);
 }
 
 function pairError(error: unknown): string {
   if (error instanceof ApiError && (error.kind === "bad_code" || error.kind === "unauthorized")) {
-    return "配对码无效或已过期，请在服务器重新生成后重试。";
+    return pairingText().invalidPair;
   }
   return errorMessage(error);
 }
@@ -53,20 +55,20 @@ function pairError(error: unknown): string {
 function githubFailureMessage(code: string | null): string {
   switch (code) {
     case "missing_verified_email":
-      return "GitHub 没有返回已验证邮箱，请先在 GitHub 验证邮箱后重试。";
+      return pairingText().githubUnverified;
     case "github_email_permission":
-      return "GitHub 没有允许读取邮箱，请在 GitHub App 的 Account → Email addresses 中开启 Read 权限后重试。";
+      return pairingText().githubScope;
     case "client_not_configured":
-      return "服务器的 GitHub 授权配置有问题，请联系管理员。";
+      return pairingText().githubConfig;
     case "network":
-      return "服务器暂时连不上 GitHub，请稍后重试。";
+      return pairingText().githubNetwork;
     case "github_profile":
     case "github_response":
-      return "GitHub 账号资料读取失败，请稍后重试。";
+      return pairingText().githubProfile;
     case "oauth_failed":
-      return "GitHub 没有返回有效授权，请重新确认授权后重试。";
+      return pairingText().githubGrant;
     default:
-      return "GitHub 授权没有完成，请重试。";
+      return pairingText().githubFailure;
   }
 }
 
@@ -74,14 +76,14 @@ function githubFailureMessage(code: string | null): string {
 export function Pairing() {
   const { status, set } = useStatus();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useNotice(null);
   const retry = async () => {
     setBusy(true);
     setError(null);
     try {
       set(await app.useLocal({ formFactor: status?.formFactor ?? "laptop", name: "", autostart: true }));
     } catch {
-      setError("无法打开这台电脑上的本机数据库，请稍后重试。");
+      setError(() => pairingText().localDb);
     } finally {
       setBusy(false);
     }
@@ -89,10 +91,10 @@ export function Pairing() {
   return (
     <div className="flex h-full items-center justify-center p-6">
       <div className="card max-w-md space-y-4 p-6">
-        <h1 className="display text-xl text-ink">准备本机数据</h1>
-        <p className="text-sm leading-6 text-ink-2">本机设备已移除或暂时无法打开。点击下方按钮会新建本机设备并重新开始记录；已经移除的本机历史不会恢复，服务器上已有的历史不受影响。</p>
+        <h1 className="display text-xl text-ink">{pairingText().prepareLocal}</h1>
+        <p className="text-sm leading-6 text-ink-2">{pairingText().prepareLocalHint}</p>
         {error && <p role="alert" className="text-sm text-bad">{error}</p>}
-        <Button variant="primary" disabled={busy} onClick={() => void retry()}>{busy ? "正在准备…" : "重新开始本机记录"}</Button>
+        <Button variant="primary" disabled={busy} onClick={() => void retry()}>{busy ? pairingText().preparing : pairingText().restartLocal}</Button>
       </div>
     </div>
   );
@@ -103,7 +105,7 @@ export function ConnectServer({ open, onOpenChange }: { open: boolean; onOpenCha
   const [busy, setBusy] = useState(false);
   // Unmount the form on close so an emailed code is never retained in a hidden form.
   return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)} title="登录 TokenLens" brand={<><AppMark className="h-8 w-8" /><span className="display text-xl text-ink">TokenLens</span></>}>
+    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)} title={pairingText().signIn} brand={<><AppMark className="h-8 w-8" /><span className="display text-xl text-ink">TokenLens</span></>}>
       {open && <ConnectForm onClose={() => onOpenChange(false)} onBusy={setBusy} />}
     </Dialog>
   );
@@ -126,7 +128,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
   const [gg, setGg] = useState<{ authUrl: string } | null>(null);
   const [ggState, setGgState] = useState<"idle" | "pending" | "expired" | "denied" | "failed">("idle");
   const [ggOpening, setGgOpening] = useState(false);
-  const [ggOpenError, setGgOpenError] = useState<string | null>(null);
+  const [ggOpenError, setGgOpenError] = useNotice(null);
   const [copyState, setCopyState] = useState<"idle" | "busy" | "copied" | "failed">("idle");
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const githubGeneration = useRef(0);
@@ -174,7 +176,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
   const [sending, setSending] = useState(false);
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useNotice(null);
 
   const server = where === "cloud" ? cloud : ownServer.trim();
   const defaultName = `${platformLabel(platform)} ${formFactorLabel(formFactor)}`;
@@ -222,7 +224,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
       setNow(ts);
       setSentAt(ts);
     } catch (next) {
-      setError(loginError(next));
+      setError(() => loginError(next));
     } finally {
       setSending(false);
     }
@@ -261,7 +263,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
       set(next);
       onClose();
     } catch (next) {
-      setError(method === "pair" ? pairError(next) : loginError(next));
+      setError(() => method === "pair" ? pairError(next) : loginError(next));
     } finally {
       setBusy(false);
       onBusy(false);
@@ -290,7 +292,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
       setCopyState("idle");
       await app.openGitHubDevicePage(next.verificationUri).catch(() => undefined);
     } catch (next) {
-      if (generation === githubGeneration.current) setError(loginError(next));
+      if (generation === githubGeneration.current) setError(() => loginError(next));
     } finally {
       setBusy(false);
       onBusy(false);
@@ -332,7 +334,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
             set(next.app);
             onClose();
           } else {
-            setError("GitHub 已显示授权成功，但应用没有收到登录结果，请重新开始。");
+            setError(() => pairingText().githubNoResult);
             setGhState("failed");
             setGh(null);
             setCopyState("idle");
@@ -358,7 +360,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
         schedule();
       } catch (next) {
         if (alive && generation === githubGeneration.current) {
-          setError(loginError(next));
+          setError(() => loginError(next));
           setGhState("failed");
           setGh(null);
           setCopyState("idle");
@@ -383,7 +385,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
     try {
       await app.openGoogleAuthPage(authUrl);
     } catch {
-      if (generation === googleGeneration.current) setGgOpenError("未能打开浏览器，请重试或复制链接到浏览器打开。");
+      if (generation === googleGeneration.current) setGgOpenError(() => pairingText().browserFailed);
     } finally {
       if (generation === googleGeneration.current) setGgOpening(false);
     }
@@ -429,7 +431,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
       setGgState("pending");
       await openGoogle(next.authUrl, generation);
     } catch (next) {
-      if (generation === googleGeneration.current) setError(loginError(next));
+      if (generation === googleGeneration.current) setError(() => loginError(next));
     }
   };
 
@@ -459,7 +461,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
           } else {
             invalidateGoogle();
             setBusy(false);
-            setError("Google 已显示授权成功，但应用没有收到登录结果，请重新开始。");
+            setError(() => pairingText().googleNoResult);
             setGgState("failed");
             setGg(null);
           }
@@ -477,7 +479,7 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
         if (alive && generation === googleGeneration.current) {
           invalidateGoogle();
           setBusy(false);
-          setError(loginError(next));
+          setError(() => loginError(next));
           setGgState("failed");
           setGg(null);
         }
@@ -498,30 +500,25 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
     return (
       <div className="space-y-3">
         <Button type="button" className="h-11 w-full justify-center gap-2.5 text-sm" onClick={() => { setChooser(false); setMethod("github"); }}>
-          <GitHubIcon className="h-5 w-5" /> 使用 GitHub 继续
-        </Button>
+          <GitHubIcon className="h-5 w-5" />{pairingText().github}</Button>
         <Button type="button" className="h-11 w-full justify-center gap-2.5 text-sm" onClick={() => { setChooser(false); setMethod("google"); }}>
-          <GoogleIcon className="h-5 w-5" /> 使用 Google 继续
-        </Button>
+          <GoogleIcon className="h-5 w-5" />{pairingText().google}</Button>
         <div className="flex items-center gap-3 py-2 text-xs text-ink-3" aria-hidden>
-          <span className="h-px flex-1 bg-line" />或<span className="h-px flex-1 bg-line" />
+          <span className="h-px flex-1 bg-line" />{pairingText().or}<span className="h-px flex-1 bg-line" />
         </div>
         <Button type="button" className="h-11 w-full justify-center gap-2.5 text-sm" onClick={() => { setChooser(false); setMethod("email"); }}>
-          <Mail className="h-5 w-5" /> 使用邮箱继续
-        </Button>
-        <p className="pt-3 text-center text-xs leading-5 text-ink-3">默认连接 TokenLens 云服务，首次登录自动创建空间</p>
+          <Mail className="h-5 w-5" />{pairingText().email}</Button>
+        <p className="pt-3 text-center text-xs leading-5 text-ink-3">{pairingText().cloudHint}</p>
         {(ghState !== "idle" || ggState !== "idle") && !error && (
           <p role="alert" className="text-center text-[13px] leading-5 text-bad">
-            {ghState === "expired" || ggState === "expired" ? "授权超时了，请重新开始。"
-              : ghState === "denied" || ggState === "denied" ? "你取消了授权。"
+            {ghState === "expired" || ggState === "expired" ? pairingText().timeout
+              : ghState === "denied" || ggState === "denied" ? pairingText().cancelled
               : ghState !== "idle" ? githubFailureMessage(ghFailure)
-              : "Google 授权没有完成，请重试。"}
+              : pairingText().googleFailure}
           </p>
         )}
         {error && <p role="alert" className="text-center text-[13px] leading-5 text-bad">{error}</p>}
-        <button type="button" className="mx-auto block pt-1 text-xs text-ink-3 underline decoration-line underline-offset-4 hover:text-ink" onClick={() => { setWhere("own"); setChooser(false); setMethod("pair"); setError(null); }}>
-          使用自己的服务器
-        </button>
+        <button type="button" className="mx-auto block pt-1 text-xs text-ink-3 underline decoration-line underline-offset-4 hover:text-ink" onClick={() => { setWhere("own"); setChooser(false); setMethod("pair"); setError(null); }}>{pairingText().selfHosted}</button>
       </div>
     );
   }
@@ -529,27 +526,27 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
     <form className="max-h-[75vh] space-y-5 overflow-y-auto" onSubmit={submit}>
       {method === "github" && !gh ? (
         <div className="space-y-4">
-          <p className="text-[13px] leading-6 text-ink-2">在 GitHub 上确认授权，不需要密码，也不会收到邮件。第一次登录会自动创建你的空间。</p>
-          {ghState === "expired" && <p role="alert" className="text-[13px] leading-5 text-bad">授权超时了，请重新开始。</p>}
-          {ghState === "denied" && <p role="alert" className="text-[13px] leading-5 text-bad">你取消了授权。</p>}
+          <p className="text-[13px] leading-6 text-ink-2">{pairingText().githubIntro}</p>
+          {ghState === "expired" && <p role="alert" className="text-[13px] leading-5 text-bad">{pairingText().timeout}</p>}
+          {ghState === "denied" && <p role="alert" className="text-[13px] leading-5 text-bad">{pairingText().cancelled}</p>}
           {ghState === "failed" && !error && <p role="alert" className="text-[13px] leading-5 text-bad">{githubFailureMessage(ghFailure)}</p>}
           {error && <p role="alert" className="text-[13px] leading-5 text-bad">{error}</p>}
           <Button type="button" variant="primary" className="h-11 w-full justify-center gap-2.5" disabled={!serverOk || busy} onClick={() => void startGitHub()}>
-            <GitHubIcon className="h-5 w-5" /> {busy ? "正在打开…" : "继续前往 GitHub"}
+            <GitHubIcon className="h-5 w-5" /> {busy ? pairingText().opening : pairingText().openGithub}
           </Button>
-          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { githubGeneration.current += 1; setError(null); setChooser(true); }}>返回登录方式</button>
+          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { githubGeneration.current += 1; setError(null); setChooser(true); }}>{pairingText().back}</button>
         </div>
       ) : method === "github" ? (
         <div className="space-y-4">
-          <p className="text-[13px] leading-6 text-ink-2">在打开的 GitHub 页面输入下面的代码，授权后这里会自动完成登录。</p>
+          <p className="text-[13px] leading-6 text-ink-2">{pairingText().githubEnterCode}</p>
           {error && <p role="alert" className="text-[13px] leading-5 text-bad">{error}</p>}
           {gh && (
             <>
               <button
                 type="button"
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-surface-2 px-4 py-3 text-center transition hover:border-primary"
-                title="复制 GitHub 授权码"
-                aria-label={copyState === "copied" ? "已复制 GitHub 授权码" : "复制 GitHub 授权码"}
+                title={pairingText().copyGithubCode}
+                aria-label={copyState === "copied" ? pairingText().copiedGithubCode : pairingText().copyGithubCode}
                 disabled={copyState === "busy"}
                 onClick={async () => {
                   setCopyState("busy");
@@ -567,90 +564,90 @@ function ConnectForm({ onClose, onBusy }: { onClose: () => void; onBusy: (busy: 
                 {copyState === "copied" ? <Check className="h-4 w-4 shrink-0 text-good" aria-hidden /> : <Copy className="h-4 w-4 shrink-0 text-ink-3" aria-hidden />}
               </button>
               <p role="status" aria-live="polite" className={cn("min-h-5 text-center text-xs", copyState === "failed" ? "text-bad" : "text-good")}>
-                {copyState === "failed" ? "复制失败，请选中上方的授权码手动复制。" : copyState === "copied" ? "已复制，去 GitHub 粘贴。" : ""}
+                {copyState === "failed" ? pairingText().copyCodeFailed : copyState === "copied" ? pairingText().pasteCode : ""}
               </p>
               <div className="flex flex-wrap justify-center gap-2">
-                <Button type="button" size="sm" onClick={() => void app.openGitHubDevicePage(gh.verificationUri).catch(() => setError("未能打开浏览器，请手动访问 GitHub 验证页面。"))}>重新打开授权页</Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => { githubGeneration.current += 1; setGh(null); setGhState("idle"); setGhFailure(null); setCopyState("idle"); setError(null); }}>取消</Button>
+                <Button type="button" size="sm" onClick={() => void app.openGitHubDevicePage(gh.verificationUri).catch(() => setError(() => pairingText().githubBrowserFailed))}>{pairingText().reopen}</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => { githubGeneration.current += 1; setGh(null); setGhState("idle"); setGhFailure(null); setCopyState("idle"); setError(null); }}>{pairingText().cancel}</Button>
               </div>
-              <p className="text-center text-xs text-ink-3">等待授权…</p>
+              <p className="text-center text-xs text-ink-3">{pairingText().waiting}</p>
             </>
           )}
         </div>
       ) : method === "google" && !gg ? (
         <div className="space-y-4">
-          <p className="text-[13px] leading-6 text-ink-2">在 Google 上确认授权，不需要密码，也不会收到邮件。第一次登录会自动创建你的空间。</p>
-          {ggState === "expired" && <p role="alert" className="text-[13px] leading-5 text-bad">授权超时了，请重新开始。</p>}
-          {ggState === "denied" && <p role="alert" className="text-[13px] leading-5 text-bad">你取消了授权。</p>}
-          {ggState === "failed" && !error && <p role="alert" className="text-[13px] leading-5 text-bad">Google 授权没有完成，请重试。</p>}
+          <p className="text-[13px] leading-6 text-ink-2">{pairingText().googleIntro}</p>
+          {ggState === "expired" && <p role="alert" className="text-[13px] leading-5 text-bad">{pairingText().timeout}</p>}
+          {ggState === "denied" && <p role="alert" className="text-[13px] leading-5 text-bad">{pairingText().cancelled}</p>}
+          {ggState === "failed" && !error && <p role="alert" className="text-[13px] leading-5 text-bad">{pairingText().googleFailure}</p>}
           {error && <p role="alert" className="text-[13px] leading-5 text-bad">{error}</p>}
           <Button type="button" variant="primary" className="h-11 w-full justify-center gap-2.5" disabled={!serverOk || busy} onClick={() => void startGoogle()}>
-            <GoogleIcon className="h-5 w-5" /> {busy ? "正在打开…" : "继续前往 Google"}
+            <GoogleIcon className="h-5 w-5" /> {busy ? pairingText().opening : pairingText().openGoogle}
           </Button>
-          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { invalidateGoogle(); setError(null); setChooser(true); }}>返回登录方式</button>
+          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { invalidateGoogle(); setError(null); setChooser(true); }}>{pairingText().back}</button>
         </div>
       ) : method === "google" ? (
         <div className="space-y-4">
-          <p className="text-[13px] leading-6 text-ink-2">在打开的 Google 页面完成登录，授权后这里会自动继续。</p>
+          <p className="text-[13px] leading-6 text-ink-2">{pairingText().googleComplete}</p>
           {ggOpenError && <p role="alert" className="text-[13px] leading-5 text-bad">{ggOpenError}</p>}
           {error && <p role="alert" className="text-[13px] leading-5 text-bad">{error}</p>}
           {gg && (
             <>
               <div className="flex flex-wrap justify-center gap-2">
-                <Button type="button" size="sm" disabled={ggOpening} onClick={() => void openGoogle(gg.authUrl)}>{ggOpening ? "正在打开…" : "重新打开授权页"}</Button>
-                <Button type="button" size="sm" disabled={copyState === "busy"} onClick={() => void copyGoogleLink(gg.authUrl)}>复制授权链接</Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => { invalidateGoogle(); setGg(null); setGgState("idle"); setBusy(false); }}>取消</Button>
+                <Button type="button" size="sm" disabled={ggOpening} onClick={() => void openGoogle(gg.authUrl)}>{ggOpening ? pairingText().opening : pairingText().reopen}</Button>
+                <Button type="button" size="sm" disabled={copyState === "busy"} onClick={() => void copyGoogleLink(gg.authUrl)}>{pairingText().copyUrl}</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => { invalidateGoogle(); setGg(null); setGgState("idle"); setBusy(false); }}>{pairingText().cancel}</Button>
               </div>
               <p role="status" aria-live="polite" className={cn("min-h-5 text-center text-xs", copyState === "failed" ? "text-bad" : "text-good")}>
-                {copyState === "failed" ? "复制失败，请重试。" : copyState === "copied" ? "已复制授权链接，请粘贴到浏览器打开。" : ""}
+                {copyState === "failed" ? pairingText().copyFailed : copyState === "copied" ? pairingText().copiedUrl : ""}
               </p>
-              <p role="status" aria-live="polite" className="text-center text-xs text-ink-3">等待授权…</p>
+              <p role="status" aria-live="polite" className="text-center text-xs text-ink-3">{pairingText().waiting}</p>
             </>
           )}
         </div>
       ) : method === "pair" ? (
         <div className="space-y-4">
-          <Field label="服务器地址" hint="填写你搭建的 TokenLens 服务器地址">
-            <input aria-label="服务器地址" className={inputClass} value={ownServer} onChange={(event) => setOwnServer(event.target.value)} placeholder="https://" autoComplete="off" spellCheck={false} inputMode="url" />
+          <Field label={pairingText().server} hint={pairingText().serverHint}>
+            <input aria-label={pairingText().server} className={inputClass} value={ownServer} onChange={(event) => setOwnServer(event.target.value)} placeholder="https://" autoComplete="off" spellCheck={false} inputMode="url" />
           </Field>
-          <Field label="配对码" hint="在服务器运行 tokenlens-server pair-code create 生成，10 分钟内有效">
-            <input aria-label="配对码" className={cn(inputClass, "font-mono tracking-[0.08em] uppercase")} value={pairCode} onChange={(event) => setPairCode(event.target.value.toUpperCase())} placeholder="XXXX-XXXX-XXXX" autoComplete="off" spellCheck={false} />
+          <Field label={pairingText().pairCode} hint={pairingText().pairCodeHint}>
+            <input aria-label={pairingText().pairCode} className={cn(inputClass, "font-mono tracking-[0.08em] uppercase")} value={pairCode} onChange={(event) => setPairCode(event.target.value.toUpperCase())} placeholder="XXXX-XXXX-XXXX" autoComplete="off" spellCheck={false} />
           </Field>
           {error && <p role="alert" className="text-[13px] leading-5 text-bad">{error}</p>}
-          <Button type="submit" variant="primary" className="w-full" disabled={!ready || busy}>{busy ? "正在连接…" : "连接服务器"}</Button>
-          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { setWhere("cloud"); setChooser(true); setError(null); }}>返回登录方式</button>
+          <Button type="submit" variant="primary" className="w-full" disabled={!ready || busy}>{busy ? pairingText().connecting : pairingText().connect}</Button>
+          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { setWhere("cloud"); setChooser(true); setError(null); }}>{pairingText().back}</button>
         </div>
       ) : (
         <div className="space-y-4">
-          <Field label="邮箱" hint="用来登录，也用来接收验证码">
-            <input aria-label="邮箱" className={inputClass} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" spellCheck={false} inputMode="email" />
+          <Field label={pairingText().emailLabel} hint={pairingText().emailHint}>
+            <input aria-label={pairingText().emailLabel} className={inputClass} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" autoComplete="email" spellCheck={false} inputMode="email" />
           </Field>
           <div>
-            <span className="text-[13px] font-medium text-ink">验证码</span>
+            <span className="text-[13px] font-medium text-ink">{pairingText().verificationCode}</span>
             <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-              <input aria-label="验证码" className={cn(inputClass, "num font-mono tracking-[0.2em]")} value={code} onChange={(event) => setCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 6))} placeholder="000000" autoComplete="one-time-code" spellCheck={false} inputMode="numeric" />
+              <input aria-label={pairingText().verificationCode} className={cn(inputClass, "num font-mono tracking-[0.2em]")} value={code} onChange={(event) => setCode(event.target.value.replace(/[^0-9]/g, "").slice(0, 6))} placeholder="000000" autoComplete="one-time-code" spellCheck={false} inputMode="numeric" />
               <Button type="button" className="h-9 shrink-0" disabled={!emailOk || !serverOk || sending || waitLeft > 0} onClick={() => void sendCode()}>
-                {sending ? "发送中…" : waitLeft > 0 ? `${remaining} 秒后可重发` : sentAt === null ? "获取验证码" : "重新发送"}
+                {sending ? pairingText().sending : waitLeft > 0 ? pairingText().resendCountdown({ remaining }) : sentAt === null ? pairingText().getCode : pairingText().resend}
               </Button>
             </div>
-            <span className="mt-1 block text-xs leading-5 text-ink-3">{sentAt === null ? "6 位数字，10 分钟内有效" : "已发送，请查收邮件（也看看垃圾箱）"}</span>
+            <span className="mt-1 block text-xs leading-5 text-ink-3">{sentAt === null ? pairingText().codeHint : pairingText().sent}</span>
           </div>
           {error && <p role="alert" className="text-[13px] leading-5 text-bad">{error}</p>}
-          <Button type="submit" variant="primary" className="w-full" disabled={!ready || busy}>{busy ? "正在登录…" : "登录并连接"}</Button>
-          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { setChooser(true); setError(null); }}>返回登录方式</button>
+          <Button type="submit" variant="primary" className="w-full" disabled={!ready || busy}>{busy ? pairingText().signingIn : pairingText().signInConnect}</Button>
+          <button type="button" className="text-xs text-ink-3 hover:text-ink" onClick={() => { setChooser(true); setError(null); }}>{pairingText().back}</button>
         </div>
       )}
       {method === "email" || method === "pair" || gh || gg ? (
         <div className="border-t border-line/70 pt-4">
           <button type="button" className="flex w-full items-center justify-between gap-2 text-left" aria-expanded={deviceOpen} onClick={() => setDeviceOpen((value) => !value)}>
-            <span className="text-xs font-medium text-ink-2">设备与隐私</span>
+            <span className="text-xs font-medium text-ink-2">{pairingText().devicePrivacy}</span>
             <ChevronDown className={cn("h-4 w-4 text-ink-3 transition-transform", deviceOpen && "rotate-180")} aria-hidden />
           </button>
           {deviceOpen && (
             <div className="mt-4 space-y-4">
-              <Segmented label="设备形态" value={formFactor} onChange={setFormFactor} options={[{ key: "laptop", label: "笔记本" }, { key: "desktop", label: "台式机" }]} />
-              <Field label="显示名称"><input className={inputClass} value={name ?? defaultName} onChange={(event) => setName(event.target.value)} maxLength={64} /></Field>
-              <p className="flex gap-2 text-xs leading-5 text-ink-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />只同步数字统计、会话标题和项目名，不上传提示词、回答、代码或文件内容。登录后已有历史会补传。</p>
+              <Segmented label={pairingText().formFactor} value={formFactor} onChange={setFormFactor} options={[{ key: "laptop", label: pairingText().laptop }, { key: "desktop", label: pairingText().desktop }]} />
+              <Field label={pairingText().displayName}><input className={inputClass} value={name ?? defaultName} onChange={(event) => setName(event.target.value)} maxLength={64} /></Field>
+              <p className="flex gap-2 text-xs leading-5 text-ink-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />{pairingText().privacyHint}</p>
             </div>
           )}
         </div>

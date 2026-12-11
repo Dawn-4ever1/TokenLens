@@ -1,3 +1,7 @@
+import { initializeLanguage } from "../i18n/language";
+import { subscribeLocale } from "../i18n/locale";
+import { interactionsText } from "../i18n/zh-CN/interactions";
+import { petWindowText } from "../i18n/zh-CN/petWindow";
 import "./pet.css";
 import { invoke } from "@tauri-apps/api/core";
 import type { PetSnapshot } from "../lib/types";
@@ -51,6 +55,7 @@ function boot(initialCharacter: PetCharacter): void {
   const hoverEl = document.getElementById("pet-hover-card");
   if (!root || !canvas || !bubbleEl || !hoverEl) return;
 
+  canvas.setAttribute("aria-label", petWindowText().canvasLabel);
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
@@ -68,7 +73,7 @@ function boot(initialCharacter: PetCharacter): void {
     badges: { quotaWarn: false, offline: false, paused: false },
     today: { totalTokens: null, scope: "local" },
     quota: null,
-    growth: { xp: 0, level: 1, stage: "初见 · 幼苗", levelStartXp: 0, nextLevelXp: 400, activeDays: 0, currentStreak: 0, longestStreak: 0, todayXp: 0 },
+    growth: { xp: 0, level: 1, stage: petWindowText().stageOne, levelStartXp: 0, nextLevelXp: 400, activeDays: 0, currentStreak: 0, longestStreak: 0, todayXp: 0 },
     generatedAt: "",
   };
   let character = initialCharacter;
@@ -166,11 +171,13 @@ function boot(initialCharacter: PetCharacter): void {
     bubbleEl.textContent = "";
   };
 
-  const showBubble = (text: string, durationMs = BUBBLE_DURATION_MS, notice = false): void => {
+  let readBubble: (() => string) | undefined;
+  const showBubble = (text: string | (() => string), durationMs = BUBBLE_DURATION_MS, notice = false): void => {
     if (!notice && (!snapshot.bubbles || visibleNotice !== null)) return;
     hideHoverCard();
     if (bubbleTimer !== null) clearTimeout(bubbleTimer);
-    bubbleEl.textContent = text;
+    readBubble = typeof text === "function" ? text : undefined;
+    bubbleEl.textContent = typeof text === "function" ? text() : text;
     bubbleEl.hidden = false;
     bubbleTimer = window.setTimeout(() => {
       bubbleTimer = null;
@@ -201,6 +208,12 @@ function boot(initialCharacter: PetCharacter): void {
     hoverEl.append(first, second);
     hoverEl.hidden = false;
   };
+
+  subscribeLocale(() => {
+    canvas.setAttribute("aria-label", petWindowText().canvasLabel);
+    if (!hoverEl.hidden) showHoverCard();
+    if (!bubbleEl.hidden && readBubble) bubbleEl.textContent = readBubble();
+  });
 
   /** Decode only the current look. Ignore any load that finished after a switch. */
   const loadCharacterImage = (nextChar: PetCharacter): void => {
@@ -295,10 +308,15 @@ function boot(initialCharacter: PetCharacter): void {
         showBubble(next.notice.text, 8_000 - age, true);
         scheduler.setNoticeWave(Math.max(0, 3_000 - age));
       }
+    } else if (next.notice && next.notice.shownAt === visibleNotice) {
+      bubbleEl.textContent = next.notice.text;
     } else if (isFreshUpdate && next.oneShot && next.bubbles) {
-      showBubble(oneShotSentence(next.oneShot, next), 3600);
+      const shot = next.oneShot;
+      showBubble(() => oneShotSentence(shot, snapshot), 3600);
     } else if (isFreshUpdate && next.activityLine && !next.notice) {
-      showBubble(next.activityLine);
+      const line = next.activityLine;
+      const activity = next.activity;
+      showBubble(() => activity === "drink" ? interactionsText().drink : activity === "eat" ? interactionsText().eat : activity === "sleep" ? interactionsText().sleepy : line);
     }
     if (!hoverEl.hidden) showHoverCard();
   };
@@ -388,7 +406,8 @@ function boot(initialCharacter: PetCharacter): void {
       return;
     }
     if (wasTap && scheduler.triggerTapReaction(tapIndex)) {
-      const sentence = tapSentence(snapshot, tapIndex);
+      const index = tapIndex;
+      const sentence = () => tapSentence(snapshot, index);
       tapIndex = nextTapIndex(tapIndex, spec.tapClips?.length);
       showBubble(sentence, BUBBLE_DURATION_MS);
     }
@@ -448,4 +467,4 @@ function boot(initialCharacter: PetCharacter): void {
   }
 }
 
-void windowCharacter(new URLSearchParams(location.search).get("character") ?? "clawd").then(boot);
+void initializeLanguage(true).then(() => windowCharacter(new URLSearchParams(location.search).get("character") ?? "clawd")).then(boot);

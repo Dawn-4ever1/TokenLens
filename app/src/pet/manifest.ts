@@ -1,3 +1,5 @@
+import { currentLocale } from "../i18n/locale";
+import { manifestText } from "../i18n/zh-CN/manifest";
 import type { PetActivity } from "../lib/types";
 
 export interface PetAnchorPoint {
@@ -49,6 +51,7 @@ export interface PetManifestExtras {
 }
 
 export interface PetManifestRaw {
+  locales?: { en?: { displayName: string; subtitle?: string; description?: string; tapLabels?: string[] } };
   id?: string;
   /** Codex field name. */
   displayName?: string;
@@ -197,19 +200,25 @@ export function buildPetCatalog(inputs: CatalogGlobInputs): PetCharacter[] {
         Number.isInteger(frames) && frames > 0 && frames <= 240 &&
         row + Math.ceil(frames / columns) <= rows && Number.isInteger(fps) && fps >= 1 && fps <= 24,
       );
+      const english = () => currentLocale() === "en" ? raw.locales?.en : undefined;
+      const displayClips = tapClips?.map(clip => {
+        const index = raw.tokenlens!.tapClips!.indexOf(clip);
+        return { ...clip, get label() { return english()?.tapLabels?.[index] ?? clip.label; } };
+      });
       out.push({
         id,
-        name: raw.displayName?.trim() || raw.name?.trim() || id,
-        subtitle:
-          raw.subtitle?.trim() ||
-          (source === "own" ? "TokenLens 自有形象" : attribution?.product ? `${attribution.product} 致敬形象` : "第三方致敬形象"),
-        description: raw.description?.trim() || "",
+        get name() { return english()?.displayName || raw.displayName?.trim() || raw.name?.trim() || id; },
+        get subtitle() {
+          return english()?.subtitle || raw.subtitle?.trim() ||
+            (source === "own" ? manifestText().own : attribution?.product ? manifestText().tribute({ product: attribution.product }) : manifestText().thirdParty);
+        },
+        get description() { return english()?.description || raw.description?.trim() || ""; },
         source,
         spriteVersionNumber: version,
         columns,
         rows,
         frameCounts: raw.tokenlens?.frameCounts,
-        tapClips,
+        tapClips: displayClips,
         activities: activityArt(raw.tokenlens?.activities, rows, columns, raw.tokenlens?.frameCounts, tapClips),
         cellWidth: raw.cellWidth || 192,
         cellHeight,

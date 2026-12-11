@@ -2,6 +2,8 @@ mod build_pet_catalog;
 
 const COMMANDS: &[&str] = &[
     "app_status",
+    "ui_language",
+    "set_ui_language",
     "dashboard_get",
     "pair_device",
     "request_login_code",

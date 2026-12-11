@@ -1,6 +1,23 @@
 {
   "id": "deepseek-whale",
   "displayName": "DeepSeek 小鲸鱼",
+  "locales": {
+    "en": {
+      "displayName": "Whaley",
+      "description": "A smiling blue whale inspired by the DeepSeek logo. Whaley swims, splashes, and works with a terminal.",
+      "tapLabels": [
+        "Wave",
+        "Spout",
+        "Hop",
+        "Bubbles",
+        "Tail splash",
+        "Happy wiggle",
+        "Look around",
+        "Flip",
+        "Shy"
+      ]
+    }
+  },
   "description": "致敬 DeepSeek 标志性翘尾微笑蓝鲸形象，平滑曲线绘制，游动摆尾、抱终端工作。",
   "spriteVersionNumber": 2,
   "spritesheetPath": "spritesheet.webp",

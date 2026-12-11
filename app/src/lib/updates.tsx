@@ -55,7 +55,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       accept(next);
     } catch {
       if (revision.current === current && snapshot.current === null) {
-        failure("暂时无法读取更新状态，请稍后再试。");
+        failure("ui_update_read");
       }
     } finally {
       refreshing.current = false;
@@ -102,10 +102,10 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       if (mounted.current) setBusy(false);
     }
   }, [accept, failure]);
-  const check = useCallback(() => run(app.checkUpdate, "暂时连不上更新服务，请稍后再试。"), [run]);
-  const install = useCallback((expectedVersion: string) => run(() => app.installUpdate(expectedVersion), "更新没有完成，原来的版本仍可使用，请稍后重试。"), [run]);
+  const check = useCallback(() => run(app.checkUpdate, "ui_update_check"), [run]);
+  const install = useCallback((expectedVersion: string) => run(() => app.installUpdate(expectedVersion), "ui_update_install"), [run]);
   const setAutoCheck = useCallback((enabled: boolean) => run(
-    () => app.setAutoCheckUpdates(enabled), "没能保存自动检查设置，请稍后再试。",
+    () => app.setAutoCheckUpdates(enabled), "ui_update_settings",
   ), [run]);
   const value = useMemo(() => ({ status, busy, dialogOpen, setDialogOpen, check, install, setAutoCheck }),
     [status, busy, dialogOpen, check, install, setAutoCheck]);

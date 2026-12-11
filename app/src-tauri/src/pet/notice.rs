@@ -25,7 +25,7 @@ pub enum Notice {
 #[derive(Default)]
 pub(super) struct Notices {
     pending: Option<Batch>,
-    visible: Option<(Instant, Notice)>,
+    visible: Option<(Instant, DateTime<Utc>, Batch)>,
 }
 struct Batch {
     due: Instant,
@@ -52,9 +52,9 @@ fn shorten(name: &str) -> String {
 }
 
 impl Batch {
-    fn text(self) -> String {
+    fn text(&self) -> String {
         if self.claude > 0 && self.codex > 0 {
-            return "Claude Code、Codex 都做完了".into();
+            return crate::i18n::current().all_done().into();
         }
         // Same display labels as the dashboard's clientLabel.
         let label = if self.claude > 0 {
@@ -64,11 +64,11 @@ impl Batch {
         };
         let count = self.claude + self.codex;
         if count > 1 {
-            return format!("{label} 做完了 {count} 个任务");
+            return crate::i18n::current().tasks_done(label, count);
         }
-        self.project.map_or_else(
-            || format!("{label} 做完了"),
-            |p| format!("{label} 做完了 · {}", shorten(&p)),
+        self.project.as_deref().map_or_else(
+            || crate::i18n::current().tool_done(label),
+            |p| crate::i18n::current().project_done(label, shorten(p)),
         )
     }
 }
@@ -90,33 +90,30 @@ impl Notices {
         if self
             .visible
             .as_ref()
-            .is_some_and(|(until, _)| *until <= now)
+            .is_some_and(|(until, ..)| *until <= now)
         {
             self.visible = None;
         }
         if self.pending.as_ref().is_some_and(|b| b.due <= now)
             && let Some(batch) = self.pending.take()
         {
-            self.visible = Some((
-                now + SHOW,
-                Notice::AgentDone {
-                    text: batch.text(),
-                    shown_at: utc,
-                },
-            ));
+            self.visible = Some((now + SHOW, utc, batch));
         }
         self.pending
             .as_ref()
             .map(|b| b.due)
             .into_iter()
-            .chain(self.visible.as_ref().map(|(t, _)| *t))
+            .chain(self.visible.as_ref().map(|(t, ..)| *t))
             .min()
     }
     pub fn current(&self, now: Instant) -> Option<Notice> {
         self.visible
             .as_ref()
-            .filter(|(until, _)| now < *until)
-            .map(|(_, n)| n.clone())
+            .filter(|(until, ..)| now < *until)
+            .map(|(_, shown_at, batch)| Notice::AgentDone {
+                text: batch.text(),
+                shown_at: *shown_at,
+            })
     }
 }
 

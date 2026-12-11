@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n/react";
 import { BarChart, HeatmapChart, LineChart } from "echarts/charts";
 import { CalendarComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent, VisualMapComponent } from "echarts/components";
 import * as echarts from "echarts/core";
@@ -45,6 +46,7 @@ export function Chart({
   const ref = useRef<HTMLDivElement>(null);
   const chart = useRef<echarts.ECharts | null>(null);
   const palette = usePalette();
+  const locale = useLocale();
   const click = useRef(onClick);
   click.current = onClick;
 
@@ -74,7 +76,7 @@ export function Chart({
 
   useEffect(() => {
     chart.current?.setOption(option(palette), { notMerge: true });
-  }, [option, palette]);
+  }, [option, palette, locale]);
 
   return <div ref={ref} role="img" aria-label={label} data-chart-direction={palette.direction} className={className} style={{ height, width: "100%" }} />;
 }

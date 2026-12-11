@@ -209,12 +209,8 @@ impl Life {
         .flatten()
     }
     pub fn chatter(&mut self, now: Instant, activity: Activity) -> Option<&'static str> {
-        let line = match activity {
-            Activity::Drink => "喝口水",
-            Activity::Eat => "吃饭啦",
-            Activity::Sleep => "困了，先睡会儿",
-            _ => return None,
-        };
+        let line = activity.line()?;
+
         if self
             .last_line
             .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(600))
@@ -224,6 +220,17 @@ impl Life {
         }
         self.last_line = Some(now);
         Some(line)
+    }
+}
+
+impl Activity {
+    pub(super) fn line(self) -> Option<&'static str> {
+        Some(match self {
+            Activity::Drink => crate::i18n::current().drink(),
+            Activity::Eat => crate::i18n::current().eat(),
+            Activity::Sleep => crate::i18n::current().sleepy(),
+            _ => return None,
+        })
     }
 }
 

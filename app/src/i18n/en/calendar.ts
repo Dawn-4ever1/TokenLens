@@ -1,0 +1,26 @@
+import { monthName } from "./months";
+
+export const en = {
+  monShort: "Mon",
+  monday: "Monday",
+  tueShort: "Tue",
+  tuesday: "Tuesday",
+  wedShort: "Wed",
+  wednesday: "Wednesday",
+  thuShort: "Thu",
+  thursday: "Thursday",
+  friShort: "Fri",
+  friday: "Friday",
+  satShort: "Sat",
+  saturday: "Saturday",
+  sunShort: "Sun",
+  sunday: "Sunday",
+  recentWeek: "Last 7 days",
+  recentMonth: "Last 30 days",
+  recentQuarter: "Last 90 days",
+  lastMonth: "Last month",
+  thisYear: "This year",
+  monthTitle: ({ year, month }: { year: number; month: number }) => `${monthName(month, "long")} ${year}`,
+  fullDate: ({ year, month, day }: { year: number; month: number; day: number }) => `${monthName(month)} ${day}, ${year}`,
+  shortDate: ({ month, day }: { month: number; day: number }) => `${monthName(month)} ${day}`,
+};

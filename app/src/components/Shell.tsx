@@ -1,3 +1,6 @@
+import { useNotice } from "../i18n/react";
+import { nativeError } from "../i18n/zh-CN/nativeErrors";
+import { shellText } from "../i18n/zh-CN/shell";
 import { Cloud as CloudIcon, Gauge, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, UserRound, type LucideIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { relativeTime } from "@/lib/format";
@@ -100,7 +103,7 @@ function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
   const { set } = useStatus();
   const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useNotice(null);
   const signedIn = Boolean(status?.accountEmail || status?.accountDisplayName);
   const brand = (
     <>
@@ -113,7 +116,7 @@ function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
     </>
   );
   return (
-    <nav aria-label="主导航" className="flex w-[var(--sidebar-narrow)] shrink-0 flex-col border-r border-line/70 bg-surface-2/50 min-[1100px]:w-[var(--sidebar-wide)]">
+    <nav aria-label={shellText().navigation} className="flex w-[var(--sidebar-narrow)] shrink-0 flex-col border-r border-line/70 bg-surface-2/50 min-[1100px]:w-[var(--sidebar-wide)]">
       <div
         data-tauri-drag-region
         data-sidebar-brand
@@ -122,10 +125,10 @@ function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
         {signedIn ? (
           <div data-tauri-drag-region className="flex items-center gap-2.5">{brand}</div>
         ) : (
-          <Tip content="登录 TokenLens" side="right">
+          <Tip content={shellText().signIn} side="right">
             <button
               type="button"
-              aria-label="登录 TokenLens"
+              aria-label={shellText().signIn}
               onClick={() => { setError(null); setConnecting(true); }}
               className="flex min-h-8 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-surface/70"
             >
@@ -147,7 +150,7 @@ function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
                   <AccountEntry status={status} busy={busy} error={error} onSignIn={() => { setError(null); setConnecting(true); }} onSignOut={async () => {
                     setBusy(true);
                     setError(null);
-                    try { set(await app.logoutAccount()); } catch (next) { setError(errorMessage(next)); } finally { setBusy(false); }
+                    try { set(await app.logoutAccount()); } catch (next) { setError(() => errorMessage(next)); } finally { setBusy(false); }
                   }} />
                   <ConnectServer open={connecting} onOpenChange={setConnecting} />
                 </div>
@@ -196,9 +199,9 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
   const provider = status?.accountProvider
     // Older servers report no provider; a display name still means GitHub.
     ?? (providerName ? "github" : null);
-  const accountLabel = provider === "google" ? `Google 账号 ${name}`
-    : provider === "github" ? `GitHub 账号 ${name}`
-    : `账号 ${name}`;
+  const accountLabel = provider === "google" ? shellText().googleAccount({ name })
+    : provider === "github" ? shellText().githubAccount({ name })
+    : shellText().account({ name });
   const [imageFailed, setImageFailed] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -251,7 +254,7 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
                 <PopoverTrigger asChild>
                   <button
                     type="button"
-                    aria-label="打开账号菜单"
+                    aria-label={shellText().openAccount}
                     data-account-identity
                     className="flex min-w-0 flex-none items-center justify-center rounded-full p-0 text-left"
                   >
@@ -270,9 +273,7 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
                   }}
                   className="mt-1 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-bad hover:bg-surface-2 disabled:opacity-50"
                 >
-                  <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  退出登录
-                </button>
+                  <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden />{shellText().signOut}</button>
               </PopoverContent>
             </Popover>
           ) : (
@@ -286,10 +287,10 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
             </Tip>
           )}
           <div className="hidden min-[1100px]:contents">
-            <Tip content="退出登录" side="right">
+            <Tip content={shellText().signOut} side="right">
               <button
                 type="button"
-                aria-label="退出登录"
+                aria-label={shellText().signOut}
                 disabled={busy}
                 onClick={() => setConfirming(true)}
                 className="-mr-1 ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface hover:text-ink disabled:opacity-50"
@@ -303,19 +304,17 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
         <Dialog
           open={confirming}
           onOpenChange={(next) => { if (!busy) setConfirming(next); }}
-          title="退出登录"
+          title={shellText().signOut}
         >
           <div className="space-y-4">
-            <p className="text-sm leading-6 text-ink-2">退出后，这台电脑会继续采集用量，看板只显示本机数据，并停止同步到这个云端账号。云端设备与历史不会删除；重新登录会重新连接云端，显示云端当时的设备与用量。</p>
+            <p className="text-sm leading-6 text-ink-2">{shellText().signOutHint}</p>
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setConfirming(false)}>取消</Button>
+              <Button variant="ghost" onClick={() => setConfirming(false)}>{shellText().cancel}</Button>
               <Button
                 variant="danger"
                 disabled={busy}
                 onClick={() => { setConfirming(false); void onSignOut(); }}
-              >
-                退出登录
-              </Button>
+              >{shellText().signOut}</Button>
             </div>
           </div>
         </Dialog>
@@ -324,10 +323,10 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
   }
   return (
     <div className="px-1">
-      <Tip content="登录后可在多台电脑之间同步用量" side="right">
-        <button type="button" aria-label="登录，同步多台设备" onClick={onSignIn} className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary-soft px-2 text-xs font-medium text-primary hover:bg-primary-soft/80 min-[1100px]:justify-start">
+      <Tip content={shellText().syncHint} side="right">
+        <button type="button" aria-label={shellText().signInForSync} onClick={onSignIn} className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary-soft px-2 text-xs font-medium text-primary hover:bg-primary-soft/80 min-[1100px]:justify-start">
           <UserRound className="h-4 w-4 shrink-0" aria-hidden />
-          <span className="hidden min-[1100px]:inline">登录 / 同步多台设备</span>
+          <span className="hidden min-[1100px]:inline">{shellText().signInAndSync}</span>
         </button>
       </Tip>
       {error && <p role="alert" className="px-2 pt-1 text-[11px] leading-4 text-bad">{error}</p>}
@@ -336,32 +335,33 @@ function AccountEntry({ status, busy, error, onSignIn, onSignOut }: {
 }
 
 export function collectorState(status: AppStatus | null): { tone: "good" | "neutral" | "warn" | "bad"; label: string } {
-  if (!status) return { tone: "neutral", label: "读取中" };
+  if (!status) return { tone: "neutral", label: shellText().reading };
+  if (!status.paired) return { tone: "neutral", label: shellText().notPaired };
   const c = status.collector;
-  if (c.paused) return { tone: "neutral", label: "采集已暂停" };
-  if (c.lastError) return { tone: "bad", label: "采集出错" };
-  if (!c.running) return { tone: "neutral", label: "采集未运行" };
+  if (c.paused) return { tone: "neutral", label: shellText().paused };
+  if (c.lastError) return { tone: "bad", label: shellText().scanError };
+  if (!c.running) return { tone: "neutral", label: shellText().notRunning };
   const upload = c.uploadState ?? "ok";
-  if (upload === "queue_error") return { tone: "bad", label: "服务器同步出错，本机继续记录" };
-  if (upload === "pairing_required") return { tone: "bad", label: "凭据失效，需重新配对" };
-  if (status.appOutdated || upload === "upgrade_required") return { tone: "warn", label: "需要升级应用" };
+  if (upload === "queue_error") return { tone: "bad", label: shellText().syncError };
+  if (upload === "pairing_required") return { tone: "bad", label: shellText().revoked };
+  if (status.appOutdated || upload === "upgrade_required") return { tone: "warn", label: shellText().upgrade };
   const local = status.mode === "local";
-  if (upload.startsWith("blocked:")) return { tone: "bad", label: local ? "本机数据库拒绝写入" : "上传被服务器拒绝" };
-  if (upload.startsWith("backoff:")) return { tone: "warn", label: local ? "等待重试写入" : "等待重试上传" };
-  return { tone: "good", label: "后台采集中" };
+  if (upload.startsWith("blocked:")) return { tone: "bad", label: local ? shellText().localRejected : shellText().remoteRejected };
+  if (upload.startsWith("backoff:")) return { tone: "warn", label: local ? shellText().retryWrite : shellText().retryUpload };
+  return { tone: "good", label: shellText().tracking };
 }
 
 function CollectorStatus({ status }: { status: AppStatus | null }) {
   const state = collectorState(status);
   const lastSync = status?.collector.lastUploadAt ?? status?.collector.lastHeartbeatAt ?? null;
   const backlog = status?.collector.backlog ?? 0;
-  const pending = status?.mode === "local" ? `待写入 ${backlog} 条` : `待上传 ${backlog} 条`;
+  const pending = status?.mode === "local" ? shellText().pendingWrite({ backlog }) : shellText().pendingUpload({ backlog });
   const detail = (
     <div className="space-y-0.5">
       <div>{state.label}</div>
-      <div className="text-ink-3">最后同步：{relativeTime(lastSync)}</div>
+      <div className="text-ink-3">{shellText().lastSync({ age: relativeTime(lastSync) })}</div>
       {backlog > 0 && <div className="text-ink-3">{pending}</div>}
-      {status?.collector.lastError && <div className="text-bad">{status.collector.lastError}</div>}
+      {status?.collector.lastError && <div className="text-bad">{nativeError(status.collector.lastError)}</div>}
     </div>
   );
   return (
@@ -373,7 +373,7 @@ function CollectorStatus({ status }: { status: AppStatus | null }) {
           <div className="hidden min-w-0 min-[1100px]:block">
             <div className="truncate text-xs font-medium text-ink-2">{state.label}</div>
             <div className="truncate text-[11px] text-ink-3">
-              {backlog > 0 ? pending : `同步于${relativeTime(lastSync)}`}
+              {backlog > 0 ? pending : shellText().syncedAt({ age: relativeTime(lastSync) })}
             </div>
           </div>
         </div>

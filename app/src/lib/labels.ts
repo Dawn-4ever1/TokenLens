@@ -1,3 +1,4 @@
+import { defaultSpace, labelsText, projectPrefix } from "../i18n/zh-CN/labels";
 /** Official marks (sources in `src/assets/brands/README.md`). */
 export type BrandName =
   | "claude"
@@ -53,7 +54,7 @@ export function isBrandIcon(icon: IdentityIconName): icon is BrandName {
 const CLIENTS: Record<string, { label: string; color: string }> = {
   claude: { label: "Claude Code", color: "#D97757" },
   codex: { label: "Codex", color: "#4F6BED" },
-  "qoder-intl": { label: "Qoder 国际版", color: "#14A38B" },
+  "qoder-intl": { get label() { return labelsText().qoderInternational; }, color: "#14A38B" },
   "qoder-cn": { label: "Qoder CN", color: "#2F8F83" },
   "qoder-cn-ide": { label: "Qoder CN IDE", color: "#2F8F83" },
   dsh: { label: "DSH", color: "#8B5CF6" },
@@ -81,6 +82,13 @@ const SPARE = [
 ];
 
 export const OTHER_KEY = "__other__";
+export function projectName(key: string, label: string) {
+  const prefix = Array.from(key).slice(0, 8).join("");
+  return label === projectPrefix + prefix ? labelsText().projectPrefix + prefix : label;
+}
+export function spaceName(name: string | null) {
+  return name === defaultSpace ? labelsText().spaceDefault : name;
+}
 export const NO_PROJECT_KEY = "__none__";
 const OTHER_COLOR = "#9CA3AF";
 
@@ -166,7 +174,7 @@ const NAMES: Record<string, string> = {
 };
 
 export function clientLabel(id: string, fallback?: string): string {
-  if (id === OTHER_KEY) return "其他";
+  if (id === OTHER_KEY) return labelsText().other;
   return CLIENTS[id]?.label ?? NAMES[id] ?? fallback ?? id;
 }
 
@@ -230,7 +238,7 @@ export function seriesColor(groupBy: string, key: string, index: number): string
 
 /** Display name for a model id; the raw id stays available for tooltips. */
 export function modelLabel(id: string): string {
-  if (id === OTHER_KEY) return "其他";
+  if (id === OTHER_KEY) return labelsText().other;
   let name = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
   name = name.replace(/[-@](20\d{6}|\d{8})$/, "");
   return name;
@@ -245,7 +253,7 @@ export interface ModelBrand {
 /** Resolve a model id to the vendor mark used beside model names. */
 export function modelBrand(id: string): ModelBrand {
   const value = id.toLowerCase();
-  if (value === OTHER_KEY) return { label: "其他", icon: "circle", color: "#9CA3AF" };
+  if (value === OTHER_KEY) return { label: labelsText().other, icon: "circle", color: "#9CA3AF" };
   if (value.includes("claude") || value.includes("anthropic")) return { label: "Anthropic", icon: "claude", color: "#D97757" };
   if (/(^|[\W_])(gpt|o1|o3|o4|openai|codex)([\W_]|$)/.test(value) || value.startsWith("gpt-")) {
     return { label: "OpenAI", icon: "openai", color: "#10A37F" };
@@ -257,12 +265,12 @@ export function modelBrand(id: string): ModelBrand {
   if (value.includes("mistral") || value.includes("codestral")) return { label: "Mistral", icon: "mistral", color: "#F97316" };
   if (value.includes("grok") || value.includes("xai")) return { label: "xAI", icon: "xai", color: "#111827" };
   if (/minimax|abab/.test(value)) return { label: "MiniMax", icon: "cpu", color: "#BE185D" };
-  if (/doubao/.test(value)) return { label: "字节豆包", icon: "cpu", color: "#2563EB" };
-  if (value.includes("glm") || value.includes("zhipu")) return { label: "智谱", icon: "zai", color: "#2563EB" };
+  if (/doubao/.test(value)) return { label: labelsText().doubao, icon: "cpu", color: "#2563EB" };
+  if (value.includes("glm") || value.includes("zhipu")) return { label: labelsText().zhipu, icon: "zai", color: "#2563EB" };
   if (value.includes("llama") || value.includes("meta")) return { label: "Meta", icon: "meta", color: "#0668E1" };
   if (value.includes("cohere")) return { label: "Cohere", icon: "cohere", color: "#7C3AED" };
   if (value.includes("qoder")) return { label: "Qoder", icon: "qoder", color: "#14A38B" };
-  return { label: "模型厂商未知", icon: "cpu", color: "#64748B" };
+  return { label: labelsText().unknownProvider, icon: "cpu", color: "#64748B" };
 }
 
 export function platformLabel(platform: string | null | undefined): string {
@@ -274,27 +282,27 @@ export function platformLabel(platform: string | null | undefined): string {
     case "linux":
       return "Linux";
     default:
-      return "未知平台";
+      return labelsText().unknownPlatform;
   }
 }
 
 export function formFactorLabel(formFactor: string | null | undefined): string {
   switch (formFactor) {
     case "laptop":
-      return "笔记本";
+      return labelsText().laptop;
     case "desktop":
-      return "台式机";
+      return labelsText().desktop;
     default:
       return "";
   }
 }
 
 export const TOKEN_PARTS = [
-  { key: "cacheReadTokens", label: "缓存读取", short: "Cache read", color: "var(--primary)" },
-  { key: "cacheWriteTokens", label: "缓存写入", short: "Cache write", color: "color-mix(in oklch, var(--primary) 55%, var(--accent))" },
-  { key: "inputTokens", label: "输入", short: "Input", color: "var(--accent)" },
-  { key: "outputTokens", label: "输出", short: "Output", color: "color-mix(in oklch, var(--accent) 45%, var(--bad))" },
-  { key: "reasoningTokens", label: "推理", short: "Reasoning", color: "color-mix(in oklch, var(--ink-3) 70%, var(--primary))" },
+  { key: "cacheReadTokens", get label() { return labelsText().cacheRead; }, short: "Cache read", color: "var(--primary)" },
+  { key: "cacheWriteTokens", get label() { return labelsText().cacheWrite; }, short: "Cache write", color: "color-mix(in oklch, var(--primary) 55%, var(--accent))" },
+  { key: "inputTokens", get label() { return labelsText().input; }, short: "Input", color: "var(--accent)" },
+  { key: "outputTokens", get label() { return labelsText().output; }, short: "Output", color: "color-mix(in oklch, var(--accent) 45%, var(--bad))" },
+  { key: "reasoningTokens", get label() { return labelsText().reasoning; }, short: "Reasoning", color: "color-mix(in oklch, var(--ink-3) 70%, var(--primary))" },
 ] as const;
 
 export type TokenPartKey = (typeof TOKEN_PARTS)[number]["key"];

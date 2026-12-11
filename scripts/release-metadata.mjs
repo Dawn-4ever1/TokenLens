@@ -54,10 +54,11 @@ export function verifyUpdaterSignature(content, signature, publicKey) {
 // stay on the Release page, where they are useful.
 export const CHANGES_HEADING = "本版变化";
 
-export function updateNotes(body) {
+export function updateNotes(body, title = CHANGES_HEADING) {
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
   const heading = (line) => /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-  const start = lines.findIndex((line) => heading(line)?.[2] === CHANGES_HEADING);
+  const start = lines.findIndex((line) => heading(line)?.[2] === title);
+  if (start < 0 && title !== CHANGES_HEADING) return undefined;
   if (start < 0) throw new Error(`Release notes need a 「## ${CHANGES_HEADING}」 section`);
   const level = heading(lines[start])[1].length;
   const section = [];
@@ -120,9 +121,11 @@ export function createReleaseMetadata({ tag, repository, assetsDir, notes, pubDa
     if (versions[0].replace(/^v/, "") !== version) throw new Error(`Signed app version differs from Release tag: ${file}`);
     return { signature, url: `https://github.com/${repository}/releases/download/${tag}/${file}` };
   };
+  const english = updateNotes(notes, "What's new");
   const manifest = {
     version,
     notes: updateNotes(notes),
+    ...(english ? { notesByLocale: { en: english } } : {}),
     pub_date: pubDate,
     platforms: { "windows-x86_64": platform(windows), "darwin-aarch64": platform(mac) },
   };

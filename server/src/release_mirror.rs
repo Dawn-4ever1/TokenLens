@@ -28,6 +28,7 @@ pub const SUMS_FILE: &str = "SHA256SUMS.txt";
 /// growing package cannot silently freeze the mirror on an older version
 /// again (0.5.41's 16.3 MB Mac archive did that under the old 15 MiB cap).
 pub const MAX_ASSET_BYTES: usize = 64 * 1024 * 1024;
+const MAX_NOTES_BYTES: usize = 32 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_SUMS_BYTES: usize = 16 * 1024;
 pub const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
@@ -93,8 +94,21 @@ impl From<io::Error> for MirrorError {
 struct UpdaterManifest {
     version: String,
     notes: String,
+    #[serde(default, rename = "notesByLocale")]
+    localized_notes: LocalizedNotes,
     pub_date: String,
     platforms: BTreeMap<String, UpdaterPlatform>,
+}
+
+// The only supported extension is an object with one string field, {"en": ...}.
+// Missing is supplied by the field default; explicit null and unknown keys are invalid.
+#[derive(Default, serde::Deserialize)]
+enum LocalizedNotes {
+    #[default]
+    #[serde(skip)]
+    Missing,
+    #[serde(rename = "en")]
+    English(String),
 }
 
 #[derive(serde::Deserialize)]
@@ -809,7 +823,8 @@ fn verify_manifest(manifest: Vec<u8>) -> Result<Candidate, MirrorError> {
         return Err(MirrorError::new(ErrorKind::Manifest));
     }
     if parsed.platforms.len() != 2
-        || parsed.notes.len() > 32 * 1024
+        || parsed.notes.len() > MAX_NOTES_BYTES
+        || matches!(&parsed.localized_notes, LocalizedNotes::English(en) if en.len() > MAX_NOTES_BYTES)
         || parsed.pub_date.len() > 64
         || parsed.pub_date.is_empty()
     {

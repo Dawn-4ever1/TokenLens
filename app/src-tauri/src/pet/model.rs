@@ -209,10 +209,10 @@ pub(super) fn quota_windows(quotas: crate::quota::Quotas) -> Vec<Quota> {
         .flat_map(|subscription| {
             subscription.windows.into_iter().map(move |window| {
                 let period = match window.minutes {
-                    Some(300) => "5 小时".to_owned(),
-                    Some(10080) => "本周".to_owned(),
-                    Some(n) => format!("{n} 分钟"),
-                    None => "订阅额度".to_owned(),
+                    Some(300) => crate::i18n::current().five_hours().to_owned(),
+                    Some(10080) => crate::i18n::current().weekly().to_owned(),
+                    Some(n) => crate::i18n::current().minutes(n),
+                    None => crate::i18n::current().quota().to_owned(),
                 };
                 let label = window
                     .scope
@@ -249,13 +249,16 @@ pub struct Growth {
     pub today_xp: u64,
 }
 
-const LEVELS: [(u64, &str); 5] = [
-    (0, "初见 · 幼苗"),
-    (400, "熟悉 · 学徒"),
-    (1600, "默契 · 搭档"),
-    (4800, "资深 · 大师"),
-    (12000, "传奇 · 老友"),
-];
+fn levels() -> [(u64, &'static str); 5] {
+    let lang = crate::i18n::current();
+    [
+        (0, lang.sprout()),
+        (400, lang.apprentice()),
+        (1600, lang.partner()),
+        (4800, lang.master()),
+        (12000, lang.old_friend()),
+    ]
+}
 
 impl Default for Growth {
     fn default() -> Self {
@@ -349,7 +352,7 @@ impl Growth {
                 .saturating_mul(SESSION_XP)
                 .min(active_days.saturating_mul(SESSION_CAP_PER_DAY_XP)),
             level: 1,
-            stage: LEVELS[0].1,
+            stage: levels()[0].1,
             level_start_xp: 0,
             next_level_xp: Some(400),
             active_days,
@@ -381,10 +384,11 @@ impl Growth {
 
     pub(super) fn with_floor(mut self, floor: u64) -> Self {
         self.xp = self.xp.max(floor);
-        let i = LEVELS.partition_point(|(xp, _)| *xp <= self.xp) - 1;
+        let levels = levels();
+        let i = levels.partition_point(|(xp, _)| *xp <= self.xp) - 1;
         self.level = (i + 1) as u8;
-        (self.level_start_xp, self.stage) = LEVELS[i];
-        self.next_level_xp = LEVELS.get(i + 1).map(|(xp, _)| *xp);
+        (self.level_start_xp, self.stage) = levels[i];
+        self.next_level_xp = levels.get(i + 1).map(|(xp, _)| *xp);
         self
     }
 }

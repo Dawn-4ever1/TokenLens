@@ -30,6 +30,10 @@ struct Upstream {
 
 impl Upstream {
     fn release(&self, version: &str) {
+        self.release_with_notes(version, None);
+    }
+
+    fn release_with_notes(&self, version: &str, localized: Option<Value>) {
         let mut files = BTreeMap::new();
         let windows = format!("TokenLens_{version}_x64-setup.exe");
         let mac = format!("TokenLens_{version}_aarch64.app.tar.gz");
@@ -39,7 +43,7 @@ impl Upstream {
             "1.2.4" => (WINDOWS_SIG_124, MAC_SIG_124),
             _ => panic!("no fixture signature for this version"),
         };
-        let manifest = serde_json::to_vec_pretty(&json!({
+        let mut manifest = json!({
             "version": version,
             "notes": "Offline signed fixture",
             "pub_date": "2026-11-16T00:00:00Z",
@@ -47,8 +51,11 @@ impl Upstream {
                 "windows-x86_64": {"signature": windows_sig, "url": github(version, &windows)},
                 "darwin-aarch64": {"signature": mac_sig, "url": github(version, &mac)}
             }
-        }))
-        .expect("fixture manifest");
+        });
+        if let Some(notes) = localized {
+            manifest["notesByLocale"] = notes;
+        }
+        let manifest = serde_json::to_vec_pretty(&manifest).expect("fixture manifest");
         for (name, bytes) in [
             (
                 windows.clone(),
@@ -146,6 +153,56 @@ fn upstream() -> Arc<Upstream> {
     let upstream = Arc::new(Upstream::default());
     upstream.release("1.2.3");
     upstream
+}
+
+#[tokio::test]
+async fn localized_release_notes_survive_sync_and_restart() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let upstream = upstream();
+    let mirror = open_mirror(root.path(), Arc::clone(&upstream));
+    mirror.sync().await.expect("sync old manifest");
+    let manifest: Value = serde_json::from_slice(mirror.current().unwrap().manifest()).unwrap();
+    assert!(manifest.get("notesByLocale").is_none());
+    let localized = json!({"en": "First line.\nSecond line — with punctuation."});
+    upstream.release_with_notes("1.2.4", Some(localized.clone()));
+    mirror.sync().await.expect("sync bilingual manifest");
+    let published = mirror.current().unwrap();
+    drop(mirror);
+    for snapshot in [
+        published,
+        open_mirror(root.path(), upstream).current().unwrap(),
+    ] {
+        let manifest: Value = serde_json::from_slice(snapshot.manifest()).unwrap();
+        assert_eq!(manifest["notes"], "Offline signed fixture");
+        assert_eq!(manifest["notesByLocale"], localized);
+        assert_eq!(
+            manifest["platforms"]["darwin-aarch64"]["url"],
+            "https://downloads.example.test/downloads/v1.2.4/TokenLens_1.2.4_aarch64.app.tar.gz"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_localized_notes_preserve_last_signed_release() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let upstream = upstream();
+    let mirror = open_mirror(root.path(), Arc::clone(&upstream));
+    mirror.sync().await.expect("sync old manifest");
+    for invalid in [
+        Value::Null,
+        json!("English"),
+        json!(["English"]),
+        json!({}),
+        json!({"en": null}),
+        json!({"en": 42}),
+        json!({"fr": "Bonjour"}),
+        json!({"en": "English", "fr": "Bonjour"}),
+        json!({"en": "é".repeat(16 * 1024 + 1)}),
+    ] {
+        upstream.release_with_notes("1.2.4", Some(invalid));
+        assert_eq!(mirror.sync().await.unwrap_err().kind, ErrorKind::Manifest);
+        assert_eq!(mirror.current().unwrap().version(), "1.2.3");
+    }
 }
 
 #[tokio::test]

@@ -1,3 +1,4 @@
+import { useLocale } from "./i18n/react";
 import { Shell } from "@/components/Shell";
 import { ErrorState } from "@/components/ui";
 import { errorMessage } from "@/lib/api";
@@ -7,6 +8,7 @@ import { useStatus } from "@/lib/status";
 import { Pairing } from "@/pages/Pairing";
 
 export function App() {
+  useLocale();
   const { status, error, refresh } = useStatus();
   if (!status) {
     if (error) return <ErrorState message={errorMessage(error)} onRetry={() => void refresh()} />;

@@ -1,6 +1,23 @@
 {
   "id": "lensy",
   "displayName": "小镜",
+  "locales": {
+    "en": {
+      "displayName": "Lens",
+      "description": "A TokenLens original with a warm orange lens for an eye.",
+      "tapLabels": [
+        "Wave",
+        "Snap a photo",
+        "Hop",
+        "Shy peek",
+        "Focus",
+        "Happy wiggle",
+        "Look around",
+        "Spin",
+        "Dizzy"
+      ]
+    }
+  },
   "description": "TokenLens 的原创小伙伴，眨着一只暖橙色镜头眼。",
   "spriteVersionNumber": 2,
   "spritesheetPath": "spritesheet.png",

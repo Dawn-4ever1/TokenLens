@@ -1,3 +1,5 @@
+import { projectName } from "@/lib/labels";
+import { filterBarText } from "../i18n/zh-CN/filterBar";
 import { CalendarRange, Check, ChevronDown, ListFilter, MonitorSmartphone, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ClientName, ModelName } from "@/components/common";
@@ -13,10 +15,10 @@ import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Segmented, Tip,
 type ListKey = "devices" | "clients" | "models" | "projects";
 
 const SECTIONS: { key: ListKey; label: string; display: (option: FilterOption) => string }[] = [
-  { key: "devices", label: "设备", display: (option) => option.label },
-  { key: "clients", label: "工具", display: (option) => clientLabel(option.key, option.label) },
-  { key: "models", label: "模型", display: (option) => modelLabel(option.key) },
-  { key: "projects", label: "项目", display: (option) => (option.key === NO_PROJECT_KEY ? "未标记项目" : option.label) },
+  { key: "devices", get label() { return filterBarText().devices; }, display: (option) => option.label },
+  { key: "clients", get label() { return filterBarText().tools; }, display: (option) => clientLabel(option.key, option.label) },
+  { key: "models", get label() { return filterBarText().models; }, display: (option) => modelLabel(option.key) },
+  { key: "projects", get label() { return filterBarText().projects; }, display: (option) => (option.key === NO_PROJECT_KEY ? filterBarText().noProject : projectName(option.key, option.label)) },
 ];
 
 export function RangePicker() {
@@ -40,11 +42,11 @@ export function RangePicker() {
   };
   return (
     <div className="flex items-center gap-1.5">
-      <Segmented label="时间范围" value={filters.preset} options={RANGE_PRESETS} onChange={choose} />
+      <Segmented label={filterBarText().range} value={filters.preset} options={RANGE_PRESETS} onChange={choose} />
       {filters.preset === "custom" && (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
-            <Button size="md" aria-label="修改日期">
+            <Button size="md" aria-label={filterBarText().editDate}>
               <CalendarRange className="h-3.5 w-3.5" aria-hidden />
               <span className="num">
                 {span.from?.slice(5) ?? "…"} – {span.to?.slice(5) ?? "…"}
@@ -76,14 +78,14 @@ export function DeviceScopePicker() {
       ? devices.find((device) => device.key === filters.devices[0])
       : undefined;
   const selectedLabel = local
-    ? selectedDevice ? `${selectedDevice.label}${selectedDevice.isCurrent ? "（本机）" : ""}` : "本机"
+    ? selectedDevice ? `${selectedDevice.label}${selectedDevice.isCurrent ? filterBarText().localSuffix : ""}` : filterBarText().currentDevice
     : selectedDevice
-      ? `${selectedDevice.label}${selectedDevice.isCurrent ? "（本机）" : ""}`
+      ? `${selectedDevice.label}${selectedDevice.isCurrent ? filterBarText().localSuffix : ""}`
       : filters.devices.length === 1
-        ? "已选设备"
+        ? filterBarText().selectedDevice
         : filters.devices.length > 1
-          ? `已选 ${filters.devices.length} 台设备`
-          : "全账号";
+          ? filterBarText().selectedDevices({ count: filters.devices.length })
+          : filterBarText().allDevices;
   const allChecked = !local && filters.devices.length === 0 && filters.deviceScope === "all";
   const choose = (deviceKey: string | null) => {
     setFilters((previous) => ({
@@ -96,22 +98,22 @@ export function DeviceScopePicker() {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button aria-label={`设备范围：${selectedLabel}`} aria-haspopup="menu" className="max-w-48 min-w-[108px] justify-start">
+        <Button aria-label={filterBarText().scopeWithName({ selectedLabel })} aria-haspopup="menu" className="max-w-48 min-w-[108px] justify-start">
           <MonitorSmartphone className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="truncate">{selectedLabel}</span>
           <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden />
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-64 p-1.5" align="start">
-        <div role="menu" aria-label="设备范围" className="max-h-[60vh] space-y-0.5 overflow-y-auto" aria-busy={!options}>
+        <div role="menu" aria-label={filterBarText().deviceScope} className="max-h-[60vh] space-y-0.5 overflow-y-auto" aria-busy={!options}>
           {!local && (
             <button type="button" role="menuitemradio" aria-checked={allChecked} onClick={() => choose(null)} className="flex h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-ink hover:bg-surface-2">
-              <span className="min-w-0 flex-1">全账号</span>
+              <span className="min-w-0 flex-1">{filterBarText().allDevices}</span>
               {allChecked && <Check className="h-4 w-4 shrink-0 text-primary" aria-hidden />}
             </button>
           )}
           {devices.map((device) => {
-            const label = `${device.label}${device.isCurrent ? "（本机）" : ""}`;
+            const label = `${device.label}${device.isCurrent ? filterBarText().localSuffix : ""}`;
             const checked = selectedDevice?.key === device.key;
             return (
               <button type="button" role="menuitemradio" aria-checked={checked} key={device.key} onClick={() => choose(device.key)} className="flex h-8 w-full items-center gap-2 rounded-[var(--radius-control)] px-2.5 text-left text-[13px] text-ink hover:bg-surface-2">
@@ -120,7 +122,7 @@ export function DeviceScopePicker() {
               </button>
             );
           })}
-          {!options && <p className="px-2.5 py-2 text-center text-xs text-ink-3">正在读取设备…</p>}
+          {!options && <p className="px-2.5 py-2 text-center text-xs text-ink-3">{filterBarText().loadingDevices}</p>}
         </div>
       </PopoverContent>
     </Popover>
@@ -135,26 +137,21 @@ export function FilterMenu() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button aria-label="筛选">
-          <ListFilter className="h-3.5 w-3.5" aria-hidden />
-          筛选
-          {count > 0 && <Badge tone="primary" className="num ml-0.5 px-1">{count}</Badge>}
-        </Button>
+        <Button aria-label={filterBarText().filter}>
+          <ListFilter className="h-3.5 w-3.5" aria-hidden />{filterBarText().filterCount({ badge: count > 0 && <Badge tone="primary" className="num ml-0.5 px-1">{count}</Badge> })}</Button>
       </PopoverTrigger>
       <PopoverContent className="w-[min(560px,90vw)] p-0">
         <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-          <span className="text-[13px] font-medium">筛选</span>
+          <span className="text-[13px] font-medium">{filterBarText().filter}</span>
           <Button
             variant="ghost"
             size="sm"
             disabled={count === 0}
             onClick={() => setFilters((previous) => ({ ...previous, devices: [], deviceScope: local ? "current" : "all", clients: [], models: [], projects: [] }))}
-          >
-            清除全部
-          </Button>
+          >{filterBarText().clearAll}</Button>
         </div>
         {!options ? (
-          <p className="px-4 py-6 text-center text-xs text-ink-3">正在读取可选项…</p>
+          <p className="px-4 py-6 text-center text-xs text-ink-3">{filterBarText().loadingOptions}</p>
         ) : (
           <FilterChoices key={JSON.stringify(resolveRange(filters, timeZone))} options={options} />
         )}
@@ -178,9 +175,9 @@ function FilterChoices({ options }: { options: FilterOptions }) {
   return (
     <>
       <div className="flex items-center justify-between gap-2 px-4 pt-2 text-[11px] text-ink-3" aria-live="polite">
-        <span>用量 · {rangeLabel(filters, resolveRange(filters, timeZone))}</span>
-        {usage.loading ? <span>读取中…</span> : usage.error ? (
-          <button type="button" className="text-primary hover:underline" onClick={usage.reload}>用量读取失败，重试</button>
+        <span>{filterBarText().rangeUsage({ rangeLabel: rangeLabel(filters, resolveRange(filters, timeZone)) })}</span>
+        {usage.loading ? <span>{filterBarText().loading}</span> : usage.error ? (
+          <button type="button" className="text-primary hover:underline" onClick={usage.reload}>{filterBarText().usageFailed}</button>
         ) : null}
       </div>
       <div className="grid max-h-[60vh] grid-cols-2 gap-x-2 overflow-y-auto p-2" aria-busy={usage.loading}>
@@ -230,12 +227,10 @@ function FilterSection({
       <legend className="flex w-full items-center justify-between px-1 pb-1 text-xs text-ink-3">
         {label}
         {selected.length > 0 && (
-          <button type="button" className="text-primary hover:underline" onClick={onClear}>
-            全部
-          </button>
+          <button type="button" className="text-primary hover:underline" onClick={onClear}>{filterBarText().all}</button>
         )}
       </legend>
-      {options.length === 0 && <p className="px-1 py-1 text-xs text-ink-3">暂无</p>}
+      {options.length === 0 && <p className="px-1 py-1 text-xs text-ink-3">{filterBarText().empty}</p>}
       <ul className="space-y-px">
         {visible.map((option) => {
           const checked = selected.includes(option.key);
@@ -272,7 +267,7 @@ function FilterSection({
         })}
       </ul>
       {options.length > visible.length && (
-        <p className="px-1.5 pt-1 text-[11px] text-ink-3">仅显示前 40 项（共 {options.length} 项）</p>
+        <p className="px-1.5 pt-1 text-[11px] text-ink-3">{filterBarText().truncated({ total: options.length })}</p>
       )}
     </fieldset>
   );
@@ -294,12 +289,12 @@ export function RefreshStatus() {
   const [spinning, setSpinning] = useState(false);
   return (
     <div className="flex items-center gap-1 text-xs text-ink-3">
-      <span className="hidden whitespace-nowrap min-[1000px]:inline">{lastLoadedAt ? `更新于${relativeTime(lastLoadedAt)}` : "加载中"}</span>
-      <Tip content="立即刷新">
+      <span className="hidden whitespace-nowrap min-[1000px]:inline">{lastLoadedAt ? filterBarText().updatedAt({ age: relativeTime(lastLoadedAt) }) : filterBarText().refreshing}</span>
+      <Tip content={filterBarText().refreshNow}>
         <Button
           variant="ghost"
           size="icon"
-          aria-label="刷新"
+          aria-label={filterBarText().refresh}
           onClick={() => {
             refresh();
             setSpinning(true);

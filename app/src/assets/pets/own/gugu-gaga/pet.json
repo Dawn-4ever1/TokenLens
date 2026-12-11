@@ -1,6 +1,22 @@
 {
   "id": "gugu-gaga",
   "displayName": "咕咕嘎嘎",
+  "locales": {
+    "en": {
+      "displayName": "Gugu Gaga",
+      "tapLabels": [
+        "Wave",
+        "Clap",
+        "Hop",
+        "Peekaboo",
+        "Hug me",
+        "Wiggle dance",
+        "Look around",
+        "Blow a kiss",
+        "Plop down"
+      ]
+    }
+  },
   "spriteVersionNumber": 2,
   "spritesheetPath": "spritesheet.webp",
   "cellWidth": 192,

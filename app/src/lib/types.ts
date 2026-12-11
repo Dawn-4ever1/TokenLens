@@ -312,6 +312,7 @@ export interface UpdateStatus {
   phase: "idle" | "checking" | "available" | "latest" | "downloading" | "installing" | "error";
   version: string | null;
   notes: string | null;
+  notesEn?: string | null;
   downloadedBytes: number;
   totalBytes: number | null;
   error: string | null;

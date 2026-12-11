@@ -1,12 +1,15 @@
+import { previewSnapshotText } from "../i18n/zh-CN/previewSnapshot";
 import type { PetActivity, PetLevel, PetOneShot, PetSize, PetSnapshot, PetState } from "../lib/types";
 
-const STAGES: [string, number, number | null][] = [
-  ["初见 · 幼苗", 0, 400],
-  ["熟悉 · 学徒", 400, 1600],
-  ["默契 · 搭档", 1600, 4800],
-  ["资深 · 大师", 4800, 12000],
-  ["传奇 · 老友", 12000, null],
+function stages(): [string, number, number | null][] {
+  return [
+  [previewSnapshotText().stageOne, 0, 400],
+  [previewSnapshotText().stageTwo, 400, 1600],
+  [previewSnapshotText().stageThree, 1600, 4800],
+  [previewSnapshotText().stageFour, 4800, 12000],
+  [previewSnapshotText().stageFive, 12000, null],
 ];
+}
 
 const STATES = ["attention", "exhausted", "paused", "celebrating", "thinking", "working", "sleeping", "idle"];
 const SIZES = ["small", "medium", "large"];
@@ -26,7 +29,7 @@ export function snapshotFromQuery(search: string): PetSnapshot {
   const size = (SIZES.includes(rawSize) ? rawSize : "medium") as PetSize;
   const lvNum = Number(p.get("level") ?? 3);
   const level = (lvNum >= 1 && lvNum <= 5 && Number.isInteger(lvNum) ? lvNum : 3) as PetLevel;
-  const [stage, levelStartXp, nextLevelXp] = STAGES[level - 1]!;
+  const [, levelStartXp, nextLevelXp] = stages()[level - 1]!;
   const xp = nextLevelXp === null ? 13800 : Math.round((levelStartXp + nextLevelXp) * 0.45);
   const rawShot = p.get("oneShot") ?? "";
   const oneShot = (ONESHOTS.includes(rawShot) ? rawShot : null) as PetOneShot | null;
@@ -55,11 +58,11 @@ export function snapshotFromQuery(search: string): PetSnapshot {
       totalTokens: state === "sleeping" && todayRaw === null ? 0 : todayNum,
       scope: p.get("scope") === "local" ? "local" : "account",
     },
-    quota: qUsed === null ? null : { tool: "claude", label: "5 小时", usedPercent: qUsed, resetsAt: new Date(Date.now() + 72e5).toISOString() },
+    quota: qUsed === null ? null : { tool: "claude", get label() { return previewSnapshotText().fiveHours; }, usedPercent: qUsed, resetsAt: new Date(Date.now() + 72e5).toISOString() },
     growth: {
       xp,
       level,
-      stage,
+      get stage() { return stages()[level - 1]![0]; },
       levelStartXp,
       nextLevelXp,
       activeDays: Math.max(streak, level * 5),

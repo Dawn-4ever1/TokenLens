@@ -1,3 +1,4 @@
+import { interactionsText } from "../i18n/zh-CN/interactions";
 import type { PetOneShot, PetSnapshot } from "../lib/types";
 
 export const DRAG_THRESHOLD_PX = 4;
@@ -46,40 +47,40 @@ export function tapSentence(snapshot: PetSnapshot, index: number): string {
   const slot = ((index % TAP_REACTION_COUNT) + TAP_REACTION_COUNT) % TAP_REACTION_COUNT;
   if (slot === 0) {
     const total = snapshot.today.totalTokens;
-    if (total === null || total <= 0) return "今天还没开工，随时待命";
-    return `今日 ${compactTokens(total)}（含缓存）`;
+    if (total === null || total <= 0) return interactionsText().waiting;
+    return interactionsText().today({ tokens: compactTokens(total) });
   }
   if (slot === 1) {
     const { level, currentStreak, stage } = snapshot.growth;
-    if (currentStreak > 0) return `Lv.${level} · 已连续 ${currentStreak} 天`;
+    if (currentStreak > 0) return interactionsText().streak({ level, currentStreak });
     return `Lv.${level} ${stage}`;
   }
   const quota = snapshot.quota;
   if (quota) {
-    const used = quota.usedPercent >= 100 ? "已用完" : `已用 ${Math.round(quota.usedPercent)}%`;
+    const used = quota.usedPercent >= 100 ? interactionsText().exhausted : interactionsText().used({ percent: Math.round(quota.usedPercent) });
     return `${shortToolName(quota.tool)} ${quota.label} ${used}`;
   }
-  return `累计活跃 ${snapshot.growth.activeDays} 天`;
+  return interactionsText().activeDays({ activeDays: snapshot.growth.activeDays });
 }
 
 export function oneShotSentence(oneShot: PetOneShot, snapshot: PetSnapshot): string {
   switch (oneShot) {
     case "levelUp":
-      return `升级啦！Lv.${snapshot.growth.level} ${snapshot.growth.stage}`;
+      return interactionsText().levelUp({ level: snapshot.growth.level, stage: snapshot.growth.stage });
     case "firstToday":
-      return "早安，今天开工啦";
+      return interactionsText().morning;
     case "record":
-      return "今日总量刷新个人纪录！";
+      return interactionsText().record;
   }
 }
 
 export function hoverCardLines(snapshot: PetSnapshot): [string, string] {
   const total = snapshot.today.totalTokens;
   const todayText = total === null ? "—" : compactTokens(total);
-  const line1 = `今日 ${todayText} · 连续 ${snapshot.growth.currentStreak} 天`;
+  const line1 = interactionsText().todayStreak({ todayText, currentStreak: snapshot.growth.currentStreak });
   const quota = snapshot.quota;
   const line2 = quota
-    ? `Lv.${snapshot.growth.level} · ${shortToolName(quota.tool)} ${quota.usedPercent >= 100 ? "已用完" : `${Math.round(quota.usedPercent)}%`}`
+    ? `Lv.${snapshot.growth.level} · ${shortToolName(quota.tool)} ${quota.usedPercent >= 100 ? interactionsText().exhausted : `${Math.round(quota.usedPercent)}%`}`
     : `Lv.${snapshot.growth.level} · ${snapshot.growth.stage}`;
   return [line1, line2];
 }

@@ -1,0 +1,16 @@
+export const en = {
+  notPaired: "This computer hasn't been paired yet.",
+  unauthorized: "This device's credentials are no longer valid. Pair it again.",
+  network: "Can't reach the server. Check your connection and make sure the server is running.",
+  rateLimited: "Too many requests. Try again later.",
+  forbidden: "Open TokenLens on that device to do this.",
+  notFound: "This item could not be found. It may have been deleted.",
+  badRequest: "Check the filters and try again.",
+  keychain: "Can't read credentials from the system keychain.",
+  unavailable: "Open this page in TokenLens.",
+  badCode: "The verification code is invalid or has expired. Request a new one.",
+  accountMismatch: "This computer is connected to another account's space. Disconnect the server before signing in to the new account. Your local history will be kept.",
+  badEmail: "Check the email address and try again.",
+  notSignedIn: "Sign in to your account first.",
+  server: "The server encountered an error. Try again later.",
+};

@@ -19,10 +19,11 @@ export default defineConfig({
   use: {
     baseURL: "http://127.0.0.1:1420",
     headless: true,
+    locale: "zh-CN",
   },
   projects: [
     // E2E_CHANNEL=msedge uses the Edge that ships with Windows when Chrome is not installed.
-    { name: "chrome", use: { ...devices["Desktop Chrome"], channel: process.env.E2E_CHANNEL || "chrome" } },
+    { name: "chrome", use: { ...devices["Desktop Chrome"], ...(process.env.E2E_CHROME_PATH ? { launchOptions: { executablePath: process.env.E2E_CHROME_PATH } } : { channel: process.env.E2E_CHANNEL || "chrome" }) } },
     ...(webkit ? [{ name: "webkit", use: { ...devices["Desktop Safari"] } }] : []),
   ],
   webServer: {

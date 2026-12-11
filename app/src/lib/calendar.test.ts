@@ -3,10 +3,10 @@ import {
   MIN_MONTH,
   clampMonth,
   defaultTabStop,
-  formatDateZh,
-  formatFullDateZh,
-  formatMonthTitleZh,
-  formatRangeZh,
+  formatDate,
+  formatFullDate,
+  formatMonthTitle,
+  formatRange,
   inclusiveDays,
   monthGrid,
   rangeShortcuts,
@@ -86,18 +86,18 @@ describe("rangeShortcuts", () => {
 
 describe("Chinese date formatting and inclusive day count", () => {
   it("formats month titles and single dates with or without year", () => {
-    expect(formatMonthTitleZh({ year: 2026, month: 11 })).toBe("2026年11月");
-    expect(formatFullDateZh("2026-11-03")).toBe("2026年11月3日");
-    expect(formatDateZh("2026-11-03", false)).toBe("11月3日");
-    expect(formatDateZh("2026-11-03", true)).toBe("2026年11月3日");
+    expect(formatMonthTitle({ year: 2026, month: 11 })).toBe("2026年11月");
+    expect(formatFullDate("2026-11-03")).toBe("2026年11月3日");
+    expect(formatDate("2026-11-03", false)).toBe("11月3日");
+    expect(formatDate("2026-11-03", true)).toBe("2026年11月3日");
   });
 
   it("omits years when both ends are in today's year and includes both otherwise", () => {
-    expect(formatRangeZh("2026-11-11", "2026-11-25", "2026-11-24")).toBe("11月11日 – 11月25日");
-    expect(formatRangeZh("2025-12-28", "2026-01-03", "2026-11-24")).toBe("2025年12月28日 – 2026年1月3日");
-    expect(formatRangeZh("2025-11-01", "2025-11-10", "2026-11-24")).toBe("2025年11月1日 – 2025年11月10日");
-    expect(formatRangeZh("2026-11-14", "2026-11-14", "2026-11-24")).toBe("11月14日");
-    expect(formatRangeZh("2025-11-14", "2025-11-14", "2026-11-24")).toBe("2025年11月14日");
+    expect(formatRange("2026-11-11", "2026-11-25", "2026-11-24")).toBe("11月11日 – 11月25日");
+    expect(formatRange("2025-12-28", "2026-01-03", "2026-11-24")).toBe("2025年12月28日 – 2026年1月3日");
+    expect(formatRange("2025-11-01", "2025-11-10", "2026-11-24")).toBe("2025年11月1日 – 2025年11月10日");
+    expect(formatRange("2026-11-14", "2026-11-14", "2026-11-24")).toBe("11月14日");
+    expect(formatRange("2025-11-14", "2025-11-14", "2026-11-24")).toBe("2025年11月14日");
   });
 
   it("counts inclusive calendar days", () => {

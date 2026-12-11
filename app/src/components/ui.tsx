@@ -1,3 +1,4 @@
+import { uiText } from "../i18n/zh-CN/ui";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
@@ -227,8 +228,7 @@ export function ErrorState({ message, onRetry, compact }: { message: string; onR
       <p className="leading-6">{message}</p>
       {onRetry && (
         <Button size="sm" onClick={onRetry}>
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden /> 重试
-        </Button>
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden />{uiText().retry}</Button>
       )}
     </div>
   );
@@ -293,11 +293,11 @@ export function Sheet({
               {description ? (
                 <DialogPrimitive.Description className="mt-1 text-xs text-ink-3">{description}</DialogPrimitive.Description>
               ) : (
-                <DialogPrimitive.Description className="sr-only">详情</DialogPrimitive.Description>
+                <DialogPrimitive.Description className="sr-only">{uiText().details}</DialogPrimitive.Description>
               )}
             </div>
             <DialogPrimitive.Close asChild>
-              <Button variant="ghost" size="icon" aria-label="关闭">
+              <Button variant="ghost" size="icon" aria-label={uiText().close}>
                 <X className="h-4 w-4" />
               </Button>
             </DialogPrimitive.Close>
@@ -329,11 +329,11 @@ export function Dialog({
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/25 dark:bg-black/50" />
         <DialogPrimitive.Content data-portal-card="paper" className="card fixed left-1/2 top-1/2 z-50 w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 p-6 shadow-2xl outline-none">
           {brand && <div className="mb-6 flex items-center justify-center gap-2">{brand}</div>}
-          <DialogPrimitive.Close aria-label="关闭对话框" className="absolute right-4 top-4 rounded-[var(--radius-control)] p-1.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink">
+          <DialogPrimitive.Close aria-label={uiText().dismiss} className="absolute right-4 top-4 rounded-[var(--radius-control)] p-1.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink">
             <span aria-hidden className="block text-lg leading-4">×</span>
           </DialogPrimitive.Close>
           <DialogPrimitive.Title className={brand ? "sr-only" : "display pr-8 truncate text-base text-ink"}>{title}</DialogPrimitive.Title>
-          <DialogPrimitive.Description className="sr-only">对话框</DialogPrimitive.Description>
+          <DialogPrimitive.Description className="sr-only">{uiText().dialog}</DialogPrimitive.Description>
           <div className={brand ? "" : "mt-3"}>{children}</div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>

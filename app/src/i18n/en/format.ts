@@ -1,0 +1,28 @@
+import { monthName } from "./months";
+
+export const en = {
+  listSeparator: ", ",
+  never: "never",
+  justNow: "just now",
+  minutesAgo: ({ minutes }: { minutes: number }) => `${minutes} min ago`,
+  hoursAgo: ({ hours }: { hours: number }) => `${hours} hr ago`,
+  daysAgo: ({ days }: { days: number }) => `${days} ${days === 1 ? "day" : "days"} ago`,
+  milliseconds: ({ milliseconds }: { milliseconds: number }) => `${milliseconds} ms`,
+  seconds: ({ seconds }: { seconds: number }) => `${seconds} s`,
+  minutesSeconds: ({ minutes, seconds }: { minutes: number; seconds: number }) => `${minutes} min ${seconds} s`,
+  minutes: ({ minutes }: { minutes: number }) => `${minutes} min`,
+  hoursMinutes: ({ hours, minutes }: { hours: number; minutes: number }) => `${hours} hr ${minutes} min`,
+  hours: ({ hours }: { hours: number }) => `${hours} hr`,
+  sunday: "Sun",
+  monday: "Mon",
+  tuesday: "Tue",
+  wednesday: "Wed",
+  thursday: "Thu",
+  friday: "Fri",
+  saturday: "Sat",
+  dayMonth: ({ month, day }: { month: number; day: number }) => `${monthName(month)} ${day}`,
+  yearDay: ({ year, date }: { year: string | undefined; date: string }) => `${date}, ${year}`,
+  hourBucket: ({ date, hour }: { date: string; hour: string }) => `${date}, ${hour}:00`,
+  weekBucket: ({ start }: { start: string }) => `Week of ${start}`,
+  monthBucket: ({ year, month }: { year: string | undefined; month: number }) => `${monthName(month)} ${year}`,
+};

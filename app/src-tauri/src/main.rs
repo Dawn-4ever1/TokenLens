@@ -6,6 +6,8 @@ mod commands;
 mod config;
 mod device;
 mod format;
+mod i18n;
+mod language;
 mod local;
 mod menu;
 mod pet;
@@ -104,6 +106,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            language::ui_language,
+            language::set_ui_language,
             commands::app_status,
             commands::dashboard_get,
             commands::pair_device,
@@ -152,6 +156,8 @@ fn main() {
             pet::pet_start_drag,
         ])
         .setup(move |app| {
+            let paths = config::Paths::resolve();
+            app.manage(language::LanguageState::load(&paths.state_dir)?);
             #[cfg(target_os = "macos")]
             {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -159,7 +165,6 @@ fn main() {
                 app.set_menu(menu)?;
             }
             let handle = app.handle().clone();
-            let paths = config::Paths::resolve();
             app.manage(updater::UpdateState::load(&paths.state_dir));
             app.manage(pet::PetState::load(paths.state_dir.clone()));
             app.manage(AppState::load(paths));
@@ -281,6 +286,7 @@ mod permission_tests {
         );
         // The dashboard's pet page previews the same live snapshot.
         let isolated = [
+            "ui_language",
             "pet_snapshot",
             "pet_open_dashboard",
             "pet_context_menu",
@@ -361,6 +367,7 @@ mod permission_tests {
             send(window, command, &local)
         };
         let isolated = [
+            "ui_language",
             "pet_snapshot",
             "pet_open_dashboard",
             "pet_context_menu",
@@ -373,7 +380,7 @@ mod permission_tests {
         // Every app command: the pet reaches only its explicit set, the dashboard
         // reaches everything else, and a remote page reaches nothing.
         for command in commands {
-            if command == "pet_snapshot" {
+            if matches!(command, "pet_snapshot" | "ui_language") {
                 // Numbers only; the dashboard's pet page previews them.
                 assert!(ipc(&pet, command).is_ok(), "pet denied: {command}");
                 assert!(ipc(&main, command).is_ok(), "main denied: {command}");

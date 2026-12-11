@@ -182,7 +182,7 @@ impl Data {
             prefs,
             catalog: vec![Character {
                 id: "lensy".into(),
-                name: "小镜".into(),
+                name: crate::i18n::current().lensy().into(),
             }],
             imported: Default::default(),
             appearance_revision: 0,
@@ -582,6 +582,13 @@ pub fn start(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(reporter(handle));
     let _ = reconcile(app, false);
+}
+
+pub fn refresh_language(app: &AppHandle) {
+    let state = app.state::<PetState>();
+    let mut data = lock(&state.data);
+    data.quota_attempt_at = None;
+    state.wake.notify_one();
 }
 
 pub fn tray_settings(app: &AppHandle) -> Settings {
@@ -1452,7 +1459,7 @@ fn imported_menu_label(name: &str) -> String {
     const MAX_TITLE: usize = 40;
     let label = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if label.is_empty() {
-        return "未命名的自定义形象".into();
+        return crate::i18n::current().unnamed().into();
     }
     if label.chars().count() <= MAX_TITLE {
         return label;
@@ -1468,7 +1475,15 @@ fn context_menu(app: &AppHandle) -> Vec<PetMenuItem> {
     let settings = &data.prefs.settings;
     let snapshot = data.snapshot(Instant::now(), Utc::now());
     #[cfg(target_os = "macos")]
-    let catalog = render::catalog().iter().map(|c| (c.id, c.name));
+    let catalog = render::catalog().iter().map(|c| {
+        (
+            c.id,
+            match crate::i18n::current() {
+                crate::i18n::Lang::ZhCn => c.name,
+                crate::i18n::Lang::En => c.name_en,
+            },
+        )
+    });
     #[cfg(not(target_os = "macos"))]
     let catalog = data
         .catalog
@@ -1505,33 +1520,65 @@ fn context_menu(app: &AppHandle) -> Vec<PetMenuItem> {
         .map_or_else(|| "—".to_owned(), crate::format::compact);
     vec![
         item("pet-info-level", &level, false),
-        item("pet-info-today", &format!("今日 {total} tokens"), false),
+        item(
+            "pet-info-today",
+            &crate::i18n::current().today_tokens(total),
+            false,
+        ),
         Separator,
         Submenu {
-            title: "切换形象",
+            title: crate::i18n::current().choose_character(),
             items: catalog
                 .map(|(id, name)| check(&format!("pet-character:{id}"), &name, current == id))
                 .collect(),
         },
         Submenu {
-            title: "大小",
+            title: crate::i18n::current().size(),
             items: [
-                ("pet-size-small", "小（75%）", Size::Small),
-                ("pet-size-medium", "中（100%）", Size::Medium),
-                ("pet-size-large", "大（125%）", Size::Large),
+                (
+                    "pet-size-small",
+                    crate::i18n::current().small(),
+                    Size::Small,
+                ),
+                (
+                    "pet-size-medium",
+                    crate::i18n::current().medium(),
+                    Size::Medium,
+                ),
+                (
+                    "pet-size-large",
+                    crate::i18n::current().large(),
+                    Size::Large,
+                ),
             ]
             .into_iter()
             .map(|(id, title, size)| check(id, title, settings.size == size))
             .collect(),
         },
-        check("pet-pass", "鼠标穿透", settings.click_through),
+        check(
+            "pet-pass",
+            crate::i18n::current().pass_through(),
+            settings.click_through,
+        ),
         #[cfg(target_os = "macos")]
-        check("pet-spaces", "在所有桌面显示", settings.mac_all_spaces),
-        item("pet-reset-position", "重置位置", true),
+        check(
+            "pet-spaces",
+            crate::i18n::current().all_desktops(),
+            settings.mac_all_spaces,
+        ),
+        item(
+            "pet-reset-position",
+            crate::i18n::current().reset_position(),
+            true,
+        ),
         Separator,
-        item("pet-dashboard", "打开看板", true),
-        item("pet-settings", "宠物设置…", true),
-        item("pet-hide", "隐藏桌面宠物", true),
+        item(
+            "pet-dashboard",
+            crate::i18n::current().open_dashboard(),
+            true,
+        ),
+        item("pet-settings", crate::i18n::current().pet_settings(), true),
+        item("pet-hide", crate::i18n::current().hide_pet(), true),
     ]
 }
 

@@ -1,3 +1,4 @@
+import { compositionText } from "../i18n/zh-CN/composition";
 import { TOKEN_PARTS } from "@/lib/labels";
 import { exact, percent, share } from "@/lib/format";
 import { Num } from "./common";
@@ -13,7 +14,7 @@ function Bar({ parts, whole, total, dense }: { parts: Part[]; whole: number; tot
         parts
           .filter((part) => part.tokens > 0)
           .map((part) => (
-            <Tip key={part.key} content={`${part.label}：${exact(part.tokens)}（占总量 ${percent(share(part.tokens, total))}）`}>
+            <Tip key={part.key} content={compositionText().sliceTooltip({ label: part.label, tokens: exact(part.tokens), share: percent(share(part.tokens, total)) })}>
               <div className="h-full min-w-[3px]" style={{ width: `${(part.tokens / whole) * 100}%`, background: part.color }} />
             </Tip>
           ))}
@@ -42,15 +43,15 @@ export function Composition({ value, dense, className }: { value: Breakdown; den
         <div className={cn("grid gap-x-5 gap-y-3", dense ? "grid-cols-1" : "grid-cols-1 min-[1000px]:grid-cols-2")}>
           <div className="min-w-0">
             <div className={caption}>
-              <span>缓存读取占总量</span>
+              <span>{compositionText().cacheShare}</span>
               <span className="num text-ink-2">{percent(share(cacheTokens, total))}</span>
             </div>
             <Bar parts={cache} whole={total} total={total} dense={dense} />
           </div>
           <div className="min-w-0">
             <div className={caption}>
-              <span>其余四类（放大显示）</span>
-              <span className="num text-ink-2">共占 {percent(share(rest, total))}</span>
+              <span>{compositionText().zoomedParts}</span>
+              <span className="num text-ink-2">{compositionText().combinedShare({ share: percent(share(rest, total)) })}</span>
             </div>
             <Bar parts={others} whole={rest} total={total} dense={dense} />
           </div>

@@ -443,3 +443,14 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+:root:lang(en)[data-direction="paper"] {
+  --font-display: "New York", "Iowan Old Style", Georgia, "Songti SC", STSong, serif;
+}
+
+/* Give the description and the three groups of controls their own rows on narrow English dashboards. */
+@media (max-width: 1099px) {
+  :root:lang(en) .trend-controls-card > header {
+    flex-direction: column;
+  }
+}

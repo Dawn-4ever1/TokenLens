@@ -1,3 +1,6 @@
+import { projectName } from "@/lib/labels";
+import { formatText } from "../i18n/zh-CN/format";
+import { sessionsText } from "../i18n/zh-CN/sessions";
 import { Check, ChevronDown, Folder, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { IdentityIcon, LoadError, ModelName, Num } from "@/components/common";
@@ -12,10 +15,10 @@ import { useStatus } from "@/lib/status";
 import type { SessionPage, SessionSort, SessionSummary } from "@/lib/types";
 
 const SORTS: { key: SessionSort; label: string }[] = [
-  { key: "recent", label: "最近" },
+  { key: "recent", get label() { return sessionsText().recent; } },
   { key: "tokens", label: "Tokens" },
-  { key: "cost", label: "成本" },
-  { key: "turns", label: "轮次" },
+  { key: "cost", get label() { return sessionsText().cost; } },
+  { key: "turns", get label() { return sessionsText().turns; } },
 ];
 
 const PAGE_SIZE = 50;
@@ -101,21 +104,21 @@ export function Sessions() {
             type="search"
             value={text}
             onChange={(event) => setText(event.target.value)}
-            placeholder="搜索标题、会话 ID、模型或项目"
-            aria-label="搜索会话"
+            placeholder={sessionsText().searchHint}
+            aria-label={sessionsText().search}
             maxLength={100}
             className={cn(inputClass, "pl-9 pr-8")}
           />
           {text && (
-            <button type="button" aria-label="清除搜索" onClick={() => setText("")} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-ink-3 hover:text-ink">
+            <button type="button" aria-label={sessionsText().clearSearch} onClick={() => setText("")} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-ink-3 hover:text-ink">
               <X className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
         <ProjectPicker />
-        <Segmented label="排序" value={sort} options={SORTS} onChange={setSort} />
+        <Segmented label={sessionsText().sort} value={sort} options={SORTS} onChange={setSort} />
         <span className="ml-auto text-xs text-ink-3">
-          {first.data ? `${rangeLabel(filters, span)} · 共 ${exact(first.data.total)} 个会话` : ""}
+          {first.data ? sessionsText().total({ rangeLabel: rangeLabel(filters, span), count: first.data.total }) : ""}
         </span>
       </div>
 
@@ -132,19 +135,17 @@ export function Sessions() {
           )
         ) : rows.length === 0 ? (
           <EmptyState
-            title={search ? "没有匹配的会话" : "这个范围内没有会话"}
+            title={search ? sessionsText().noMatches : sessionsText().empty}
             hint={
               search
-                ? "搜索会匹配会话标题、ID、模型名和项目名。"
+                ? sessionsText().searchDescription
                 : filtered
-                  ? "当前筛选条件下没有会话，可以清除筛选或换一个时间范围。"
-                  : "换一个时间范围试试。如果刚配对，第一次上传可能需要几分钟。"
+                  ? sessionsText().clearOrChange
+                  : sessionsText().tryRange
             }
             action={
               filtered && !search ? (
-                <Button size="sm" onClick={() => setFilters((previous) => ({ ...previous, devices: [], deviceScope: local ? "current" : "all", clients: [], models: [], projects: [] }))}>
-                  清除筛选
-                </Button>
+                <Button size="sm" onClick={() => setFilters((previous) => ({ ...previous, devices: [], deviceScope: local ? "current" : "all", clients: [], models: [], projects: [] }))}>{sessionsText().clearFilters}</Button>
               ) : undefined
             }
           />
@@ -158,13 +159,11 @@ export function Sessions() {
         <div className="flex flex-col items-center gap-2">
           {extra.error ? <p className="text-xs text-bad">{errorMessage(extra.error)}</p> : null}
           <Button onClick={loadMore} disabled={extra.loading || first.loading}>
-            {extra.loading ? "加载中…" : `加载更多（已显示 ${rows.length} / ${exact(first.data?.total ?? 0)}）`}
+            {extra.loading ? sessionsText().loading : sessionsText().loadMore({ shown: rows.length, total: first.data?.total ?? 0 })}
           </Button>
         </div>
       )}
-      <p className="text-center text-[11px] leading-5 text-ink-3">
-        只显示数字统计、会话标题和项目名；提示词、回答和代码不会上传。
-      </p>
+      <p className="text-center text-[11px] leading-5 text-ink-3">{sessionsText().privacy}</p>
     </div>
   );
 }
@@ -177,15 +176,15 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
       <table className="w-full text-[13px]">
         <thead className="border-b border-line">
           <tr>
-            <th className={cn(th, "min-w-[220px] pl-5")}>会话</th>
-            <th className={cn(th, "hidden min-[1200px]:table-cell")}>设备</th>
-            <th className={th}>模型</th>
-            <th className={cn(th, "text-right")}>总 tokens</th>
-            <th className={cn(th, "hidden text-right min-[1200px]:table-cell")}>缓存读取</th>
-            <th className={cn(th, "text-right")}>输出</th>
-            <th className={cn(th, "text-right")}>成本</th>
-            <th className={cn(th, "text-right")}>轮次</th>
-            <th className={cn(th, "pr-5 text-right")}>最后使用</th>
+            <th className={cn(th, "min-w-[200px] pl-5 min-[1100px]:min-w-[220px]")}>{sessionsText().session}</th>
+            <th className={cn(th, "hidden min-[1200px]:table-cell")}>{sessionsText().device}</th>
+            <th className={th}>{sessionsText().model}</th>
+            <th className={cn(th, "text-right")}>{sessionsText().totalTokens}</th>
+            <th className={cn(th, "hidden text-right min-[1200px]:table-cell")}>{sessionsText().cacheRead}</th>
+            <th className={cn(th, "text-right")}>{sessionsText().output}</th>
+            <th className={cn(th, "text-right")}>{sessionsText().cost}</th>
+            <th className={cn(th, "text-right")}>{sessionsText().turns}</th>
+            <th className={cn(th, "pr-5 text-right")}>{sessionsText().lastUsed}</th>
           </tr>
         </thead>
         <tbody>
@@ -202,7 +201,7 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
               }}
               className="cursor-default border-b border-line/60 last:border-0 hover:bg-surface-2/60 focus-visible:bg-surface-2/60"
             >
-              <td data-session-primary className={cn(td, "max-w-[320px] pl-5")}>
+              <td data-session-primary className={cn(td, "max-w-[215px] pl-5 min-[1100px]:max-w-[320px]")}>
                 <Tip content={session.title || clientLabel(session.client)}>
                   <div className="flex min-w-0 items-center gap-2 font-medium text-ink">
                     <IdentityIcon icon={clientIcon(session.client)} color={clientColor(session.client)} label={clientLabel(session.client)} className="h-4 w-4" />
@@ -210,7 +209,7 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
                   </div>
                 </Tip>
                 <div className="mt-1 flex min-w-0 items-center gap-x-1.5 text-[11px] leading-4 text-ink-3">
-                  <Tip content={`${clientLabel(session.client)} · ${session.deviceName} · ${session.models.join("、") || "未知模型"} · 会话 ${session.sessionId}`}>
+                  <Tip content={sessionsText().sessionIdentity({ tool: clientLabel(session.client), deviceName: session.deviceName, models: session.models.join(formatText().listSeparator) || sessionsText().unknownModel, sessionId: session.sessionId })}>
                     <span className="min-w-0 truncate">
                       {session.projectLabel && session.projectLabel !== NO_PROJECT_KEY ? <span>{session.projectLabel} · </span> : null}
                       {session.models.length ? <ModelName id={session.models[0]!} className="inline-flex" /> : clientLabel(session.client)}
@@ -220,12 +219,12 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
                       <span className="font-mono">{shortId(session.sessionId, 10)}</span>
                     </span>
                   </Tip>
-                  {session.subagentCount > 0 ? <Badge className="shrink-0 py-0">含 {session.subagentCount} 个子代理</Badge> : null}
+                  {session.subagentCount > 0 ? <Badge className="shrink-0 py-0">{sessionsText().subagentCount({ subagentCount: session.subagentCount })}</Badge> : null}
                 </div>
               </td>
               <td className={cn(td, "hidden truncate text-ink-2 min-[1200px]:table-cell")}>{session.deviceName}</td>
               <td className={cn(td, "truncate text-ink-2")}>
-                <Tip content={session.models.join("、") || "—"}>
+                <Tip content={session.models.join(formatText().listSeparator) || "—"}>
                   <span>
                     {session.models.length ? <ModelName id={session.models[0]!} /> : "—"}
                     {session.models.length > 1 ? <span className="text-ink-3"> +{session.models.length - 1}</span> : null}
@@ -244,7 +243,7 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
               <td className={cn(td, "num text-right text-ink-2")}>{usd(session.costUsd)}</td>
               <td className={cn(td, "num text-right text-ink-2")}>{exact(session.turnCount)}</td>
               <td className={cn(td, "pr-5 text-right text-ink-2")}>
-                <Tip content={`开始 ${dateTime(session.startedAt, timeZone)} · 最后 ${dateTime(session.lastUsedAt, timeZone)}`}>
+                <Tip content={sessionsText().timestamps({ firstUsed: dateTime(session.startedAt, timeZone), lastUsed: dateTime(session.lastUsedAt, timeZone) })}>
                   <span>{relativeTime(session.lastUsedAt)}</span>
                 </Tip>
               </td>
@@ -259,11 +258,12 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
 function ProjectPicker() {
   const { filters, setFilters, options } = useData();
   const selected = filters.projects;
+  const single = selected.length === 1 ? options?.projects.find(option => option.key === selected[0]) : undefined;
   const label = selected.length === 0
-    ? "所有项目"
+    ? sessionsText().allProjects
     : selected.length === 1
-      ? options?.projects.find((option) => option.key === selected[0])?.label ?? "已选项目"
-      : `已选 ${selected.length} 个项目`;
+      ? (single ? projectName(single.key, single.label) : sessionsText().selectedProject)
+      : sessionsText().selectedProjects({ selectedCount: selected.length });
   const toggle = (key: string) => setFilters((previous) => ({
     ...previous,
     projects: previous.projects.includes(key)
@@ -273,7 +273,7 @@ function ProjectPicker() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button aria-label="按项目筛选" className="max-w-52">
+        <Button aria-label={sessionsText().filterProject} className="max-w-52">
           <Folder className="h-3.5 w-3.5" aria-hidden />
           <span className="truncate">{label}</span>
           <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -281,15 +281,13 @@ function ProjectPicker() {
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64 p-2">
         <div className="flex items-center justify-between px-2 pb-1 text-xs text-ink-3">
-          <span>项目</span>
+          <span>{sessionsText().project}</span>
           {selected.length > 0 ? (
-            <button type="button" className="text-primary hover:underline" onClick={() => setFilters((previous) => ({ ...previous, projects: [] }))}>
-              清除
-            </button>
+            <button type="button" className="text-primary hover:underline" onClick={() => setFilters((previous) => ({ ...previous, projects: [] }))}>{sessionsText().clear}</button>
           ) : null}
         </div>
-        {!options ? <p className="px-2 py-4 text-center text-xs text-ink-3">正在读取项目…</p> : options.projects.length === 0 ? (
-          <p className="px-2 py-4 text-center text-xs text-ink-3">暂无项目</p>
+        {!options ? <p className="px-2 py-4 text-center text-xs text-ink-3">{sessionsText().loadingProjects}</p> : options.projects.length === 0 ? (
+          <p className="px-2 py-4 text-center text-xs text-ink-3">{sessionsText().noProjects}</p>
         ) : (
           <ul className="max-h-64 space-y-px overflow-y-auto">
             {options.projects.map((option) => {
@@ -306,7 +304,7 @@ function ProjectPicker() {
                     <span className={cn("flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border", checked ? "border-primary bg-primary text-primary-ink" : "border-line")}>
                       {checked ? <Check className="h-3 w-3" strokeWidth={3} aria-hidden /> : null}
                     </span>
-                    <span className="min-w-0 flex-1 truncate">{option.key === NO_PROJECT_KEY ? "未标记项目" : option.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{option.key === NO_PROJECT_KEY ? sessionsText().untagged : projectName(option.key, option.label)}</span>
                   </button>
                 </li>
               );

@@ -1,3 +1,4 @@
+import { rangeCalendarText } from "../i18n/zh-CN/rangeCalendar";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -9,10 +10,10 @@ import {
   compareMonths,
   daysInMonth,
   defaultTabStop,
-  formatDateZh,
-  formatFullDateZh,
-  formatMonthTitleZh,
-  formatRangeZh,
+  formatDate,
+  formatFullDate,
+  formatMonthTitle,
+  formatRange,
   inclusiveDays,
   monthGrid,
   monthOf,
@@ -56,14 +57,14 @@ export function RangeCalendar({
   const dayRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const pendingFocusRef = useRef<string | null>(null);
 
-  const shortcuts = useMemo(() => rangeShortcuts(today), [today]);
+  const shortcuts = rangeShortcuts(today);
   const cells = useMemo(() => monthGrid(visibleMonth.year, visibleMonth.month), [visibleMonth.year, visibleMonth.month]);
   const weeks = useMemo(
     () => Array.from({ length: 6 }, (_, row) => cells.slice(row * 7, row * 7 + 7)),
     [cells],
   );
   const totalDays = daysInMonth(visibleMonth.year, visibleMonth.month);
-  const monthTitle = formatMonthTitleZh(visibleMonth);
+  const monthTitle = formatMonthTitle(visibleMonth);
 
   const canPrevMonth = compareMonths(visibleMonth, MIN_MONTH) > 0;
   const canNextMonth = compareMonths(visibleMonth, todayMonth) < 0;
@@ -173,7 +174,7 @@ export function RangeCalendar({
       <div className="flex">
         <div
           role="group"
-          aria-label="快捷范围"
+          aria-label={rangeCalendarText().shortcuts}
           className="flex w-[112px] shrink-0 flex-col gap-0.5 border-r border-line p-2"
         >
           {shortcuts.map((item) => {
@@ -201,7 +202,7 @@ export function RangeCalendar({
               variant="ghost"
               size="icon"
               className="ml-0.5 h-8 w-8"
-              aria-label="前一个月"
+              aria-label={rangeCalendarText().previousMonth}
               disabled={!canPrevMonth}
               onClick={() => navigateMonth(-1)}
             >
@@ -214,7 +215,7 @@ export function RangeCalendar({
               variant="ghost"
               size="icon"
               className="mr-0.5 h-8 w-8"
-              aria-label="后一个月"
+              aria-label={rangeCalendarText().nextMonth}
               disabled={!canNextMonth}
               onClick={() => navigateMonth(1)}
             >
@@ -302,7 +303,7 @@ export function RangeCalendar({
                             else dayRefs.current.delete(date);
                           }}
                           type="button"
-                          aria-label={formatFullDateZh(date)}
+                          aria-label={formatFullDate(date)}
                           aria-current={isToday ? "date" : undefined}
                           aria-disabled={isDisabled || undefined}
                           tabIndex={isDisabled ? -1 : date === tabStopDate ? 0 : -1}
@@ -354,18 +355,18 @@ export function RangeCalendar({
       <div className="border-t border-line px-3 py-2.5">
         {anchor !== null ? (
           <p className="num text-[13px] text-ink">
-            {formatDateZh(anchor, parseDate(anchor).year !== todayYear)} –{" "}
-            <span className="text-ink-3">选择结束日期</span>
+            {formatDate(anchor, parseDate(anchor).year !== todayYear)} –{" "}
+            <span className="text-ink-3">{rangeCalendarText().chooseEnd}</span>
           </p>
         ) : committedFrom && committedTo ? (
           <p className="num text-[13px] text-ink">
-            {formatRangeZh(committedFrom, committedTo, today)}{" "}
-            <span className="text-ink-3">· {inclusiveDays(committedFrom, committedTo)} 天</span>
+            {formatRange(committedFrom, committedTo, today)}{" "}
+            <span className="text-ink-3">{rangeCalendarText().dayCount({ days: inclusiveDays(committedFrom, committedTo) })}</span>
           </p>
         ) : (
-          <p className="text-[13px] text-ink-3">选择开始日期</p>
+          <p className="text-[13px] text-ink-3">{rangeCalendarText().chooseStart}</p>
         )}
-        <p className="mt-0.5 text-[11px] text-ink-3">按看板时区的自然日，含起止两天</p>
+        <p className="mt-0.5 text-[11px] text-ink-3">{rangeCalendarText().inclusiveHint}</p>
       </div>
     </div>
   );

@@ -1,0 +1,35 @@
+Create a Codex v2 desktop pet pack from the single reference image I upload.
+
+Pet name: [player supplies]
+Description: [player supplies, or leaves blank]
+
+Ask me for any missing choice. Copy my name and description exactly into displayName and description in pet.json. If I choose a blank description, use "". Generate an internal id from lowercase letters, digits, and hyphens.
+
+First draw a full-body reference. Preserve the face, colors, silhouette, markings, and signature accessories. Fill in unseen parts in the same style. Keep proportions and style consistent across frames and align grounded poses to a common baseline. Adapt actions to the character: a pet without hands can nod, and a pet without legs can glide.
+
+Draw the following rows in chronological order from left to right:
+0. Idle, breathe, blink: 6 frames
+1. Move right: 8 frames
+2. Move left: 8 frames
+3. Greet: 4 frames
+4. Crouch, jump, land: 5 frames
+5. Feel discouraged: 8 frames
+6. Wait for feedback: 6 frames
+7. Focus on work: 6 frames
+8. Check results: 6 frames
+9. Look from 0° to 157.5°: 8 frames
+10. Look from 180° to 337.5°: 8 frames
+
+Start at 0° straight up. Turn clockwise by 22.5° per cell, using the eyes, head, or body to show gaze direction.
+
+Generate actions in groups, then assemble spritesheet.webp with an image tool. Use 1536 × 2288 pixels, 8 columns × 11 rows, and 192 × 208 pixels per cell. Start each row in its first cell. Keep every character entirely within its cell. Leave the background and unused cells fully transparent.
+
+Preview every row to check character consistency, alignment, and gaze direction. Deliver a downloadable ZIP containing spritesheet.webp and pet.json at its root. Fill the first three fields with the actual values:
+
+{
+  "id": "<internal-id>",
+  "displayName": "<player's name>",
+  "description": "<player's description>",
+  "spriteVersionNumber": 2,
+  "spritesheetPath": "spritesheet.webp"
+}

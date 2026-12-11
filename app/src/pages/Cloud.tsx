@@ -1,3 +1,4 @@
+import { cloudText } from "../i18n/zh-CN/cloud";
 import { ArrowRight, Check, Cloud as CloudIcon, Laptop, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, cn } from "@/components/ui";
@@ -5,20 +6,24 @@ import { useNav } from "@/lib/nav";
 import { useStatus } from "@/lib/status";
 import { ConnectServer } from "./Pairing";
 
-const LOCAL_FEATURES = [
-  "记录当前电脑的 AI 用量",
-  "完整的工具、模型与会话分析",
-  "本机历史，离线也能查看",
-  "无需登录即可使用",
+function localFeatures() {
+  return [
+  cloudText().trackLocal,
+  cloudText().analytics,
+  cloudText().localHistory,
+  cloudText().noLogin,
 ];
+}
 
-const CLOUD_FEATURES = [
-  "不限设备数量，跨设备汇总同步",
-  "包含全部本地版功能",
-  "同一账号的设备共享看板",
-  "本机继续记录，网络恢复后自动同步",
-  "只同步数字统计、会话标题和项目名，不上传提示词、回答或代码",
+function cloudFeatures() {
+  return [
+  cloudText().multiDevice,
+  cloudText().includesLocal,
+  cloudText().sharedDashboard,
+  cloudText().offlineSync,
+  cloudText().privacy,
 ];
+}
 
 export function Cloud() {
   const { status } = useStatus();
@@ -30,8 +35,8 @@ export function Cloud() {
   return (
     <div className="space-y-[var(--stack-space)]">
       <div className="max-w-2xl">
-        <p className="text-sm leading-6 text-ink-2">本地统计免费，云服务支持跨设备同步与历史管理。</p>
-        <p className="mt-1 text-xs leading-5 text-ink-3">推荐使用云服务，在多台电脑上用同一个账号查看完整用量。</p>
+        <p className="text-sm leading-6 text-ink-2">{cloudText().localIntro}</p>
+        <p className="mt-1 text-xs leading-5 text-ink-3">{cloudText().cloudIntro}</p>
       </div>
 
       <div className="grid grid-cols-1 items-stretch gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
@@ -39,20 +44,18 @@ export function Cloud() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="display flex items-center gap-2 text-[length:var(--section-title-size)] leading-6 text-ink">
-                <Laptop className="h-[18px] w-[18px] text-ink-3" aria-hidden /> 免费本地版
-              </h2>
-              <p className="mt-3 text-[13px] leading-6 text-ink-2">在自己的电脑上，完整记录和分析 AI 用量。</p>
+                <Laptop className="h-[18px] w-[18px] text-ink-3" aria-hidden />{cloudText().localPlan}</h2>
+              <p className="mt-3 text-[13px] leading-6 text-ink-2">{cloudText().localDescription}</p>
             </div>
-            <Badge tone={connected ? "neutral" : "primary"}>{connected ? "本机保留" : "当前使用"}</Badge>
+            <Badge tone={connected ? "neutral" : "primary"}>{connected ? cloudText().localStorage : cloudText().current}</Badge>
           </div>
           <div className="mt-6">
-            <div className="display text-3xl text-ink">免费</div>
-            <p className="mt-2 text-xs leading-5 text-ink-3">完整本地功能，目前免费。</p>
+            <div className="display text-3xl text-ink">{cloudText().free}</div>
+            <p className="mt-2 text-xs leading-5 text-ink-3">{cloudText().localPrice}</p>
           </div>
-          <FeatureList items={LOCAL_FEATURES} />
+          <FeatureList items={localFeatures()} />
           <div className="mt-auto pt-6">
-            <Button className="w-full" onClick={() => go("devices")}>
-              查看本机设备 <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+            <Button className="w-full" onClick={() => go("devices")}>{cloudText().viewLocal}<ArrowRight className="h-3.5 w-3.5" aria-hidden />
             </Button>
           </div>
         </Card>
@@ -65,28 +68,25 @@ export function Cloud() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="display flex items-center gap-2 text-[length:var(--section-title-size)] leading-6 text-ink">
-                <CloudIcon className="h-[18px] w-[18px] text-primary" aria-hidden /> TokenLens 云服务
-              </h2>
-              <p className="mt-3 text-[13px] leading-6 text-ink-2">跨设备同步与用量历史，无需自行维护服务器。</p>
+                <CloudIcon className="h-[18px] w-[18px] text-primary" aria-hidden />{cloudText().cloudPlan}</h2>
+              <p className="mt-3 text-[13px] leading-6 text-ink-2">{cloudText().cloudDescription}</p>
             </div>
             <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
-              <Badge tone="primary">推荐</Badge>
-              {connected && <Badge tone="good">已连接</Badge>}
+              <Badge tone="primary">{cloudText().recommended}</Badge>
+              {connected && <Badge tone="good">{cloudText().connected}</Badge>}
             </div>
           </div>
           <div className="mt-6">
-            <div className="display text-3xl text-ink">免费</div>
-            <p className="mt-2 text-xs leading-5 text-ink-3">完整云端功能，目前免费。</p>
+            <div className="display text-3xl text-ink">{cloudText().free}</div>
+            <p className="mt-2 text-xs leading-5 text-ink-3">{cloudText().cloudPrice}</p>
           </div>
-          <FeatureList items={CLOUD_FEATURES} />
+          <FeatureList items={cloudFeatures()} />
           <div className="mt-auto pt-6">
             {connected ? (
-              <Button variant="primary" className="w-full" onClick={() => go("devices")}>
-                管理我的设备 <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+              <Button variant="primary" className="w-full" onClick={() => go("devices")}>{cloudText().manageDevices}<ArrowRight className="h-3.5 w-3.5" aria-hidden />
               </Button>
             ) : (
-              <Button variant="primary" className="w-full" onClick={() => setConnecting(true)}>
-                免费使用云服务 <ArrowRight className="h-3.5 w-3.5" aria-hidden />
+              <Button variant="primary" className="w-full" onClick={() => setConnecting(true)}>{cloudText().connect}<ArrowRight className="h-3.5 w-3.5" aria-hidden />
               </Button>
             )}
           </div>
@@ -97,11 +97,9 @@ export function Cloud() {
         <p className="flex items-start gap-2 text-xs leading-5 text-ink-3">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
           {selfHosted ? (
-            <>
-              当前已连接到自建服务器（<span className="font-mono text-ink-2">{status?.server}</span>）。添加另一台电脑时，可在那台电脑打开登录窗口底部的「使用自己的服务器」，输入服务器地址和配对码。
-            </>
+            <>{cloudText().hostedHelp({ server: <span className="font-mono text-ink-2">{status?.server}</span> })}</>
           ) : (
-            "添加另一台电脑时，只需安装 TokenLens、选择云服务并用同一账号登录。GitHub、Google 或邮箱账号均可；无需复制服务器地址或配对码。"
+            cloudText().hostedCloudHelp
           )}
         </p>
       </div>

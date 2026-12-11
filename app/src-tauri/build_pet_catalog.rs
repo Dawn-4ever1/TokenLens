@@ -188,6 +188,8 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
             let name = leaf(&json["displayName"])
                 .or_else(|| leaf(&json["name"]))
                 .unwrap_or_else(|| id.clone());
+            let name_en =
+                leaf(&json["locales"]["en"]["displayName"]).unwrap_or_else(|| name.clone());
             let sheet = leaf(&json["spritesheetPath"]).unwrap_or_else(|| "spritesheet.webp".into());
             let sheet = sheet.strip_prefix("./").unwrap_or(&sheet);
             if !matches!(sheet, "spritesheet.png" | "spritesheet.webp") {
@@ -301,7 +303,7 @@ pub fn generate(root: &Path, out: &Path) -> io::Result<(String, Vec<PathBuf>)> {
                 .filter(|y| (0.0..208.0).contains(y))
                 .map_or(0.76, |y| y / 208.);
             let entry = format!(
-                "    CharacterSpec {{ id: {id:?}, name: {name:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, anchor_json: {anchor_json}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, activities: &[{activities}], neck_y: {neck_y:?}, tap_clips: &[{tap_clips}], frame_counts: {frame_counts} }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
+                "    CharacterSpec {{ id: {id:?}, name: {name:?}, name_en: {name_en:?}, sheet: include_bytes!({path:?}), crown_sheet: {crown_sheet}, anchor_json: {anchor_json}, atlas: Atlas {{ columns: {columns}, rows: {rows}, width: {width}, height: {height}, v2: {v2}, sleep: {sleep}, pixels: {pixels}, activities: &[{activities}], neck_y: {neck_y:?}, tap_clips: &[{tap_clips}], frame_counts: {frame_counts} }}, right_y: {right_y:?}, left_y: {left_y:?} }},"
             );
             entries.push((rank, id, entry));
         }

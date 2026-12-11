@@ -1,0 +1,15 @@
+export const en = {
+  available: ({ version }: { version: string }) => `Version ${version} available`,
+  installingRestart: "Installing. TokenLens will restart automatically…",
+  downloadingProgress: ({ percent }: { percent: string }) => <>{"Downloading update"}{percent}</>,
+  progressLabel: "Update download progress",
+  versionTitle: ({ version }: { version: string }) => `Update to ${version}`,
+  installHint: "Your pairing, data, and settings will be kept. Once downloaded, tracking pauses briefly while TokenLens installs and restarts.",
+  noNotes: "No release notes are available for this version.",
+  close: "Close",
+  later: "Later",
+  installing: "Installing",
+  downloading: "Downloading",
+  checking: "Checking",
+  install: "Download and update",
+};

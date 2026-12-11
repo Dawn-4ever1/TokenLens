@@ -1,3 +1,5 @@
+import { useLocale } from "../i18n/react";
+import { updateNoticeText } from "../i18n/zh-CN/updateNotice";
 import { ArrowDownToLine, LoaderCircle } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useNav } from "@/lib/nav";
@@ -33,7 +35,7 @@ function NoteBody({ text }: { text: string }) {
 export function UpdateNotice() {
   const { status, setDialogOpen } = useUpdates();
   if (!status?.version) return null;
-  const label = `有新版本 ${status.version}`;
+  const label = updateNoticeText().available({ version: status.version });
   return (
     <Tip content={label} side="right">
       <button
@@ -56,18 +58,18 @@ function bytes(value: number): string {
 export function UpdateProgress({ status }: { status: UpdateStatus }) {
   const percent = downloadPercent(status);
   if (status.phase === "installing") {
-    return <p role="status" className="flex items-center gap-2 text-xs leading-5 text-ink-2"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden />正在安装，完成后会自动重启…</p>;
+    return <p role="status" className="flex items-center gap-2 text-xs leading-5 text-ink-2"><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden />{updateNoticeText().installingRestart}</p>;
   }
   if (status.phase !== "downloading") return null;
   return (
     <div role="status" className="space-y-2 text-xs text-ink-2">
       <div className="flex flex-wrap justify-between gap-1">
-        <span>正在下载更新{percent !== null ? ` ${percent}%` : "…"}</span>
+        <span>{updateNoticeText().downloadingProgress({ percent: percent !== null ? ` ${percent}%` : "…" })}</span>
         <span>{bytes(status.downloadedBytes)}{status.totalBytes ? ` / ${bytes(status.totalBytes)}` : ""}</span>
       </div>
       <div
         role="progressbar"
-        aria-label="更新下载进度"
+        aria-label={updateNoticeText().progressLabel}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent ?? undefined}
@@ -80,6 +82,7 @@ export function UpdateProgress({ status }: { status: UpdateStatus }) {
 }
 
 export function UpdateDialog() {
+  const locale = useLocale();
   const { status, busy, dialogOpen, setDialogOpen, install } = useUpdates();
   const { go } = useNav();
   const previousPhase = useRef(status?.phase);
@@ -94,6 +97,7 @@ export function UpdateDialog() {
     }
   }, [status?.phase, dialogOpen, setDialogOpen, go]);
   if (!status?.version) return null;
+  const notes = (locale === "en" && status.notesEn?.trim()) || status.notes?.trim();
   const progressing = updateInProgress(status);
   const startInstall = async () => {
     if (!status.version) return;
@@ -106,18 +110,18 @@ export function UpdateDialog() {
     }
   };
   return (
-    <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title={`更新到 ${status.version}`}>
-      <p className="text-xs leading-5 text-ink-3">更新会保留配对、数据和设置。下载完成后会短暂停止采集，安装并自动重启。</p>
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title={updateNoticeText().versionTitle({ version: status.version })}>
+      <p className="text-xs leading-5 text-ink-3">{updateNoticeText().installHint}</p>
       {/* Release notes are untrusted plain text, never interpreted as HTML or links. */}
       <div className="selectable my-4 max-h-[min(40vh,280px)] overflow-y-auto break-words rounded-lg border border-line bg-surface-2/50 px-4 py-3 text-[13px] leading-6 text-ink-2">
-        {status.notes?.trim() ? <NoteBody text={status.notes.trim()} /> : "这个版本没有提供更新说明。"}
+        {notes ? <NoteBody text={notes} /> : updateNoticeText().noNotes}
       </div>
       <UpdateProgress status={status} />
       <div className="mt-5 flex flex-wrap justify-end gap-2">
-        <Button onClick={() => setDialogOpen(false)}>{progressing ? "关闭" : "稍后"}</Button>
+        <Button onClick={() => setDialogOpen(false)}>{progressing ? updateNoticeText().close : updateNoticeText().later}</Button>
         <Button variant="primary" disabled={busy || progressing} onClick={() => void startInstall()}>
           {busy || progressing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden />}
-          {status.phase === "installing" ? "正在安装" : status.phase === "downloading" ? "正在下载" : status.phase === "checking" ? "正在检查" : "下载并更新"}
+          {status.phase === "installing" ? updateNoticeText().installing : status.phase === "downloading" ? updateNoticeText().downloading : status.phase === "checking" ? updateNoticeText().checking : updateNoticeText().install}
         </Button>
       </div>
     </Dialog>

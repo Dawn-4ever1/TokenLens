@@ -1,0 +1,18 @@
+export const en = {
+  readFile: "Couldn't read the file. Select the ZIP again.",
+  tooLarge: "The ZIP or a file inside it is too large. Use a pet pack of 8 MB or less.",
+  invalidZip: "Couldn't read the pet ZIP. Check that it's complete and unencrypted.",
+  missingFiles: "Place pet.json and spritesheet.webp or spritesheet.png at the ZIP root or in the same folder.",
+  invalidManifest: "Check the name, description, ID, version, and sprite sheet filename in pet.json.",
+  decode: "Couldn't decode the sprite sheet. Use a transparent WebP or PNG.",
+  dimensions: "The image dimensions don't match the declared version. A Codex v2 sheet is 1536 × 2288 pixels.",
+  transparency: "Keep the background and unused cells fully transparent.",
+  frameLayout: "Each row must start with a frame and contain no gaps between frames.",
+  busy: "Another pet pack is being processed. Try again shortly.",
+  expired: "The preview expired. Select the ZIP again.",
+  missing: "Custom character not found. Import it again.",
+  limit: "You've reached the limit of 24 custom characters.",
+  save: "Couldn't save the pet pack. Check local storage and try again.",
+  remove: "Couldn't delete this character. Check local storage and try again.",
+  unknown: "Couldn't import the pet. Try again.",
+};

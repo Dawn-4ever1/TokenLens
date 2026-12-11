@@ -22,12 +22,12 @@ use serde_json::Value;
 use crate::config::Paths;
 use crate::local::{LocalServer, LocalTransport};
 
-pub const SCAN_ERROR: &str = "读取本地 agent 日志失败，稍后会自动重试";
-pub const QUEUE_ERROR: &str = "无法打开本地上传队列";
-pub const BUSY_ERROR: &str = "这台电脑上已有另一个采集程序（命令行 collector run）在运行，应用暂停采集；它退出后一分钟内自动接上";
-pub const KEYCHAIN_ERROR: &str = "无法读取系统钥匙串中的凭据";
-pub const SETUP_ERROR: &str = "无法确定这台电脑的用户目录";
-pub const LOCAL_ERROR: &str = "无法打开这台电脑上的本机数据库";
+pub const SCAN_ERROR: &str = "collector_scan_error";
+pub const QUEUE_ERROR: &str = "collector_queue_error";
+pub const BUSY_ERROR: &str = "collector_busy_error";
+pub const KEYCHAIN_ERROR: &str = "collector_keychain_error";
+pub const SETUP_ERROR: &str = "collector_setup_error";
+pub const LOCAL_ERROR: &str = "collector_local_error";
 
 const BUSY_RETRY: Duration = Duration::from_secs(60);
 

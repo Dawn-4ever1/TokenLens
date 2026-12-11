@@ -44,11 +44,13 @@ function rng(seed: number) {
   };
 }
 
+// English-only user data for UI copy scans, independent of the active UI language.
+const englishFixture = typeof location !== "undefined" && new URLSearchParams(location.search).has("english-fixture");
 const DEVICES = [
   { id: "dev_mock_mbp", name: "MacBook Pro", platform: "macos", form: "laptop", weight: 0.45, seen: 2 * 60_000 },
   { id: "dev_mock_mini", name: "Mac mini", platform: "macos", form: "desktop", weight: 0.3, seen: 7 * 60_000 },
-  { id: "dev_mock_win", name: "Windows 台式机", platform: "windows", form: "desktop", weight: 0.2, seen: 5 * HOUR },
-  { id: "dev_mock_old", name: "旧笔记本", platform: "windows", form: "laptop", weight: 0.05, seen: 5 * DAY },
+  { id: "dev_mock_win", name: englishFixture ? "Windows desktop" : "Windows 台式机", platform: "windows", form: "desktop", weight: 0.2, seen: 5 * HOUR },
+  { id: "dev_mock_old", name: englishFixture ? "Old laptop" : "旧笔记本", platform: "windows", form: "laptop", weight: 0.05, seen: 5 * DAY },
 ];
 
 const CLIENTS: { id: string; weight: number; models: string[]; priced: boolean; precision: Precision }[] = [
@@ -121,7 +123,7 @@ function rawEvents(): Ev[] {
             cost: client.priced ? (input * 3 + output * 15 + cr * 0.3 + cw * 3.75 + reasoning * 15) / 1e6 : null,
             credits: client.precision === "estimated" ? Math.round(tokens / 9_000 * 10) / 10 : null,
             precision: client.precision,
-            title: t === 0 && m === 0 ? `${client.id} 示例会话 ${root}` : undefined,
+            title: t === 0 && m === 0 ? `${client.id} ${englishFixture ? "sample session" : "示例会话"} ${root}` : undefined,
             project,
           });
         }
@@ -674,6 +676,7 @@ export function mockUpdateStatus(scenario: string | null): UpdateStatus {
   return {
     autoCheck: true, phase,
     version: available ? "0.4.1" : null,
+    notesEn: available && !params.has("legacy-notes") ? "• Release notes are easier to scan\n• See local usage on launch\n• Sign in with GitHub\n• Keep pairing, data, and settings" : null,
     notes: available ? "• 更新说明改成一条一条\n• 打开即可看本机用量\n• 用 GitHub 授权登录\n• 配对、数据和设置保持不变" : null,
     downloadedBytes: phase === "downloading" ? 4_200_000 : 0,
     totalBytes: phase === "downloading" ? 10_000_000 : null,

@@ -224,7 +224,7 @@ pub(super) fn open(app: &AppHandle, prefs: &Prefs) -> tauri::Result<WebviewWindo
         .filter(|_| dev)
         .unwrap_or_else(|| bundled_origin(cfg!(windows), https));
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("/pet.html".into()))
-        .title("TokenLens 宠物")
+        .title(crate::i18n::current().pet_title())
         .inner_size(width, height)
         .transparent(true)
         .decorations(false)

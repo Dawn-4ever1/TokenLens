@@ -184,7 +184,7 @@ pub fn on_close_requested(app: &AppHandle) {
                 if notify_rust::Notification::new()
                     .app_id("dev.tokenlens.desktop")
                     .summary("TokenLens")
-                    .body("看板窗口已关闭，TokenLens 仍在后台采集。需要查看数据时，从托盘打开。")
+                    .body(crate::i18n::current().dashboard_closed())
                     .show()
                     .is_ok()
                     && std::fs::create_dir_all(&state_dir).is_ok()

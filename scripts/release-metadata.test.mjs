@@ -190,3 +190,12 @@ test("a single long paragraph is rejected as update notes", () => {
   // The template test above enforces the bullet format; this documents why.
   assert.ok([...lines[0]].length > 40);
 });
+
+test("bilingual manifests keep the legacy notes Chinese", t => {
+  const input = fixture(t);
+  const notes = "## 本版变化\n- 中文\n## What's new\n- English\n## 下载\nMore";
+  const { manifest } = createReleaseMetadata({ ...input, notes });
+  assert.equal(manifest.notes, "• 中文");
+  assert.deepEqual(manifest.notesByLocale, { en: "• English" });
+  assert.equal(createReleaseMetadata(input).manifest.notesByLocale, undefined);
+});

@@ -1,0 +1,16 @@
+export const en = {
+  intro: "The latest subscription limits saved on this computer by Codex and Claude Code. Read locally without accessing sign-in information or the network. Dates and filters don't affect these readings.",
+  reread: " Read again",
+  unavailable: "Limits unavailable",
+  retryHint: "Select “Read again” to retry.",
+  empty: "No subscription limits on this computer yet",
+  emptyHint: "Use Codex or Claude Code once with a subscription account to see limits here. API key accounts have no subscription limits.",
+  justNow: "just now",
+  updatedNow: "Updated just now",
+  updatedAgo: ({ ago }: { ago: string }) => `Updated ${ago}`,
+  lastRead: ({ name, time }: { name: string; time: string }) => `${name} limits last read: ${time}`,
+  unsupported: ({ name }: { name: string }) => <>{"Can't read limits for "}{name}{". Its record format may have changed and may require a TokenLens update."}</>,
+  reset: "Reset",
+  resetHint: "The window reset after the last reading. Use the tool to update it.",
+  resetAt: ({ time }: { time: string }) => <>{"Resets at "}{time}</>,
+};

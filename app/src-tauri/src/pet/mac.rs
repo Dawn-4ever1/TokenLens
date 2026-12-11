@@ -58,6 +58,22 @@ define_class!(
     }
 );
 
+enum Bubble {
+    Tap(usize),
+    Celebration(super::model::OneShot),
+    Activity(super::life::Activity),
+}
+
+impl Bubble {
+    fn text(&self, snapshot: &PetSnapshot) -> String {
+        match self {
+            Self::Tap(index) => render::tap_sentence(snapshot, *index),
+            Self::Celebration(shot) => render::one_shot_sentence(*shot, snapshot),
+            Self::Activity(activity) => activity.line().unwrap_or_default().to_owned(),
+        }
+    }
+}
+
 struct ViewState {
     snapshot: PetSnapshot,
     sprite: Sprite,
@@ -79,7 +95,7 @@ struct ViewState {
     hover_at: Option<Instant>,
     hover_ready: bool,
     pointer: Option<NSPoint>,
-    bubble: Option<(Instant, String)>,
+    bubble: Option<(Instant, Bubble)>,
     notice_since: Option<Instant>,
     tap_index: usize,
     frame: Frame,
@@ -160,7 +176,7 @@ impl ViewState {
         }
     }
 
-    fn show_bubble(&mut self, now: Instant, duration: u64, text: String) {
+    fn show_bubble(&mut self, now: Instant, duration: u64, text: Bubble) {
         if self.snapshot.bubbles && self.notice_since.is_none() {
             self.bubble = Some((now + Duration::from_millis(duration), text));
             self.hover_at = None;
@@ -187,7 +203,7 @@ impl ViewState {
             self.tap_reaction = Some((now, render::TapMotion::for_tap(index, self.sprite.atlas)));
             self.burst = None;
         }
-        self.show_bubble(now, 3200, render::tap_sentence(&self.snapshot, index));
+        self.show_bubble(now, 3200, Bubble::Tap(index));
     }
 
     /// Continuous timers and display links are never used. This picks the
@@ -395,8 +411,9 @@ define_class!(
             };
             let mut data = self.ivars().state.borrow_mut();
             let ViewState { snapshot, sprite, reduced, frame, activity_pose, sparkle, hover_ready, bubble, notice_since, .. } = &mut *data;
+            let bubble_text = bubble.as_ref().map(|(_, message)| message.text(snapshot));
             let popover = notice_since.and(snapshot.notice.as_ref()).map(|super::notice::Notice::AgentDone{text,..}| Popover::Bubble(text))
-                .or_else(|| bubble.as_ref().map(|(_,text)| Popover::Bubble(text)))
+                .or_else(|| bubble_text.as_deref().map(Popover::Bubble))
                 .or_else(|| hover_ready.then_some(Popover::Hover));
             render::draw(&graphics.CGContext(), self.bounds().size, sprite,
                 Scene { snapshot, reduced: *reduced, frame: *frame, activity_pose: *activity_pose, sparkle: *sparkle, popover, dark });
@@ -817,7 +834,7 @@ pub(super) fn open(app: &AppHandle, prefs: &Prefs, snapshot: PetSnapshot) -> boo
     unsafe {
         panel.setReleasedWhenClosed(false);
     }
-    panel.setTitle(ns_string!("TokenLens 宠物"));
+    panel.setTitle(&NSString::from_str(crate::i18n::current().pet_title()));
     panel.setFloatingPanel(true);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setHidesOnDeactivate(false);
@@ -945,19 +962,20 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
     }
     data.set_notice(&snapshot, now);
     let shot = snapshot.one_shot;
-    let activity_line = snapshot.activity_line;
+    let chatter = snapshot
+        .activity
+        .filter(|_| snapshot.activity_line.is_some());
     data.snapshot = snapshot;
     if let Some(shot) = shot
         && data.visible
         && data.suspended == 0
     {
-        let text = render::one_shot_sentence(shot, &data.snapshot);
-        data.show_bubble(now, 3600, text);
-    } else if let Some(line) = activity_line
+        data.show_bubble(now, 3600, Bubble::Celebration(shot));
+    } else if let Some(activity) = chatter
         && data.visible
         && data.suspended == 0
     {
-        data.show_bubble(now, 3200, line.into());
+        data.show_bubble(now, 3200, Bubble::Activity(activity));
     }
     drop(data);
     view.refresh();

@@ -1,0 +1,17 @@
+export const en = {
+  qoderInternational: "Qoder International",
+  other: "Other",
+  projectPrefix: "Project ",
+  spaceDefault: "My space",
+  doubao: "Doubao",
+  zhipu: "Zhipu",
+  unknownProvider: "Unknown provider",
+  unknownPlatform: "Unknown platform",
+  laptop: "Laptop",
+  desktop: "Desktop",
+  cacheRead: "Cache read",
+  cacheWrite: "Cache write",
+  input: "Input",
+  output: "Output",
+  reasoning: "Reasoning",
+};

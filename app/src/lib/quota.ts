@@ -1,3 +1,4 @@
+import { quotaFormatText } from "../i18n/zh-CN/quotaFormat";
 import type { QuotaWindow } from "./types";
 
 const HOUR_MINUTES = 60;
@@ -9,13 +10,13 @@ export function windowLabel(window: Pick<QuotaWindow, "minutes" | "scope">): str
   const { minutes, scope } = window;
   let base: string;
   if (minutes === null) base = "";
-  else if (minutes === WEEK_MINUTES) base = "本周";
-  else if (minutes === DAY_MINUTES) base = "今天";
-  else if (minutes % DAY_MINUTES === 0) base = `${minutes / DAY_MINUTES} 天`;
-  else if (minutes % HOUR_MINUTES === 0) base = `${minutes / HOUR_MINUTES} 小时`;
-  else base = `${minutes} 分钟`;
+  else if (minutes === WEEK_MINUTES) base = quotaFormatText().week;
+  else if (minutes === DAY_MINUTES) base = quotaFormatText().today;
+  else if (minutes % DAY_MINUTES === 0) base = quotaFormatText().days({ days: minutes / DAY_MINUTES });
+  else if (minutes % HOUR_MINUTES === 0) base = quotaFormatText().hours({ hours: minutes / HOUR_MINUTES });
+  else base = quotaFormatText().minutes({ minutes });
   if (base && scope) return `${base} · ${scope}`;
-  return base || scope || "其他额度";
+  return base || scope || quotaFormatText().other;
 }
 
 /** True once the window renewed after the agent's last reading. */
@@ -31,12 +32,12 @@ export function resetCountdown(resetsAt: string | null, now = Date.now()): strin
   const at = Date.parse(resetsAt);
   if (!Number.isFinite(at) || at <= now) return null;
   const minutes = Math.max(1, Math.ceil((at - now) / 60_000));
-  if (minutes < HOUR_MINUTES) return `${minutes} 分钟后重置`;
+  if (minutes < HOUR_MINUTES) return quotaFormatText().resetMinutes({ minutes });
   const days = Math.floor(minutes / DAY_MINUTES);
   const hours = Math.floor((minutes % DAY_MINUTES) / HOUR_MINUTES);
-  if (days > 0) return hours > 0 ? `${days} 天 ${hours} 小时后重置` : `${days} 天后重置`;
+  if (days > 0) return hours > 0 ? quotaFormatText().resetDaysHours({ days, hours }) : quotaFormatText().resetDays({ days });
   const rest = minutes % HOUR_MINUTES;
-  return rest > 0 ? `${hours} 小时 ${rest} 分后重置` : `${hours} 小时后重置`;
+  return rest > 0 ? quotaFormatText().resetHoursMinutes({ hours, minutes: rest }) : quotaFormatText().resetHours({ hours });
 }
 
 export type QuotaTone = "normal" | "warn" | "bad";
@@ -50,6 +51,6 @@ export function quotaTone(usedPercent: number): QuotaTone {
 
 /** "已用 34%"; whole numbers, as the agents show them. */
 export function usedText(usedPercent: number): string {
-  if (usedPercent >= 100) return "已用完";
-  return `已用 ${Math.round(Math.min(100, Math.max(0, usedPercent)))}%`;
+  if (usedPercent >= 100) return quotaFormatText().reached;
+  return quotaFormatText().used({ percent: Math.round(Math.min(100, Math.max(0, usedPercent))) });
 }

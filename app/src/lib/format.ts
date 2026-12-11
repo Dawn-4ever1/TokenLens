@@ -1,9 +1,7 @@
-const exactFormat = new Intl.NumberFormat("en-US");
-
-export function exact(value: number): string {
-  if (!Number.isFinite(value)) return "—";
-  return exactFormat.format(value);
-}
+import { currentLocale } from "../i18n/locale";
+import { formatText } from "../i18n/zh-CN/format";
+import { exact } from "../i18n/number";
+export { exact };
 
 /** K/M/B with about three significant digits; exact value belongs in a tooltip. */
 export function compact(value: number): string {
@@ -63,28 +61,28 @@ export function toMs(value: string | number | null | undefined): number | null {
 
 export function relativeTime(value: string | number | null | undefined, now = Date.now(), timeZone?: string): string {
   const ms = toMs(value);
-  if (ms === null) return "从未";
+  if (ms === null) return formatText().never;
   const seconds = Math.max(0, Math.round((now - ms) / 1000));
-  if (seconds < 60) return "刚刚";
+  if (seconds < 60) return formatText().justNow;
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 60) return formatText().minutesAgo({ minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} 小时前`;
+  if (hours < 48) return formatText().hoursAgo({ hours });
   const days = Math.round(hours / 24);
-  if (days < 60) return `${days} 天前`;
+  if (days < 60) return formatText().daysAgo({ days });
   return dateTime(ms, timeZone, false, true);
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function formatter(timeZone: string | undefined, withTime: boolean, withYear: boolean) {
-  const key = `${timeZone}|${withTime}|${withYear}`;
+  const key = `${currentLocale()}|${timeZone}|${withTime}|${withYear}`;
   let found = formatters.get(key);
   if (!found) {
-    found = new Intl.DateTimeFormat("zh-CN", {
+    found = new Intl.DateTimeFormat(currentLocale(), {
       timeZone,
       year: withYear ? "numeric" : undefined,
-      month: "2-digit",
-      day: "2-digit",
+      month: currentLocale() === "en" ? "short" : "2-digit",
+      day: currentLocale() === "en" ? "numeric" : "2-digit",
       hour: withTime ? "2-digit" : undefined,
       minute: withTime ? "2-digit" : undefined,
       hourCycle: "h23",
@@ -108,20 +106,22 @@ export function dateTime(
 export function duration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
   const clamped = Math.max(0, ms);
-  if (clamped < 1000) return `${Math.round(clamped)} 毫秒`;
+  if (clamped < 1000) return formatText().milliseconds({ milliseconds: Math.round(clamped) });
   const seconds = Math.round(clamped / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
+  if (seconds < 60) return formatText().seconds({ seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return seconds % 60 ? `${minutes} 分 ${seconds % 60} 秒` : `${minutes} 分钟`;
+  if (minutes < 60) return seconds % 60 ? formatText().minutesSeconds({ minutes, seconds: seconds % 60 }) : formatText().minutes({ minutes });
   const hours = Math.floor(minutes / 60);
-  return minutes % 60 ? `${hours} 小时 ${minutes % 60} 分` : `${hours} 小时`;
+  return minutes % 60 ? formatText().hoursMinutes({ hours, minutes: minutes % 60 }) : formatText().hours({ hours });
 }
 
 export function shortId(id: string, length = 8): string {
   return id.length > length + 2 ? `${id.slice(0, length)}…` : id;
 }
 
-const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+function weekdays() {
+  return [formatText().sunday, formatText().monday, formatText().tuesday, formatText().wednesday, formatText().thursday, formatText().friday, formatText().saturday];
+}
 
 /** "YYYY-MM-DD" → "周一".."周日" (empty string if malformed). */
 export function weekdayLabel(date: string): string {
@@ -129,35 +129,35 @@ export function weekdayLabel(date: string): string {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(Date.UTC(y!, m! - 1, d!));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m! - 1 || dt.getUTCDate() !== d) return "";
-  return WEEKDAYS[dt.getUTCDay()] ?? "";
+  return weekdays()[dt.getUTCDay()] ?? "";
 }
 
 /** "YYYY-MM-DD" → "11/10". */
 export function shortDayLabel(date: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
   const [, m, d] = date.split("-");
-  return `${Number(m)}/${Number(d)}`;
+  return currentLocale() === "en" ? dayLabel(date) : `${Number(m)}/${Number(d)}`;
 }
 
 /** "YYYY-MM-DD" → "11月10日" (or with year). */
 export function dayLabel(date: string, withYear = false): string {
   const [y, m, d] = date.split("-");
   if (!m || !d) return date;
-  const core = `${Number(m)}月${Number(d)}日`;
-  return withYear ? `${y}年${core}` : core;
+  const core = formatText().dayMonth({ month: Number(m), day: Number(d) });
+  return withYear ? formatText().yearDay({ year: y, date: core }) : core;
 }
 
-export function bucketLabel(bucket: string, kind: "hour" | "day" | "week" | "month"): string {
+export function bucketLabel(bucket: string, kind: "hour" | "day" | "week" | "month", shortWeek = false): string {
   switch (kind) {
     case "hour":
-      return `${dayLabel(bucket.slice(0, 10))} ${bucket.slice(11, 13)}时`;
+      return formatText().hourBucket({ date: dayLabel(bucket.slice(0, 10)), hour: bucket.slice(11, 13) });
     case "day":
       return dayLabel(bucket);
     case "week":
-      return `${dayLabel(bucket)}起一周`;
+      return shortWeek ? dayLabel(bucket) : formatText().weekBucket({ start: dayLabel(bucket) });
     case "month": {
       const [y, m] = bucket.split("-");
-      return `${y}年${Number(m)}月`;
+      return formatText().monthBucket({ year: y, month: Number(m) });
     }
   }
 }

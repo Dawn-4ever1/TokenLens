@@ -1,3 +1,5 @@
+import { projectName } from "@/lib/labels";
+import { trendsText } from "../i18n/zh-CN/trends";
 import { useCallback, useMemo, useState } from "react";
 import { Chart, baseOption, type ChartOption } from "@/components/Chart";
 import { CaveatList, Delta, LoadError, Num } from "@/components/common";
@@ -12,33 +14,33 @@ import type { Bucket, GroupBy, Heatmap, Summary, Timeseries } from "@/lib/types"
 import { autoBucket, isCurrentWeekDaily, weekCalendarDates, weeklyXAxisLabel } from "./Overview";
 
 const BUCKETS: { key: Bucket; label: string }[] = [
-  { key: "hour", label: "小时" },
-  { key: "day", label: "日" },
-  { key: "week", label: "周" },
-  { key: "month", label: "月" },
+  { key: "hour", get label() { return trendsText().hour; } },
+  { key: "day", get label() { return trendsText().day; } },
+  { key: "week", get label() { return trendsText().week; } },
+  { key: "month", get label() { return trendsText().month; } },
 ];
 
 const GROUPS: { key: GroupBy; label: string }[] = [
-  { key: "none", label: "总量" },
-  { key: "client", label: "工具" },
-  { key: "model", label: "模型" },
-  { key: "device", label: "设备" },
-  { key: "project", label: "项目" },
+  { key: "none", get label() { return trendsText().total; } },
+  { key: "client", get label() { return trendsText().tool; } },
+  { key: "model", get label() { return trendsText().model; } },
+  { key: "device", get label() { return trendsText().device; } },
+  { key: "project", get label() { return trendsText().project; } },
 ];
 
 type Metric = "tokens" | "cost";
 
 export function seriesName(groupBy: GroupBy, key: string, label: string): string {
-  if (key === OTHER_KEY) return "其他";
+  if (key === OTHER_KEY) return trendsText().other;
   switch (groupBy) {
     case "client":
       return clientLabel(key, label);
     case "model":
       return modelLabel(key);
     case "project":
-      return key === NO_PROJECT_KEY ? "未标记项目" : label;
+      return key === NO_PROJECT_KEY ? trendsText().noProject : projectName(key, label);
     case "none":
-      return "总量";
+      return trendsText().total;
     default:
       return label;
   }
@@ -84,22 +86,23 @@ export function Trends() {
 
   return (
     <div className="space-y-[var(--stack-space)]">
-      {summary.data && <CaveatList caveats={summary.data.caveats.filter((c) => c.code !== "estimated_cost")} />}
+      {summary.data && <CaveatList unpriced={summary.data.unpricedTokens} caveats={summary.data.caveats.filter((c) => c.code !== "estimated_cost")} />}
       <Card
-        title="用量趋势"
-        subtitle={metric === "cost" ? "成本为 API 等价估算；未定价的用量不计入" : "按所选分组堆叠；超出前 8 的合并为「其他」"}
+        className="trend-controls-card"
+        title={trendsText().title}
+        subtitle={metric === "cost" ? trendsText().costHint : trendsText().groupingHint}
         action={
           <div className="flex flex-wrap items-center justify-end gap-1.5">
-            <Segmented size="sm" label="指标" value={metric} onChange={setMetric} options={[{ key: "tokens", label: "Tokens" }, { key: "cost", label: "成本" }]} />
-            <Segmented size="sm" label="分组" value={groupBy} onChange={setGroupBy} options={GROUPS} />
+            <Segmented size="sm" label={trendsText().metric} value={metric} onChange={setMetric} options={[{ key: "tokens", label: "Tokens" }, { key: "cost", label: trendsText().cost }]} />
+            <Segmented size="sm" label={trendsText().groupBy} value={groupBy} onChange={setGroupBy} options={GROUPS} />
             <Segmented
               size="sm"
-              label="粒度"
+              label={trendsText().granularity}
               value={bucket}
               onChange={(next) => allowed(next) && setChosen(next)}
               options={BUCKETS.map((b) => {
                 const ok = allowed(b.key);
-                const tip = b.key === "hour" ? "范围太长，不能按小时显示" : "范围太长，不能按日显示";
+                const tip = b.key === "hour" ? trendsText().hourDisabled : trendsText().dayDisabled;
                 return {
                   key: b.key,
                   disabled: !ok,
@@ -115,7 +118,7 @@ export function Trends() {
         ) : !series.data ? (
           <Skeleton className="h-[320px]" />
         ) : series.data.series.length === 0 ? (
-          <EmptyState title="这个范围内没有用量" hint="换一个时间范围，或清除筛选条件。" />
+          <EmptyState title={trendsText().empty} hint={trendsText().emptyHint} />
         ) : (
           <StackedChart data={series.data} metric={metric} preset={filters.preset} today={today} />
         )}
@@ -156,7 +159,7 @@ function StackedChart({ data, metric, preset, today }: { data: Timeseries; metri
             : {
                 color: palette.ink3,
                 hideOverlap: true,
-                formatter: (v: string) => (data.bucket === "hour" ? `${dayLabel(v.slice(0, 10))} ${v.slice(11, 13)}时` : bucketLabel(v, data.bucket).replace("起一周", "")),
+                formatter: (v: string) => (data.bucket === "hour" ? trendsText().hourLabel({ date: dayLabel(v.slice(0, 10)), hour: v.slice(11, 13) }) : bucketLabel(v, data.bucket, true)),
               },
         },
         yAxis: { type: "value", splitLine: { lineStyle: { color: palette.grid } }, axisLabel: { color: palette.ink3, formatter: format } },
@@ -169,9 +172,9 @@ function StackedChart({ data, metric, preset, today }: { data: Timeseries; metri
             if (!first) return "";
             const key = buckets[first.dataIndex] ?? "";
             if (weekly) {
-              const heading = `${escapeHtml(dayLabel(key))} ${escapeHtml(weekdayLabel(key))}${key === today ? "（今天）" : ""}`;
+              const heading = `${escapeHtml(dayLabel(key))} ${escapeHtml(weekdayLabel(key))}${key === today ? trendsText().today : ""}`;
               if (!bucketIndex.has(key)) {
-                return `${heading}<br/><span style="color:${palette.ink3}">尚未到达</span>`;
+                return trendsText().future({ heading, ink3: palette.ink3 });
               }
               const numeric = params.filter((p): p is { dataIndex: number; value: number; seriesName: string; color: string } => typeof p.value === "number");
               const rows = numeric
@@ -180,7 +183,7 @@ function StackedChart({ data, metric, preset, today }: { data: Timeseries; metri
                 .map((p) => `<div style="display:flex;justify-content:space-between;gap:16px"><span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${p.color};margin-right:6px"></span>${escapeHtml(p.seriesName)}</span><b>${formatExact(p.value)}</b></div>`)
                 .join("");
               const total = numeric.reduce((sum, p) => sum + p.value, 0);
-              return `<div style="min-width:180px">${heading}<div style="margin:4px 0 6px">合计 <b>${formatExact(total)}</b></div>${rows}</div>`;
+              return trendsText().totalTooltip({ heading, total: formatExact(total), rows });
             }
             const rows = params
               .filter((p): p is { dataIndex: number; value: number; seriesName: string; color: string } => typeof p.value === "number" && p.value > 0)
@@ -189,7 +192,7 @@ function StackedChart({ data, metric, preset, today }: { data: Timeseries; metri
               .join("");
             const total = params.reduce((sum, p) => sum + (typeof p.value === "number" ? p.value : 0), 0);
             const heading = escapeHtml(bucketLabel(key, data.bucket));
-            return `<div style="min-width:180px">${heading}<div style="margin:4px 0 6px">合计 <b>${formatExact(total)}</b></div>${rows}</div>`;
+            return trendsText().totalTooltip({ heading, total: formatExact(total), rows });
           },
         },
         series: data.series.map((s, index) => {
@@ -227,7 +230,7 @@ function StackedChart({ data, metric, preset, today }: { data: Timeseries; metri
     },
     [buckets, weekly, bucketIndex, data.bucket, go],
   );
-  return <Chart option={option} height={320} onClick={onClick} label="按分组堆叠的用量趋势图，点击某个时间段查看当时的会话" />;
+  return <Chart option={option} height={320} onClick={onClick} label={trendsText().chartDescription} />;
 }
 
 function weekStart(date: string): string {
@@ -272,6 +275,7 @@ function PeriodCompare() {
     current: { data: Summary | null; error: unknown; reload: () => void },
     previous: Summary | null,
     hint: string,
+    previousLabel: string,
   ) => (
     <div className="min-w-0">
       <div className="text-xs text-ink-3">{title}</div>
@@ -284,7 +288,7 @@ function PeriodCompare() {
             <Delta current={current.data.totalTokens} previous={previous?.totalTokens} label={hint} />
             {previous && (
               <span>
-                {hint.replace("相比", "")} <Num value={previous.totalTokens} className="text-ink-2" />
+                {previousLabel} <Num value={previous.totalTokens} className="text-ink-2" />
               </span>
             )}
           </div>
@@ -297,10 +301,10 @@ function PeriodCompare() {
     </div>
   );
   return (
-    <Card title="周期对比" subtitle="和上一周期的同样天数相比，不受上方时间范围影响（其他筛选仍然生效）">
+    <Card title={trendsText().periodComparison} subtitle={trendsText().compareHint}>
       <div className="grid grid-cols-2 gap-6">
-        {cell("本周至今", thisWeek, lastWeek.data, "与上周同期相比")}
-        {cell("本月至今", thisMonth, lastMonth.data, "与上月同期相比")}
+        {cell(trendsText().weekToDate, thisWeek, lastWeek.data, trendsText().previousWeek, trendsText().previousWeekLabel)}
+        {cell(trendsText().monthToDate, thisMonth, lastMonth.data, trendsText().previousMonth, trendsText().previousMonthLabel)}
       </div>
     </Card>
   );
@@ -338,8 +342,8 @@ function CalendarCard({ span, className }: { span: DateSpan; className?: string 
           cellSize: ["auto", 22],
           splitLine: { show: false },
           itemStyle: { color: palette.resolve("var(--surface-2)"), borderColor: palette.surface, borderWidth: 3 },
-          dayLabel: { firstDay: 1, nameMap: ["日", "一", "二", "三", "四", "五", "六"], color: palette.ink3, fontSize: 10 },
-          monthLabel: { nameMap: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"], color: palette.ink3, fontSize: 10 },
+          dayLabel: { firstDay: 1, nameMap: [trendsText().day, trendsText().mon, trendsText().tue, trendsText().wed, trendsText().thu, trendsText().fri, trendsText().sat], color: palette.ink3, fontSize: 10 },
+          monthLabel: { nameMap: [trendsText().january, trendsText().february, trendsText().march, trendsText().april, trendsText().may, trendsText().june, trendsText().july, trendsText().august, trendsText().september, trendsText().october, trendsText().november, trendsText().december], color: palette.ink3, fontSize: 10 },
           yearLabel: { show: false },
         },
         series: [{ type: "heatmap", coordinateSystem: "calendar", data: days.filter((d) => d.totalTokens > 0).map((d) => [d.date, d.totalTokens]) }],
@@ -348,7 +352,7 @@ function CalendarCard({ span, className }: { span: DateSpan; className?: string 
     [heat.data, from, to],
   );
   return (
-    <Card className={className} title="日历" subtitle={`${dayLabel(from, true)} – ${dayLabel(to, true)}，颜色越深用量越大；点击某天查看会话`}>
+    <Card className={className} title={trendsText().calendar} subtitle={trendsText().calendarHint({ from: dayLabel(from, true), to: dayLabel(to, true) })}>
       {!heat.data && heat.error ? (
         <LoadError error={heat.error} onRetry={heat.reload} compact />
       ) : !heat.data ? (
@@ -357,7 +361,7 @@ function CalendarCard({ span, className }: { span: DateSpan; className?: string 
         <Chart
           option={option}
           height={200}
-          label="按天的用量日历热力图"
+          label={trendsText().heatmap}
           onClick={(p) => {
             const value = p.data as [string, number] | undefined;
             if (value) go("sessions", { preset: "custom", customFrom: value[0], customTo: value[0] });
@@ -368,7 +372,9 @@ function CalendarCard({ span, className }: { span: DateSpan; className?: string 
   );
 }
 
-const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+function weekdays() {
+  return [trendsText().monday, trendsText().tuesday, trendsText().wednesday, trendsText().thursday, trendsText().friday, trendsText().saturday, trendsText().sunday];
+}
 
 function WeekHourCard({ className }: { className?: string }) {
   const { query } = useData();
@@ -381,11 +387,11 @@ function WeekHourCard({ className }: { className?: string }) {
         grid: { left: 4, right: 4, top: 4, bottom: 4, containLabel: true },
         tooltip: {
           ...(baseOption(palette).tooltip as object),
-          formatter: (p: { value: [number, number, number] }) => `${WEEKDAYS[p.value[1]]} ${p.value[0]}:00–${p.value[0] + 1}:00<br/><b>${exact(p.value[2])}</b> tokens`,
+          formatter: (p: { value: [number, number, number] }) => `${weekdays()[p.value[1]]} ${p.value[0]}:00–${p.value[0] + 1}:00<br/><b>${exact(p.value[2])}</b> tokens`,
         },
         visualMap: { show: false, min: 0, max: Math.max(1, heat.data?.maxTotalTokens ?? 1), inRange: { color: [palette.resolve("var(--surface-2)"), palette.primary] } },
         xAxis: { type: "category", data: Array.from({ length: 24 }, (_, h) => h), splitArea: { show: false }, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: palette.ink3, fontSize: 10, interval: 2 } },
-        yAxis: { type: "category", inverse: true, data: WEEKDAYS, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: palette.ink3, fontSize: 10 } },
+        yAxis: { type: "category", inverse: true, data: weekdays(), axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: palette.ink3, fontSize: 10 } },
         series: [
           {
             type: "heatmap",
@@ -399,8 +405,8 @@ function WeekHourCard({ className }: { className?: string }) {
     [heat.data],
   );
   return (
-    <Card className={className} title="使用习惯" subtitle="星期 × 小时（看板时区）">
-      {!heat.data && heat.error ? <LoadError error={heat.error} onRetry={heat.reload} compact /> : !heat.data ? <Skeleton className="h-[200px]" /> : <Chart option={option} height={200} label="星期乘小时的用量热力图" />}
+    <Card className={className} title={trendsText().habits} subtitle={trendsText().habitsHint}>
+      {!heat.data && heat.error ? <LoadError error={heat.error} onRetry={heat.reload} compact /> : !heat.data ? <Skeleton className="h-[200px]" /> : <Chart option={option} height={200} label={trendsText().habitsChart} />}
     </Card>
   );
 }
@@ -443,15 +449,15 @@ function AnomalyCard({
     return findAnomalies(data.buckets, totals);
   }, [data]);
   return (
-    <Card title="异常日" subtitle="用量至少是平时（有使用的日子的中位数）3 倍的日子">
+    <Card title={trendsText().anomalies} subtitle={trendsText().anomalyHint}>
       {tooLong ? (
-        <p className="py-2 text-[13px] text-ink-3">时间范围超过 4000 天，暂不按日计算异常日。</p>
+        <p className="py-2 text-[13px] text-ink-3">{trendsText().tooLong}</p>
       ) : !data && error ? (
         <LoadError error={error} onRetry={reload} compact />
       ) : !result ? (
         <Skeleton className="h-16" />
       ) : result.days.length === 0 ? (
-        <p className="py-2 text-[13px] text-ink-3">{result.median === 0 ? "有使用的天数不足 7 天，暂不判断。" : "这个范围内没有明显偏高的日子。"}</p>
+        <p className="py-2 text-[13px] text-ink-3">{result.median === 0 ? trendsText().insufficient : trendsText().noAnomalies}</p>
       ) : (
         <ul className="divide-y divide-line/70">
           {result.days.map((day) => (
@@ -464,7 +470,7 @@ function AnomalyCard({
                 <span className="text-ink">{dayLabel(day.date, true)}</span>
                 <span className="flex items-center gap-3">
                   <Num value={day.totalTokens} plain className="font-medium text-ink" />
-                  <span className="num w-28 text-right text-xs text-ink-3">约为平时的 {day.ratio.toFixed(1)} 倍</span>
+                  <span className="num w-28 text-right text-xs text-ink-3">{trendsText().multiple({ ratio: day.ratio.toFixed(1) })}</span>
                 </span>
               </button>
             </li>

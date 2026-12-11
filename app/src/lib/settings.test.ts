@@ -10,6 +10,7 @@ describe("normalizeSettings", () => {
       direction: "paper",
       refreshSeconds: 0,
       exactNumbers: false,
+      language: "zh-CN",
     });
     expect(
       normalizeSettings({ theme: "neon", direction: "broken", refreshSeconds: Number.NaN, exactNumbers: "yes" }),
@@ -18,6 +19,7 @@ describe("normalizeSettings", () => {
       direction: "editorial",
       refreshSeconds: 60,
       exactNumbers: false,
+      language: "zh-CN",
     });
   });
 });

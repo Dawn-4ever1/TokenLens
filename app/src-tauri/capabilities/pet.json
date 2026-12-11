@@ -11,6 +11,7 @@
     "allow-pet-wake",
     "allow-pet-start-drag",
     "allow-pet-selected-imported-sprite",
+    "allow-ui-language",
     "allow-pet-snapshot",
     "allow-pet-open-dashboard",
     "allow-pet-context-menu"

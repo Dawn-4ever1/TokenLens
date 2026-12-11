@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLocale } from "../i18n/react";
+import { spaceName } from "./labels";
 import { app, isTauri } from "./api";
 import type { AppStatus } from "./types";
 
@@ -67,7 +69,10 @@ export function StatusProvider({ children }: { children: ReactNode }) {
       unlisten?.();
     };
   }, [refresh]);
-  const value = useMemo(() => ({ status, error, refresh, set }), [status, error, refresh, set]);
+  const locale = useLocale();
+  const value = useMemo(() => ({
+    status: status ? { ...status, accountSpace: spaceName(status.accountSpace) } : null, error, refresh, set,
+  }), [status, error, refresh, set, locale]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
