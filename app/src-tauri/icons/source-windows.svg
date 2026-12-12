@@ -1,4 +1,4 @@
-<!-- Windows 专用版：按 Windows 图标惯例铺满整格；改图标时请与 source.svg 一起修改。 -->
+<!-- 铺满版，用于 Windows ICO、仓库内 PNG 图标、README 与官网标志；Mac 的 icon.icns 仍由留边的 source.svg 生成；两份改图时一起改。 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824">
   <rect x="100" y="100" width="824" height="824" rx="185" fill="#1a1714"/>
   <g fill="none" stroke-width="113.3" transform="rotate(-90 512 512)">
