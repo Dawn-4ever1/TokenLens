@@ -1,0 +1,11 @@
+<!-- Windows 专用版：按 Windows 图标惯例铺满整格；改图标时请与 source.svg 一起修改。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 824 824">
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#1a1714"/>
+  <g fill="none" stroke-width="113.3" transform="rotate(-90 512 512)">
+    <circle cx="512" cy="512" r="236.9" stroke="#f6f1e7" stroke-dasharray="1143.3 345.2"/>
+    <circle cx="512" cy="512" r="236.9" stroke="#8a8378" stroke-dasharray="262.7 1225.8" stroke-dashoffset="-1184.5"/>
+  </g>
+  <circle cx="512" cy="512" r="139.1" fill="#e5813f"/>
+  <path d="M435.8 498.6 A77.3 77.3 0 0 1 498.6 435.8" fill="none" stroke="#f6f1e7" stroke-width="25.8" stroke-linecap="round"/>
+  <circle cx="568.7" cy="568.7" r="15.5" fill="#f0b48a"/>
+</svg>

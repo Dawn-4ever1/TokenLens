@@ -2,15 +2,15 @@
 
 ## 本版变化
 
-- 设置里新增「语言」，可切换简体中文和 English
-- 托盘、菜单和桌面宠物会跟着一起切换语言
-- 窄窗口下会话表格不再需要左右滚动
+- Windows 上的应用图标放大，和其他应用一样大
+- 托盘和任务栏图标也一起变大
+- 安装程序里的图标也一起变大
 
 ## What's new
 
-- Switch between 简体中文 and English in Settings → Appearance
-- The tray, menus, and desktop pet follow your language choice
-- The sessions table now fits narrow windows without scrolling
+- The Windows app icon is now full size, like other apps
+- The tray and taskbar icons are larger too
+- The installer icon is larger too
 
 ## 下载
 
