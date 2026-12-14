@@ -64,7 +64,7 @@ export interface Summary extends Measures {
   turnCount: number;
   activeDays: number;
   byClient: Slice[];
-  byModel: Slice[];
+  byModel: (Slice & { outputTps?: number })[];
   byDevice: Slice[];
   byProject: Slice[];
   caveats: Caveat[];
@@ -150,6 +150,8 @@ export interface SessionTurn extends Measures {
   startedAt: string;
   endedAt: string;
   durationMs?: number;
+  /** True when every event in the turn recorded a valid duration (added in newer servers). */
+  durationComplete?: boolean;
   models: string[];
   isSubagent: boolean;
   subagentSessionId?: string;
@@ -167,6 +169,8 @@ export interface SessionDetail {
   session: SessionSummary;
   turns: SessionTurn[];
   subagents: Subagent[];
+  /** Share of the whole session's cost, calculated before rounding when pricing is complete. */
+  subagentCostShare?: number;
   truncated: boolean;
   generatedAt: string;
 }

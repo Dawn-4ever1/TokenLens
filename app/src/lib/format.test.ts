@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, credits, dayLabel, duration, exact, percent, relativeTime, shortDayLabel, shortId, usd, weekdayLabel } from "./format";
+import { compact, credits, dayLabel, duration, exact, percent, relativeTime, shortDayLabel, shortId, tokensPerSecond, usd, weekdayLabel } from "./format";
 
 describe("compact", () => {
   it("keeps small numbers exact", () => {
@@ -81,6 +81,26 @@ describe("other formatters", () => {
     expect(weekdayLabel("2026-11-29")).toBe("周日");
     expect(weekdayLabel("2026-02-31")).toBe("");
     expect(weekdayLabel("not-a-date")).toBe("");
+  });
+
+  it("tokensPerSecond formats zero, tiny, normal, integer rollover, compact, and invalid values", () => {
+    expect(tokensPerSecond(null)).toBe("—");
+    expect(tokensPerSecond(undefined)).toBe("—");
+    expect(tokensPerSecond(Number.NaN)).toBe("—");
+    expect(tokensPerSecond(Number.POSITIVE_INFINITY)).toBe("—");
+    expect(tokensPerSecond(-1)).toBe("—");
+    expect(tokensPerSecond(0)).toBe("0 tok/s");
+    expect(tokensPerSecond(0.04)).toBe("<0.1 tok/s");
+    expect(tokensPerSecond(0.099)).toBe("<0.1 tok/s");
+    expect(tokensPerSecond(0.1)).toBe("0.1 tok/s");
+    expect(tokensPerSecond(42.34)).toBe("42.3 tok/s");
+    expect(tokensPerSecond(99.94)).toBe("99.9 tok/s");
+    expect(tokensPerSecond(99.95)).toBe("100 tok/s");
+    expect(tokensPerSecond(124.6)).toBe("125 tok/s");
+    expect(tokensPerSecond(1_234.5)).toBe("1,235 tok/s");
+    expect(tokensPerSecond(9_999.4)).toBe("9,999 tok/s");
+    expect(tokensPerSecond(9_999.5)).toBe("10K tok/s");
+    expect(tokensPerSecond(15_400)).toBe("15.4K tok/s");
   });
 
   it("handles non-finite numbers, negative usd, and old dates safely", () => {

@@ -10,6 +10,11 @@ export const en = {
   resetDays: ({ days }: { days: number }) => `Resets in ${days} ${days === 1 ? "day" : "days"}`,
   resetHoursMinutes: ({ hours, minutes }: { hours: number; minutes: number }) => `Resets in ${hours} hr ${minutes} min`,
   resetHours: ({ hours }: { hours: number }) => `Resets in ${hours} hr`,
+  underMinute: "under 1 min",
+  forecastDays: ({ days, hours }: { days: number; hours: number }) =>
+    `${days} ${days === 1 ? "day" : "days"}${hours ? ` ${hours} hr` : ""}`,
+  forecastHours: ({ hours, minutes }: { hours: number; minutes: number }) =>
+    [hours && `${hours} hr`, minutes && `${minutes} min`].filter(Boolean).join(" "),
   reached: "Limit reached",
   used: ({ percent }: { percent: number }) => `${percent}% used`,
 };

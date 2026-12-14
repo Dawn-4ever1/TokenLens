@@ -115,6 +115,15 @@ export function duration(ms: number | null | undefined): string {
   return minutes % 60 ? formatText().hoursMinutes({ hours, minutes: minutes % 60 }) : formatText().hours({ hours });
 }
 
+export function tokensPerSecond(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return "—";
+  if (value === 0) return "0 tok/s";
+  if (value < 0.1) return "<0.1 tok/s";
+  if (value < 99.95) return `${value.toFixed(1)} tok/s`;
+  const rounded = Math.round(value);
+  return `${rounded >= 10_000 ? compact(rounded) : exact(rounded)} tok/s`;
+}
+
 export function shortId(id: string, length = 8): string {
   return id.length > length + 2 ? `${id.slice(0, length)}…` : id;
 }

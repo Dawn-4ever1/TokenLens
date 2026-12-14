@@ -7,7 +7,7 @@ import { ClientName, IdentityIcon, LoadError, ModelName, Num, ShareBar } from "@
 import { Badge, Button, Card, EmptyState, Segmented, Skeleton, StatusDot, Tip, cn } from "@/components/ui";
 import type { Palette } from "@/lib/colors";
 import { useData, useDashboard } from "@/lib/data";
-import { bucketLabel, compact, dayLabel, escapeHtml, exact, percent, relativeTime, share, shortDayLabel, usd, weekdayLabel } from "@/lib/format";
+import { bucketLabel, compact, dayLabel, escapeHtml, exact, percent, relativeTime, share, shortDayLabel, tokensPerSecond, usd, weekdayLabel } from "@/lib/format";
 import { clientColor, clientIcon, clientLabel, formFactorLabel, OTHER_KEY, platformLabel } from "@/lib/labels";
 import { useNav } from "@/lib/nav";
 import { useSettings } from "@/lib/settings";
@@ -580,14 +580,19 @@ function ModelCard({ summary }: { summary: Summary }) {
   const rows = summary.byModel.slice(0, 8);
   const max = Math.max(0, ...rows.map((row) => row.totalTokens));
   return (
-    <Card title={overviewText().model} subtitle={overviewText().topModels({ count: rows.length })} bodyClassName="px-0 pb-2">
+    <Card title={overviewText().model} subtitle={overviewText().topModels({ count: rows.length })} bodyClassName="px-0 pb-2" data-testid="overview-models">
       {rows.length === 0 ? (
         <EmptyState title={overviewText().noModels} />
       ) : (
         <table className="w-full table-fixed text-left text-[13px]">
           <thead className="text-xs text-ink-3">
             <tr>
-              <th className="w-[38%] px-5 pb-2 font-medium">{overviewText().model}</th>
+              <th className="w-[38%] px-5 pb-2 font-medium">
+                {overviewText().model}
+                <Tip content={overviewText().outputTpsHint}>
+                  <span tabIndex={0} className="block w-fit cursor-help text-[11px] font-normal">{overviewText().averageOutputTps}</span>
+                </Tip>
+              </th>
               <th className="px-2 pb-2 font-medium">Tokens</th>
               <th className="w-[16%] px-2 pb-2 text-right font-medium">{overviewText().cost}</th>
               <th className="w-[18%] px-5 pb-2 text-right font-medium">{overviewText().cacheHits}</th>
@@ -601,6 +606,9 @@ function ModelCard({ summary }: { summary: Summary }) {
                     <Tip content={row.key}>
                       <ModelName id={row.key} className="text-ink" />
                     </Tip>
+                  </div>
+                  <div className="num mt-0.5 whitespace-nowrap text-[11px] text-ink-3" data-testid="model-output-tps">
+                    {tokensPerSecond(row.outputTps)}
                   </div>
                 </td>
                 <td className="px-2 py-2">

@@ -16,6 +16,14 @@ const zhCN = {
   reset: "已重置",
   resetHint: "上次读数之后已重置，下次使用后更新",
   resetAt: ({ time }: { time: string }) => <>{"重置于 "}{time}</>,
+  elapsed: (progress: string) => `周期已过 ${progress}`,
+  pace: { fast: "偏快", onTrack: "正常", comfortable: "充裕" },
+  untilReset: "预计可撑到重置",
+  remaining: (time: string) => `预计还可用 ${time}`,
+  due: "可能已用完，请查看最新读数",
+  stale: "读数较旧，暂不预测",
+  early: "周期刚开始，暂不预测",
+  unused: "尚无用量记录",
 };
 
 export const quotaText = messages({ "zh-CN": zhCN, en });

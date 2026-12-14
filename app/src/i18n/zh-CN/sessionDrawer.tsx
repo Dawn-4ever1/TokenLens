@@ -9,6 +9,7 @@ const zhCN = {
   unpriced: ({ tokens }: { tokens: string }) => `${tokens} 未定价`,
   turns: "轮次",
   subagents: "子代理",
+  subagentShare: "子代理占本会话",
   duration: "跨度",
   cacheHit: "缓存命中率",
   breakdown: "Token 构成",
@@ -28,7 +29,23 @@ const zhCN = {
   reasoning: "推理",
   cacheRead: "缓存读",
   cacheWrite: "缓存写",
-  elapsed: "耗时",
+  cacheShiftHint: "与主会话或同一子代理的上一轮相比，缓存读取至少减半，写入至少翻倍，读写各变化至少 1,024 个 token。",
+  unavailableCostShare: "需要完整计价且总成本大于零。旧版服务端可能缺少此数据。",
+  cacheShift: "缓存读下降 · 写上升",
+  partialDuration: (time: string) => `${time}（部分）`,
+  elapsedTps: "耗时 / TPS",
+  speedSummary: "主会话速度摘要",
+  speedOutputTps: "主会话输出 TPS",
+  speedMedianDuration: "轮次耗时中位数",
+  speedCountableTurns: "计入轮次",
+  speedNote: "TPS 表示每秒输出 token 数。耗时可能包含工具调用和等待，只统计用量实测且耗时完整的轮次。",
+  speedUnavailable: {
+    truncated: "会话明细已截断，暂不统计速度。",
+    no_main_turns: "暂无主会话轮次。",
+    unmeasured: "这次会话没有实测的输出量。",
+    missing_marker: "数据源未说明每轮耗时是否完整。",
+    incomplete_duration: "主会话缺少完整的耗时记录。",
+  },
 };
 
 export const sessionDrawerText = messages({ "zh-CN": zhCN, en });

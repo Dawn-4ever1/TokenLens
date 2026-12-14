@@ -1,8 +1,10 @@
 import { sessionDrawerText } from "../i18n/zh-CN/sessionDrawer";
-import { useCallback, useState } from "react";
-import { compact, credits, dateTime, duration, exact, percent, shortId, toMs, usd } from "@/lib/format";
+import { useCallback, useMemo, useState } from "react";
+import { compact, credits, dateTime, duration, exact, percent, shortId, toMs, tokensPerSecond, usd } from "@/lib/format";
 import { useData, useDashboard } from "@/lib/data";
 import { clientLabel, TOKEN_PARTS } from "@/lib/labels";
+import { cacheShiftTurns, subagentShares } from "@/lib/sessionInsights";
+import { summarizeSessionSpeed, turnOutputTps, type SessionSpeedSummary } from "@/lib/speed";
 import type { Palette } from "@/lib/colors";
 import type { SessionDetail, SessionTurn } from "@/lib/types";
 import { Chart, baseOption, type ChartOption } from "./Chart";
@@ -44,6 +46,10 @@ function SessionBody({ detail }: { detail: SessionDetail }) {
   const [showAll, setShowAll] = useState(false);
   const span = Math.max(0, (toMs(s.lastUsedAt) ?? 0) - (toMs(s.startedAt) ?? 0));
   const turns = showAll ? detail.turns : detail.turns.slice(0, TURN_LIMIT);
+  const speed = useMemo(() => summarizeSessionSpeed(detail), [detail]);
+  const cacheShifts = useMemo(() => cacheShiftTurns(detail.turns, detail.truncated), [detail.turns, detail.truncated]);
+  const shares = subagentShares(detail);
+  const text = sessionDrawerText();
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-3 gap-4 min-[700px]:grid-cols-6">
@@ -67,6 +73,21 @@ function SessionBody({ detail }: { detail: SessionDetail }) {
       <section>
         <h3 className="mb-2 text-[13px] font-medium text-ink">{sessionDrawerText().breakdown}</h3>
         <Composition value={s} dense />
+        {(s.subagentCount > 0 || detail.subagents.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs" data-testid="subagent-shares">
+            <span className="text-ink-3">{text.subagentShare}</span>
+            <span className="inline-flex items-baseline gap-1.5">
+              <span className="text-ink-3">Tokens</span>
+              <span className="num font-medium text-ink" data-testid="subagent-token-share">{percent(shares.tokens)}</span>
+            </span>
+            <span className="inline-flex items-baseline gap-1.5">
+              <span className="text-ink-3">{text.cost}</span>
+              <Tip content={shares.cost === null && !detail.truncated ? text.unavailableCostShare : null}>
+                <span tabIndex={shares.cost === null && !detail.truncated ? 0 : undefined} className="num font-medium text-ink" data-testid="subagent-cost-share">{percent(shares.cost)}</span>
+              </Tip>
+            </span>
+          </div>
+        )}
       </section>
       <section>
         <h3 className="mb-1 text-[13px] font-medium text-ink">{sessionDrawerText().models}</h3>
@@ -80,6 +101,7 @@ function SessionBody({ detail }: { detail: SessionDetail }) {
           ))}
         </div>
       </section>
+      <SpeedSummary speed={speed} />
       {detail.turns.length > 1 && (
         <section>
           <h3 className="mb-1 text-[13px] font-medium text-ink">{sessionDrawerText().perTurn}</h3>
@@ -89,7 +111,7 @@ function SessionBody({ detail }: { detail: SessionDetail }) {
       <section>
         <h3 className="mb-2 text-[13px] font-medium text-ink">{sessionDrawerText().turnDetails}{" "}<span className="num font-normal text-ink-3">{sessionDrawerText().visibleTurns({ count: detail.turns.length, truncated: detail.truncated })}</span>
         </h3>
-        <TurnTable turns={turns} timeZone={timeZone} />
+        <TurnTable turns={turns} timeZone={timeZone} truncated={detail.truncated} cacheShifts={cacheShifts} />
         {!showAll && detail.turns.length > TURN_LIMIT && (
           <button type="button" className="mt-2 text-xs text-primary hover:underline" onClick={() => setShowAll(true)}>{sessionDrawerText().showAll({ count: detail.turns.length })}</button>
         )}
@@ -161,59 +183,125 @@ function TurnChart({ turns }: { turns: SessionTurn[] }) {
   return <Chart option={option} height={160} label={sessionDrawerText().chartDescription} />;
 }
 
-function TurnTable({ turns, timeZone }: { turns: SessionTurn[]; timeZone: string }) {
+function SpeedSummary({ speed }: { speed: SessionSpeedSummary }) {
+  const text = sessionDrawerText();
+  const reason = speed.unavailableReason ? text.speedUnavailable[speed.unavailableReason] : null;
+  return (
+    <section
+      aria-label={text.speedSummary}
+      data-testid="session-speed-summary"
+      className="border-y border-line py-2.5"
+    >
+      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-xs">
+        <span className="inline-flex items-baseline gap-1.5" data-testid="speed-output-tps">
+          <span className="text-ink-3">{text.speedOutputTps}</span>
+          <span className="num text-[13px] font-medium text-ink">{tokensPerSecond(speed.outputTps)}</span>
+        </span>
+        <span className="inline-flex items-baseline gap-1.5" data-testid="speed-median-duration">
+          <span className="text-ink-3">{text.speedMedianDuration}</span>
+          <span className="num text-[13px] font-medium text-ink">{duration(speed.medianDurationMs)}</span>
+        </span>
+        <span className="inline-flex items-baseline gap-1.5" data-testid="speed-countable-turns">
+          <span className="text-ink-3">{text.speedCountableTurns}</span>
+          <span className="num text-[13px] font-medium text-ink">
+            {speed.truncated ? "—" : `${speed.validMainTurns}/${speed.totalMainTurns}`}
+          </span>
+        </span>
+      </div>
+      {reason && (
+        <p data-testid="speed-unavailable-reason" className="mt-1.5 text-[11px] leading-4 text-ink-2">
+          {reason}
+        </p>
+      )}
+      <p data-testid="speed-note" className={cn("text-[11px] leading-4 text-ink-3", reason ? "mt-0.5" : "mt-1.5")}>
+        {text.speedNote}
+      </p>
+    </section>
+  );
+}
+
+function TurnTable({ turns, timeZone, truncated, cacheShifts }: {
+  turns: SessionTurn[];
+  timeZone: string;
+  truncated: boolean;
+  cacheShifts: ReadonlySet<number>;
+}) {
   const showReasoning = turns.some((turn) => turn.reasoningTokens > 0);
+  const text = sessionDrawerText();
+  const th = "px-2 py-2 font-medium first:pl-3 last:pr-3";
+  const td = "px-2 py-1.5 first:pl-3 last:pr-3";
   return (
     <div className="overflow-x-auto rounded-lg border border-line">
-      <table className={cn("w-full text-left text-xs", showReasoning ? "min-w-[680px]" : "min-w-[620px]")}>
+      <table className={cn("w-full text-left text-xs", showReasoning ? "min-w-[660px]" : "min-w-[600px]")}>
         <thead className="bg-surface-2 text-ink-3">
           <tr>
-            <th className="px-3 py-2 font-medium">#</th>
-            <th className="px-3 py-2 font-medium">{sessionDrawerText().time}</th>
-            <th className="px-3 py-2 font-medium">{sessionDrawerText().models}</th>
-            <th className="px-3 py-2 text-right font-medium">{sessionDrawerText().input}</th>
-            <th className="px-3 py-2 text-right font-medium">{sessionDrawerText().output}</th>
-            {showReasoning && <th className="px-3 py-2 text-right font-medium">{sessionDrawerText().reasoning}</th>}
-            <th className="px-3 py-2 text-right font-medium">{sessionDrawerText().cacheRead}</th>
-            <th className="px-3 py-2 text-right font-medium">{sessionDrawerText().cacheWrite}</th>
-            <th className="px-3 py-2 text-right font-medium">{sessionDrawerText().elapsed}</th>
+            <th className={th}>#</th>
+            <th className={th}>{text.time}</th>
+            <th className={th}>{text.models}</th>
+            <th className={cn(th, "text-right")}>{text.input}</th>
+            <th className={cn(th, "text-right")}>{text.output}</th>
+            {showReasoning && <th className={cn(th, "text-right")}>{text.reasoning}</th>}
+            <th className={cn(th, "text-right")}>{text.cacheRead}</th>
+            <th className={cn(th, "text-right")}>{text.cacheWrite}</th>
+            <th className={cn(th, "whitespace-nowrap text-right")}>
+              {text.elapsedTps}
+            </th>
           </tr>
         </thead>
         <tbody className="num">
-          {turns.map((turn) => (
-            <tr key={turn.index} className="border-t border-line">
-              <td className="px-3 py-1.5 text-ink-3">{turn.index}</td>
-              <td className="whitespace-nowrap px-3 py-1.5 text-ink-2">
-                {dateTime(turn.startedAt, timeZone)}
-                {turn.isSubagent && (
-                  <Badge tone="primary" className="ml-1.5">{sessionDrawerText().subagents}</Badge>
-                )}
-              </td>
-              <td className="max-w-40 truncate px-3 py-1.5 text-ink-2">
-                <div className="flex min-w-0 flex-wrap gap-1.5">
-                  {turn.models.map((model) => <ModelName key={model} id={model} />)}
-                </div>
-              </td>
-              <td className="px-3 py-1.5 text-right">
-                <Num value={turn.inputTokens} />
-              </td>
-              <td className="px-3 py-1.5 text-right">
-                <Num value={turn.outputTokens} />
-              </td>
-              {showReasoning && (
-                <td className="px-3 py-1.5 text-right">
-                  <Num value={turn.reasoningTokens} />
+          {turns.map((turn) => {
+            const tps = turnOutputTps(turn, truncated);
+            return (
+              <tr key={turn.index} className="border-t border-line">
+                <td className={cn(td, "text-ink-3")}>{turn.index}</td>
+                <td className={cn(td, "whitespace-nowrap text-ink-2")}>
+                  {dateTime(turn.startedAt, timeZone)}
+                  {turn.isSubagent && (
+                    <Badge tone="primary" className="ml-1.5">{text.subagents}</Badge>
+                  )}
                 </td>
-              )}
-              <td className="px-3 py-1.5 text-right">
-                <Num value={turn.cacheReadTokens} />
-              </td>
-              <td className="px-3 py-1.5 text-right">
-                <Num value={turn.cacheWriteTokens} />
-              </td>
-              <td className="px-3 py-1.5 text-right text-ink-3">{duration(turn.durationMs)}</td>
-            </tr>
-          ))}
+                <td className={cn(td, "max-w-40 truncate text-ink-2")}>
+                  <div className="flex min-w-0 flex-wrap gap-1.5">
+                    {turn.models.map((model) => <ModelName key={model} id={model} />)}
+                  </div>
+                  {cacheShifts.has(turn.index) && (
+                    <Tip content={text.cacheShiftHint}>
+                      <span tabIndex={0} className="mt-0.5 block cursor-help whitespace-normal text-[11px] leading-4 text-ink-3" data-testid="turn-cache-shift">
+                        {text.cacheShift}
+                      </span>
+                    </Tip>
+                  )}
+                </td>
+                <td className={cn(td, "text-right")}>
+                  <Num value={turn.inputTokens} />
+                </td>
+                <td className={cn(td, "text-right")}>
+                  <Num value={turn.outputTokens} />
+                </td>
+                {showReasoning && (
+                  <td className={cn(td, "text-right")}>
+                    <Num value={turn.reasoningTokens} />
+                  </td>
+                )}
+                <td className={cn(td, "text-right")}>
+                  <Num value={turn.cacheReadTokens} />
+                </td>
+                <td className={cn(td, "text-right")}>
+                  <Num value={turn.cacheWriteTokens} />
+                </td>
+                <td className={cn(td, "whitespace-nowrap text-right")} data-testid="turn-elapsed-tps">
+                  <div className="leading-4 text-ink-2">
+                    {turn.durationComplete === false
+                      ? (turn.durationMs && turn.durationMs > 0 ? text.partialDuration(duration(turn.durationMs)) : "—")
+                      : duration(turn.durationMs)}
+                  </div>
+                  <div className="text-[11px] leading-4 text-ink-3" data-testid="turn-tps">
+                    {tokensPerSecond(tps)}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

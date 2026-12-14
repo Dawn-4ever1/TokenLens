@@ -324,11 +324,17 @@ async fn filters_narrow_every_figure() {
             .await;
     assert_eq!(s["totalTokens"], 500);
     assert_eq!(s["precision"], "estimated");
+    assert!(s["byModel"][0].get("outputTps").is_none());
     assert_eq!(s["costUsd"], Value::Null);
     let path = format!("/api/dashboard/summary?devices={}", w.b.id);
     let (_, s) = w.h.get(&path, Some(&w.a.read)).await;
     assert_eq!(s["totalTokens"], 1000);
     assert_eq!(s["precision"], "measured");
+    assert_eq!(model(&s, "m1")["outputTps"], 0.0);
+    let (_, s) =
+        w.h.get("/api/dashboard/summary?deviceScope=other", Some(&w.b.read))
+            .await;
+    assert_eq!(model(&s, "m1")["outputTps"], 5.5);
     let (_, s) =
         w.h.get(
             "/api/dashboard/summary?models=m1,m2&clients=codex",
@@ -677,6 +683,7 @@ async fn session_list_uses_latest_event_title_not_lexicographic_maximum() {
             .await;
     assert_eq!(detail["session"]["title"], "A latest title");
     assert_eq!(detail["session"]["totalTokens"], 45);
+    assert!(detail.get("subagentCostShare").is_none());
 }
 #[tokio::test]
 async fn session_detail_lists_turns_without_content() {
@@ -703,11 +710,13 @@ async fn session_detail_lists_turns_without_content() {
     );
     assert_eq!(turns[0]["models"], json!(["m1", "m2"]));
     assert_eq!(turns[0]["durationMs"], 2000);
+    assert_eq!(turns[0]["durationComplete"], true);
     assert_eq!(turns[0]["isSubagent"], false);
     assert_eq!(turns[1]["isSubagent"], true);
     assert_eq!(turns[1]["subagentSessionId"], "s1-sub");
     assert_eq!(d["subagents"][0]["sessionId"], "s1-sub");
     assert_eq!(d["truncated"], false);
+    assert!(d.get("subagentCostShare").is_none()); // Unpriced root event.
     let text = d.to_string();
     for forbidden in ["prompt", "content", "title", "path"] {
         assert!(!text.contains(forbidden), "{forbidden}");
@@ -728,6 +737,296 @@ async fn session_detail_lists_turns_without_content() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn session_detail_tracks_duration_completeness_per_turn_and_stream() {
+    let h = Harness::start().await;
+    let device = h.pair().await;
+    let samples = [
+        ("root", true, Some(900)),
+        ("complete-child", true, Some(100)),
+        ("incomplete-child", true, None),
+        ("root", false, None),
+        ("complete-child", false, Some(200)),
+        ("incomplete-child", false, Some(400)),
+        ("root", true, Some(0)),
+        ("root", true, None),
+        ("root", false, None),
+        ("root", true, Some(300)),
+        ("root", false, Some(100)), // Replaced with a negative duration below.
+        ("root", true, Some(100)),  // Replaced to force overflow below.
+        ("root", false, Some(1)),
+        ("root", true, Some(500)),
+    ];
+    let events = samples
+        .into_iter()
+        .enumerate()
+        .map(|(i, (session, turn, duration))| {
+            let mut sample = event(
+                &format!("duration-{i}"),
+                "codex",
+                session,
+                (session != "root").then_some("root"),
+                "m1",
+                &format!("2027-01-15T03:{i:02}:00Z"),
+                [10, 2, 0],
+                None,
+                "measured",
+                turn,
+            );
+            if let Some(duration) = duration {
+                sample["durationMs"] = json!(duration);
+            } else {
+                sample.as_object_mut().unwrap().remove("durationMs");
+            }
+            sample
+        })
+        .collect();
+    let (status, body) = h
+        .ingest(
+            &device.ingest,
+            &envelope(&device.id, "durations", "g1", events),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Seed values outside the ingest limits into the fixture's temporary database.
+    let conn = h.side_db();
+    for (seed, duration) in [("duration-10", -1), ("duration-11", i64::MAX)] {
+        assert_eq!(
+            conn.execute(
+                "UPDATE usage_events SET duration_ms = ?1 WHERE event_key = ?2",
+                rusqlite::params![duration, secrets::sha256_hex(seed)],
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    let key = tokenlens_server::dashboard::session_key(&device.id, "codex", "root");
+    let (status, detail) = h
+        .get(
+            &format!("/api/dashboard/sessions/{key}"),
+            Some(&device.read),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let (status, summary) = h.get("/api/dashboard/summary", Some(&device.read)).await;
+    assert_eq!(status, StatusCode::OK);
+    // Child: 4 / 0.3s plus root: 2 / 0.5s. Overflow and negative durations excluded.
+    assert_eq!(model(&summary, "m1")["outputTps"], 7.5);
+    let turns = detail["turns"].as_array().unwrap();
+    let expected = [
+        (None, Some(900), false),
+        (Some("complete-child"), Some(300), true),
+        (Some("incomplete-child"), Some(400), false),
+        (None, Some(0), false),
+        (None, None, false),
+        (None, Some(299), false),
+        (None, Some(i64::MAX), false),
+        (None, Some(500), true),
+    ];
+    assert_eq!(turns.len(), expected.len());
+    for (turn, (subagent, duration, complete)) in turns.iter().zip(expected) {
+        assert_eq!(turn["subagentSessionId"].as_str(), subagent, "{turn}");
+        assert_eq!(
+            turn.get("durationMs"),
+            duration.map(|ms| json!(ms)).as_ref(),
+            "{turn}"
+        );
+        assert_eq!(turn["durationComplete"], complete, "{turn}");
+    }
+}
+
+fn model<'a>(summary: &'a Value, key: &str) -> &'a Value {
+    summary["byModel"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == key)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn model_speed_uses_measured_whole_turns_but_only_selected_model_events() {
+    let h = Harness::start().await;
+    let a = h.pair().await;
+    let project = "a".repeat(64);
+    // The first turn crosses Shanghai midnight. The unselected second event
+    // must disqualify its first event, even when only the first day is shown.
+    let samples = [
+        ("root", true, "m1", 900, Some(1000), "measured"),
+        ("root", false, "m2", 901, None, "measured"),
+        ("root", true, "m1", 100, Some(2000), "measured"),
+        ("child", true, "m1", 120, Some(2000), "measured"),
+        ("root", false, "m2", 20, Some(4000), "measured"),
+        ("root", true, "m1", 200, Some(8000), "measured"),
+        ("root", true, "m1", 700, Some(1000), "measured"),
+        ("root", false, "m2", 50, Some(500), "unknown"),
+        ("child", true, "m2", 500, Some(0), "measured"),
+        ("root", true, "zero", 0, Some(100), "measured"),
+        ("root", true, "unknown", 120, Some(100), "unknown"),
+    ];
+    let events = samples
+        .into_iter()
+        .enumerate()
+        .map(|(i, (sid, start, id, output, ms, precision))| {
+            let mut e = event(
+                &format!("speed-{i}"),
+                "codex",
+                sid,
+                (sid == "child").then_some("root"),
+                id,
+                "2027-01-14T15:59:00Z",
+                [1000, output, 10_000],
+                Some(0.25),
+                precision,
+                start,
+            );
+            e["ts"] = json!(utc("2027-01-14T15:59:00Z") + i as i64 * 60_000);
+            e["reasoning"] = json!(20);
+            if id == "m1" && sid == "root" {
+                e["projectHash"] = json!(project);
+                e["projectLabel"] = json!("Example");
+            }
+            if let Some(ms) = ms {
+                e["durationMs"] = json!(ms)
+            } else {
+                e.as_object_mut().unwrap().remove("durationMs");
+            }
+            e
+        })
+        .collect();
+    let (status, body) = h
+        .ingest(&a.ingest, &envelope(&a.id, "speed", "g1", events))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for query in [
+        "",
+        "?clients=codex&deviceScope=current",
+        "?from=2027-01-15",
+        "?models=m1,m2",
+    ] {
+        let (status, s) = h
+            .get(&format!("/api/dashboard/summary{query}"), Some(&a.read))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{s}");
+        assert_eq!(model(&s, "m1")["outputTps"], 35.0, "{query}"); // (100 + 200 + 120) / (2 + 8 + 2)
+        assert_eq!(model(&s, "m2")["outputTps"], 5.0, "{query}");
+        assert!(s["byClient"][0].get("outputTps").is_none());
+        if query.is_empty() {
+            assert_eq!(model(&s, "m1")["outputTokens"], 2020);
+            assert_eq!(model(&s, "zero")["outputTps"], 0.0);
+            assert!(model(&s, "unknown").get("outputTps").is_none());
+        }
+    }
+    let (_, s) = h
+        .get(
+            "/api/dashboard/summary?to=2027-01-14&models=m1",
+            Some(&a.read),
+        )
+        .await;
+    assert_eq!(model(&s, "m1")["outputTokens"], 900);
+    assert!(model(&s, "m1").get("outputTps").is_none());
+    let (_, s) = h
+        .get(
+            &format!("/api/dashboard/summary?projects={project}&models=m1&from=2027-01-15"),
+            Some(&a.read),
+        )
+        .await;
+    assert_eq!(model(&s, "m1")["outputTps"], 30.0);
+    let (_, s) = h
+        .get(
+            "/api/dashboard/summary?projects=__none__&models=m2",
+            Some(&a.read),
+        )
+        .await;
+    assert_eq!(model(&s, "m2")["outputTps"], 5.0);
+}
+
+#[tokio::test]
+async fn subagent_share_needs_a_positive_fully_priced_session_before_rounding() {
+    let h = Harness::start().await;
+    let a = h.pair().await;
+    let events = ["root", "child-a", "child-b"]
+        .into_iter()
+        .map(|sid| {
+            event(
+                sid,
+                "codex",
+                sid,
+                (sid != "root").then_some("root"),
+                "m1",
+                "2027-01-15T03:00:00Z",
+                [10, 2, 0],
+                Some(0.0000004),
+                "measured",
+                true,
+            )
+        })
+        .collect();
+    let (status, body) = h
+        .ingest(&a.ingest, &envelope(&a.id, "share", "g1", events))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let key = tokenlens_server::dashboard::session_key(&a.id, "codex", "root");
+    let path = format!("/api/dashboard/sessions/{key}");
+    let (status, d) = h.get(&path, Some(&a.read)).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["subagents"][0]["costUsd"], 0.0);
+    assert!((d["subagentCostShare"].as_f64().unwrap() - 2.0 / 3.0).abs() < 1e-9);
+    let db = h.side_db();
+    for (sql, expected) in [
+        (
+            "UPDATE usage_events SET price_status='partial' WHERE session_id='root'",
+            None,
+        ),
+        (
+            "UPDATE usage_events SET price_status='reported',cost_usd=0",
+            None,
+        ),
+        (
+            "UPDATE usage_events SET cost_usd=1 WHERE session_id='root'",
+            Some(0.0),
+        ),
+        (
+            "UPDATE usage_events SET credits=1 WHERE session_id='child-a'",
+            None,
+        ),
+        (
+            "UPDATE usage_events SET credits=NULL, cost_usd=NULL WHERE session_id='child-a'",
+            None,
+        ),
+    ] {
+        db.execute(sql, []).unwrap();
+        let (status, d) = h.get(&path, Some(&a.read)).await;
+        assert_eq!(status, StatusCode::OK, "{d}");
+        assert_eq!(
+            d.get("subagentCostShare"),
+            expected.map(|fraction| json!(fraction)).as_ref(),
+            "{sql}"
+        );
+    }
+
+    // Make every event priced again, then exceed the turn limit.
+    db.execute("UPDATE usage_events SET cost_usd=1", [])
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < ?1)
+         INSERT INTO usage_events (tenant_id,device_id,event_key,client,session_id,model_id,ts,
+             input,output,cache_read,cache_write,reasoning,cost_usd,cost_source,precision,
+             collector_version,tokscale_rev,scan_generation,ingested_at,updated_at,is_turn_start,duration_ms)
+         SELECT tenant_id,device_id,printf('%064x',i),client,session_id,model_id,ts+i,
+                input,output,cache_read,cache_write,reasoning,cost_usd,cost_source,precision,
+                collector_version,tokscale_rev,scan_generation,ingested_at,updated_at,1,100
+         FROM usage_events, ids WHERE session_id='root'",
+        [tokenlens_server::dashboard::MAX_TURNS],
+    ).unwrap();
+    let (status, d) = h.get(&path, Some(&a.read)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(d["truncated"], true);
+    assert!(d.get("subagentCostShare").is_none());
 }
 
 #[tokio::test]
@@ -1026,6 +1325,9 @@ async fn a_re_paired_computer_counts_each_event_once() {
     };
     let (_, s) = w.h.get("/api/dashboard/summary", Some(&w.a.read)).await;
     assert_eq!(s["totalTokens"], 2098 + 7);
+    // Two root models, an m1 child, and two zero-output m1 turns. The old
+    // device's re-uploaded m1 turn contributes no additional time.
+    assert_eq!(model(&s, "m1")["outputTps"], 11.0 / 4.0);
     assert_eq!(s["messageCount"], 7);
     assert_eq!(
         by_device(&s),
@@ -1043,6 +1345,9 @@ async fn a_re_paired_computer_counts_each_event_once() {
     assert_eq!(status, StatusCode::OK);
     let (_, s) = w.h.get("/api/dashboard/summary", Some(&w.a.read)).await;
     assert_eq!(s["totalTokens"], 2098 + 7);
+    // Two root models, an m1 child, and two zero-output m1 turns. The old
+    // device's re-uploaded m1 turn contributes no additional time.
+    assert_eq!(model(&s, "m1")["outputTps"], 11.0 / 4.0);
     assert_eq!(
         by_device(&s),
         [(w.a.id.clone(), 1105), (c.id.clone(), 1000)]

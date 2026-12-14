@@ -28,7 +28,8 @@
 
 - **Token anatomy, separated** — Input, output, cache read, cache write, and reasoning tokens are broken out apart, because cache reads often make up 90%+ of raw totals and are not what you pay for.
 - **API-equivalent cost reference** — Estimated daily from the public LiteLLM, OpenRouter, and `models.dev` price catalogs. Clearly marked as a reference (*not your bill*: subscriptions, team plans, and relays can differ substantially; Qoder preserves original credits).
-- **Subscription quotas at a glance** — A Quota page shows the 5-hour and weekly limits that Codex and Claude Code already record on this computer, with reset countdowns and a warning color from 80%. Read locally on demand: no network request, no credentials, nothing uploaded.
+- **Output speed and session usage** — Compare average output speed by model and see each turn’s elapsed time and tokens per second. Timings can include waiting and tool calls. Only fully timed, measured turns count. Session details also show subagents’ shares of tokens and cost and flag sharp drops in cache reads paired with spikes in writes.
+- **Subscription quotas at a glance** — Check Codex and Claude Code quotas, reset countdowns, and usage pace. When enough data is available, an estimate based on average use this period shows whether your quota may last until reset. Read locally on demand, without network requests, credentials, or uploads.
 - **Optional desktop pet** — Choose a character from the Pet page. Active days, sessions, and token usage unlock five growth stages. Click the pet to see it react.
 - Interface in English or Simplified Chinese, switchable in Settings.
 - **Light in the background** — A native Tauri 2 tray app on Windows and macOS that reads agent logs only when files change and destroys its WebView on close. On macOS, it can optionally show today's abbreviated total in the menu bar.

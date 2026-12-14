@@ -4,6 +4,58 @@ import type { QuotaWindow } from "./types";
 const HOUR_MINUTES = 60;
 const DAY_MINUTES = 24 * HOUR_MINUTES;
 const WEEK_MINUTES = 7 * DAY_MINUTES;
+const MINUTE_MS = 60_000;
+
+type QuotaPace = "fast" | "onTrack" | "comfortable";
+type QuotaForecast =
+  | { kind: "stale" | "early" | "unused" }
+  | { kind: "untilReset" | "due"; pace: QuotaPace }
+  | { kind: "remaining"; pace: QuotaPace; remainingMs: number };
+
+interface QuotaProgress {
+  elapsed: number;
+  forecast: QuotaForecast | null;
+}
+
+/** Extrapolate the average from window start to the last reading. The marker and
+ * the forecast countdown use wall-clock time, never a projected used percentage. */
+export function quotaProgress(window: QuotaWindow, updatedAt: string | null, now: number): QuotaProgress | null {
+  const reset = Date.parse(window.resetsAt ?? "");
+  const span = (window.minutes ?? 0) * MINUTE_MS;
+  if (!Number.isFinite(reset) || !Number.isFinite(span) || span <= 0 || !Number.isFinite(now)) return null;
+  const start = reset - span;
+  if (now < start || now >= reset) return null;
+
+  const reading = Date.parse(updatedAt ?? "");
+  const elapsed = (now - start) / span;
+  const result = (forecast: QuotaForecast | null) => ({ elapsed, forecast });
+  const used = window.usedPercent / 100;
+  if (!(reading >= start && reading <= now) || !(used >= 0 && used < 1)) return result(null);
+  if (now - reading > Math.min(span / 10, 6 * HOUR_MINUTES * MINUTE_MS)) return result({ kind: "stale" });
+  if (used === 0) return result({ kind: "unused" });
+
+  const observedMs = reading - start;
+  // Avoid projecting a full week from the first few minutes of rounded usage.
+  if (observedMs < span / 20) return result({ kind: "early" });
+  const projected = used / (observedMs / span);
+  const pace = projected > 1 ? "fast" : projected < 0.8 ? "comfortable" : "onTrack";
+  if (projected <= 1) return result({ kind: "untilReset", pace });
+
+  const remainingMs = span / projected - (now - start);
+  if (remainingMs <= 0) return result({ kind: "due", pace });
+  return result({ kind: "remaining", pace, remainingMs });
+}
+
+/** A short, localized duration for a forecast before the next reset. */
+export function forecastDuration(ms: number): string {
+  const minutes = Math.floor(ms / MINUTE_MS);
+  const text = quotaFormatText();
+  if (minutes < 1) return text.underMinute;
+  const days = Math.floor(minutes / DAY_MINUTES);
+  const hours = Math.floor((minutes % DAY_MINUTES) / HOUR_MINUTES);
+  if (days > 0) return text.forecastDays({ days, hours });
+  return text.forecastHours({ hours, minutes: minutes % HOUR_MINUTES });
+}
 
 /** "5 小时", "本周", "本周 · Opus": the names the agents' own /usage screens use. */
 export function windowLabel(window: Pick<QuotaWindow, "minutes" | "scope">): string {

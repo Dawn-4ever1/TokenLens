@@ -13,4 +13,12 @@ export const en = {
   reset: "Reset",
   resetHint: "The window reset after the last reading. Use the tool to update it.",
   resetAt: ({ time }: { time: string }) => <>{"Resets at "}{time}</>,
+  elapsed: (progress: string) => `Window elapsed: ${progress}`,
+  pace: { fast: "Fast", onTrack: "Normal", comfortable: "Plenty left" },
+  untilReset: "Expected to last until reset",
+  remaining: (time: string) => `Estimated time left: ${time}`,
+  due: "May be used up by now; check the latest reading",
+  stale: "Reading is too old to estimate",
+  early: "Too early to estimate",
+  unused: "No usage recorded yet",
 };

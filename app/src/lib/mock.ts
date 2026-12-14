@@ -131,6 +131,32 @@ function rawEvents(): Ev[] {
       }
     }
   }
+  if (params.has("usage-insights")) {
+    const root = "sess-usage-insights";
+    out.push(...[
+      { ago: 4, cr: 8192, cw: 1024, cost: 0.031, sub: false },
+      { ago: 3, cr: 4096, cw: 2048, cost: 0.021, sub: true },
+      { ago: 2, cr: 4096, cw: 2048, cost: 0.032, sub: false },
+    ].map(({ ago, cr, cw, cost, sub }, index): Ev => ({
+      ts: now - ago * 60_000,
+      device: "dev_mock_mbp",
+      client: "claude",
+      model: "claude-sonnet-4-5-20250929",
+      session: sub ? `${root}-worker` : root,
+      root,
+      sub,
+      turnStart: true,
+      input: 256,
+      output: 512,
+      cr,
+      cw,
+      reasoning: 0,
+      cost: sub && params.get("usage-insights") === "unpriced" ? null : cost,
+      credits: null,
+      precision: "measured",
+      title: index === 0 ? (englishFixture ? "Usage insights demo" : "用量洞察示例") : undefined,
+    })));
+  }
   out.sort((a, b) => a.ts - b.ts);
   cache = { events: out, now };
   return out;
@@ -442,10 +468,16 @@ function sessions(q: Q): SessionPage {
   };
 }
 
-function sessionDetail(key: string): SessionDetail {
-  const group = sessionGroups(events()).get(key);
-  if (!group) throw new ApiError("not_found", 404);
-  const turns: SessionTurn[] = [];
+function syntheticTurnDuration(items: Ev[]): number {
+  let totalMs = 0;
+  for (const e of items) {
+    const rate = 24 + ((Math.floor(e.ts / 1000) + e.output * 7) % 55);
+    totalMs += Math.max(1_200, Math.round((e.output * 1000) / rate));
+  }
+  return totalMs;
+}
+
+function turnsByStream(group: Ev[]): Map<string, Ev[][]> {
   const streams = new Map<string, Ev[][]>();
   for (const e of group) {
     let stream = streams.get(e.session);
@@ -453,21 +485,67 @@ function sessionDetail(key: string): SessionDetail {
     if (e.turnStart || stream.length === 0) stream.push([]);
     stream[stream.length - 1]!.push(e);
   }
+  return streams;
+}
+
+function hasPartialSyntheticDuration(mainIndex: number): boolean {
+  return mainIndex > 0 && mainIndex % 6 === 5;
+}
+
+function mockModelOutputTps(items: Ev[]): Map<string, number> {
+  const accum = new Map<string, { output: number; duration: number }>();
+  if (params.has("legacy-insights")) return new Map();
+  for (const group of sessionGroups(items).values()) {
+    for (const stream of turnsByStream(group).values()) {
+      stream.forEach((turn, index) => {
+        const { model, sub } = turn[0]!;
+        if ((!sub && hasPartialSyntheticDuration(index)) || turn.some((e) => e.precision !== "measured")) return;
+        const slot = accum.get(model) ?? { output: 0, duration: 0 };
+        slot.output += turn.reduce((sum, e) => sum + e.output, 0);
+        slot.duration += syntheticTurnDuration(turn);
+        accum.set(model, slot);
+      });
+    }
+  }
+  return new Map([...accum].map(([model, { output, duration }]) => [model, (output * 1000) / duration]));
+}
+
+function sessionDetail(key: string): SessionDetail {
+  const group = sessionGroups(events()).get(key);
+  if (!group) throw new ApiError("not_found", 404);
+  const speedScenario = params.get("session-speed");
+  const turns: SessionTurn[] = [];
+  const streams = turnsByStream(group);
   const all: { events: Ev[]; sub: boolean; session: string }[] = [];
   for (const [session, list] of streams) for (const t of list) all.push({ events: t, sub: t[0]!.sub, session });
   all.sort((a, b) => a.events[0]!.ts - b.events[0]!.ts);
+  let mainIndex = 0;
   all.forEach((t, index) => {
     const first = t.events[0]!.ts;
     const last = t.events[t.events.length - 1]!.ts;
+    const m = measures(t.events);
+    const loggedMs = syntheticTurnDuration(t.events);
+    const currentMainIndex = t.sub ? -1 : mainIndex++;
+    const partialDefault = speedScenario === null && hasPartialSyntheticDuration(currentMainIndex);
+    const durationComplete =
+      speedScenario === "legacy"
+        ? undefined
+        : speedScenario === "incomplete"
+          ? false
+          : !partialDefault;
+    const durationMs = partialDefault
+      ? (t.events.length > 1 ? Math.max(1_000, Math.round(loggedMs * 0.6)) : undefined)
+      : loggedMs;
     turns.push({
       index: index + 1,
       startedAt: iso(first),
       endedAt: iso(last),
-      durationMs: last - first || undefined,
+      durationMs,
+      ...(durationComplete !== undefined ? { durationComplete } : {}),
       models: [...new Set(t.events.map((e) => e.model))],
       isSubagent: t.sub,
       subagentSessionId: t.sub ? t.session : undefined,
-      ...measures(t.events),
+      ...m,
     });
   });
   const subagents: Subagent[] = [...streams.entries()]
@@ -483,7 +561,21 @@ function sessionDetail(key: string): SessionDetail {
         ...measures(flat),
       };
     });
-  return { session: summarize(key, group), turns, subagents, truncated: false, generatedAt: iso(Date.now()) };
+  const session = summarize(key, group);
+  const truncated = speedScenario === "truncated";
+  const cost = session.costUsd;
+  const subagentCostShare = !truncated && !params.has("legacy-insights") && cost !== null && cost > 0
+    && group.every((event) => event.cost !== null)
+    ? group.reduce((sum, event) => sum + (event.sub ? event.cost! : 0), 0) / cost
+    : undefined;
+  return {
+    session,
+    turns,
+    subagents,
+    ...(subagentCostShare === undefined ? {} : { subagentCostShare }),
+    truncated,
+    generatedAt: iso(Date.now()),
+  };
 }
 
 const renamed = new Map<string, string>();
@@ -601,6 +693,7 @@ function dashboard(path: string, q: Q): unknown {
     case "summary": {
       const { items, range } = filtered(q);
       const sessionsCount = sessionGroups(items).size;
+      const modelTps = mockModelOutputTps(items);
       return {
         range,
         ...measures(items),
@@ -608,7 +701,10 @@ function dashboard(path: string, q: Q): unknown {
         turnCount: items.filter((e) => e.turnStart && !e.sub).length,
         activeDays: new Set(items.map((e) => localDate(e.ts))).size,
         byClient: slices(items, "client"),
-        byModel: slices(items, "model"),
+        byModel: slices(items, "model").map((row) => {
+          const outputTps = modelTps.get(row.key);
+          return outputTps === undefined ? row : { ...row, outputTps };
+        }),
         byDevice: slices(items, "device"),
         byProject: slices(items, "project"),
         caveats: caveats(items),
@@ -646,7 +742,7 @@ export function mockQuotas(scenario: string | null, now = Date.now()): Quotas {
         status: "ok",
         windows: [
           { minutes: 300, scope: null, usedPercent: alert ? 100 : 34, resetsAt: at(scenario === "reset" ? -20 * 60_000 : 2 * hour + 25 * 60_000) },
-          { minutes: 10080, scope: null, usedPercent: alert ? 91 : 23, resetsAt: at(5 * 24 * hour + 20 * hour) },
+          { minutes: 10080, scope: null, usedPercent: alert ? 91 : 23, resetsAt: at(5 * 24 * hour + 8 * hour) },
           { minutes: 10080, scope: "Fable", usedPercent: alert ? 64 : 12, resetsAt: at(5 * 24 * hour + 20 * hour) },
         ],
       },

@@ -941,3 +941,18 @@ async fn backups_restore_every_tenant_apart() {
     }
     assert!(db::restore_from(&broken, &dir.path().join("other.sqlite")).is_err());
 }
+
+#[tokio::test]
+async fn same_model_and_session_do_not_share_speed_between_tenants() {
+    let t = tenants().await;
+    let mut extra = event("speed-extra", "codex", "s1", "2027-01-15T03:00:00Z", 5);
+    extra["output"] = json!(90);
+    upload(&t.h, &t.a, "speed", vec![extra]).await;
+    for (query, expected) in [("", 30.0), ("?models=m1&from=2027-01-15", 45.0)] {
+        let path = format!("/api/dashboard/summary{query}");
+        let a = read(&t.h, &path, &t.a.read).await;
+        let b = read(&t.h, &path, &t.b.read).await;
+        assert_eq!(a["byModel"][0]["outputTps"], expected);
+        assert_eq!(b["byModel"][0]["outputTps"], 0.0);
+    }
+}

@@ -6,9 +6,9 @@ import { Badge, Button, Card, EmptyState, Skeleton, Tip, cn } from "@/components
 import { app } from "@/lib/api";
 import { useData } from "@/lib/data";
 import { useSettings } from "@/lib/settings";
-import { dateTime, relativeTime } from "@/lib/format";
+import { dateTime, percent, relativeTime } from "@/lib/format";
 import { clientLabel } from "@/lib/labels";
-import { hasReset, quotaTone, resetCountdown, usedText, windowLabel, type QuotaTone } from "@/lib/quota";
+import { forecastDuration, hasReset, quotaProgress, quotaTone, resetCountdown, usedText, windowLabel, type QuotaTone } from "@/lib/quota";
 import type { QuotaWindow, Quotas, SubscriptionQuota } from "@/lib/types";
 
 /** The agents update their records as they are used; a minute is often enough. */
@@ -74,7 +74,8 @@ const TEXT: Record<QuotaTone, string> = {
 
 export function Quota() {
   const { quotas, failed, reload } = useQuotas();
-  const now = useNow(30_000);
+  // A newly fetched reading can arrive between countdown ticks.
+  const now = Math.max(useNow(30_000), Date.now());
   return (
     <div className="space-y-[var(--stack-space)]" data-testid="quota-page">
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
@@ -140,7 +141,7 @@ function SubscriptionCard({ subscription, now }: { subscription: SubscriptionQuo
       ) : (
         <ul className="space-y-5 pt-1">
           {subscription.windows.map((limit, index) => (
-            <QuotaRow key={`${limit.minutes}-${limit.scope}-${index}`} name={name} limit={limit} now={now} />
+            <QuotaRow key={`${limit.minutes}-${limit.scope}-${index}`} name={name} limit={limit} updatedAt={subscription.updatedAt} now={now} />
           ))}
         </ul>
       )}
@@ -148,12 +149,15 @@ function SubscriptionCard({ subscription, now }: { subscription: SubscriptionQuo
   );
 }
 
-function QuotaRow({ name, limit, now }: { name: string; limit: QuotaWindow; now: number }) {
+function QuotaRow({ name, limit, updatedAt, now }: { name: string; limit: QuotaWindow; updatedAt: string | null; now: number }) {
+  const text = quotaText();
   const label = windowLabel(limit);
   const renewed = hasReset(limit, now);
   const used = renewed ? 0 : Math.min(100, Math.max(0, limit.usedPercent));
   const tone = renewed ? "normal" : quotaTone(used);
   const countdown = renewed ? null : resetCountdown(limit.resetsAt, now);
+  const progress = quotaProgress(limit, updatedAt, now);
+  const forecast = progress?.forecast;
   return (
     <li className="min-w-0">
       <div className="flex min-w-0 items-baseline justify-between gap-3">
@@ -167,14 +171,33 @@ function QuotaRow({ name, limit, now }: { name: string; limit: QuotaWindow; now:
         aria-valuemax={100}
         aria-valuenow={Math.round(used)}
         data-tone={tone}
-        className="mt-2 h-2 w-full overflow-hidden rounded-[var(--radius-small)] bg-surface-2"
+        className="relative mt-2 h-2 w-full rounded-[var(--radius-small)] bg-surface-2"
       >
         <div className="h-full rounded-[var(--radius-small)]" style={{ width: `${used}%`, background: BAR[tone] }} />
+        {progress && (
+          <span
+            aria-hidden="true"
+            data-testid="quota-time-marker"
+            className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-ink ring-1 ring-surface"
+            style={{ left: `${progress.elapsed * 100}%` }}
+          />
+        )}
       </div>
       <div className="mt-1.5 flex min-w-0 flex-wrap justify-between gap-x-3 text-[11px] text-ink-3">
         <span>{renewed ? quotaText().resetHint : countdown ?? ""}</span>
         {!renewed && limit.resetsAt && <span className="num">{quotaText().resetAt({ time: dateTime(limit.resetsAt) })}</span>}
       </div>
+      {progress && (
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px] text-ink-3">
+          <span className="num">{text.elapsed(percent(progress.elapsed, 0))}</span>
+          {forecast && (
+            <span className="text-ink-2" data-testid="quota-forecast">
+              {"pace" in forecast && <><strong className="font-medium">{text.pace[forecast.pace]}</strong>{" · "}</>}
+              {forecast.kind === "remaining" ? text.remaining(forecastDuration(forecast.remainingMs)) : text[forecast.kind]}
+            </span>
+          )}
+        </div>
+      )}
     </li>
   );
 }

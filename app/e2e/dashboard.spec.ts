@@ -609,6 +609,68 @@ test("a Qoder session keeps credits without a precision badge", async ({ page })
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
   await expect(drawer.getByText(/^(估算|含估算|未核查)$/)).toHaveCount(0);
   await expect(drawer.getByText(/Qoder credits/)).toBeVisible();
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-median-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("没有实测的输出量");
+  for (const cell of await drawer.getByTestId("turn-tps").all()) {
+    await expect(cell).toHaveText("—");
+  }
+});
+
+test("session drawer shows main-session speed summary, per-turn TPS, and safe fallbacks", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const errors = await open(page, { view: "sessions" });
+  await settle(page, "会话");
+  const measuredRow = page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first();
+  await measuredRow.click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator(".skeleton")).toHaveCount(0);
+
+  const summary = drawer.getByTestId("session-speed-summary");
+  await expect(summary).toBeVisible();
+  await expect(summary.getByTestId("speed-output-tps")).toContainText(/tok\/s$/);
+  await expect(summary.getByTestId("speed-median-duration")).not.toContainText("—");
+  await expect(summary.getByTestId("speed-countable-turns")).toContainText(/[1-9]\d*\/[1-9]\d*/);
+  await expect(summary.getByTestId("speed-note")).toContainText("工具调用和等待");
+  await expect(drawer.locator("th").filter({ hasText: "耗时 / TPS" })).toBeVisible();
+  await expect(drawer.getByTestId("turn-tps").first()).toContainText(/tok\/s$/);
+  await page.keyboard.press("Escape");
+
+  // Legacy servers without durationComplete never guess speed from timestamps.
+  await page.evaluate(() => sessionStorage.clear());
+  await open(page, { view: "sessions", query: "?session-speed=legacy" });
+  await settle(page, "会话");
+  await page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first().click();
+  await expect(drawer.locator(".skeleton")).toHaveCount(0);
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-median-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("每轮耗时是否完整");
+  await expect(drawer.getByTestId("turn-tps").first()).toHaveText("—");
+  await page.keyboard.press("Escape");
+
+  // Truncated session details omit speed rather than reporting partial numbers.
+  await page.evaluate(() => sessionStorage.clear());
+  await open(page, { view: "sessions", query: "?session-speed=truncated" });
+  await settle(page, "会话");
+  await page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first().click();
+  await expect(drawer.locator(".skeleton")).toHaveCount(0);
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-countable-turns")).toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("已截断");
+  await expect(drawer.getByTestId("turn-tps").first()).toHaveText("—");
+  await page.keyboard.press("Escape");
+
+  // Narrow viewport keeps the speed summary wrapped cleanly without horizontal overflow.
+  await page.evaluate(() => sessionStorage.clear());
+  await page.setViewportSize({ width: 420, height: 900 });
+  await open(page, { view: "sessions" });
+  await settle(page, "会话");
+  await page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first().click();
+  await expect(drawer.locator(".skeleton")).toHaveCount(0);
+  const summaryOverflow = await drawer.getByTestId("session-speed-summary").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(summaryOverflow).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
 });
 
 test("offline state explains the problem without crashing", async ({ page }) => {

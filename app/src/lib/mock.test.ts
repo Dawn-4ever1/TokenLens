@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AppStatus, Breakdown, Devices, FilterOptions, SessionPage, Summary, Timeseries } from "./types";
+import type { AppStatus, Breakdown, Devices, FilterOptions, SessionDetail, SessionPage, Summary, Timeseries } from "./types";
 
 vi.hoisted(() => {
   history.replaceState(null, "", "/?server");
@@ -37,6 +37,12 @@ describe("mock backend keeps the API invariants", () => {
       expect(s.cacheReadTokens).toBeLessThanOrEqual(s.totalTokens);
       expect(s.startedAt <= s.lastUsedAt).toBe(true);
     }
+    const measured = page.sessions.find((s) => s.precision === "measured");
+    expect(measured).toBeDefined();
+    const detail = await get<SessionDetail>(`sessions/${measured!.sessionKey}`);
+    expect(detail.turns.length).toBeGreaterThan(0);
+    expect(detail.turns.every((t) => typeof t.durationComplete === "boolean")).toBe(true);
+    expect(detail.turns.some((t) => !t.isSubagent && t.durationComplete === true && (t.durationMs ?? 0) > 0)).toBe(true);
   });
 
   it("device scopes include, exclude and combine with other filters", async () => {

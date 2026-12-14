@@ -549,6 +549,9 @@ pub struct Point {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Slice {
+    /// Only on summary.byModel, and only with usable measured samples.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tps: Option<f64>,
     pub key: String,
     pub label: String,
     #[serde(flatten)]
@@ -622,6 +625,7 @@ fn slices(
     Ok(rows
         .into_iter()
         .map(|(key, label, totals)| Slice {
+            output_tps: None,
             label: match dimension {
                 Dimension::Device => names.get(&key).cloned().unwrap_or_else(|| key.clone()),
                 Dimension::Project => project_label(&key, label),
@@ -846,6 +850,117 @@ pub struct Summary {
     pub generated_at: String,
 }
 
+/// One stream at a time, in the same order as session_detail. Validate the
+/// entire turn before attributing just the selected events to their models.
+#[derive(Default)]
+struct SpeedTurn {
+    timing: TurnTiming,
+    invalid: bool,
+    selected: HashMap<String, SpeedSample>,
+}
+
+#[derive(Default)]
+struct SpeedSample {
+    output: i128,
+    millis: i128,
+}
+
+impl SpeedTurn {
+    fn finish(&mut self, speeds: &mut HashMap<String, SpeedSample>) {
+        if !self.invalid && !self.timing.incomplete {
+            for (model, sample) in self.selected.drain() {
+                let total = speeds.entry(model).or_default();
+                total.output += sample.output;
+                total.millis += sample.millis;
+            }
+        } else {
+            self.selected.clear();
+        }
+        self.timing = TurnTiming::default();
+        self.invalid = false;
+    }
+}
+
+fn model_speeds(
+    conn: &Connection,
+    scope: &Scope,
+    filters: &Filters,
+    tenant_id: &str,
+    models: &mut [Slice],
+) -> QueryResult<()> {
+    if models.is_empty() {
+        return Ok(());
+    }
+    // Device and client filters keep streams intact. The other filters may
+    // hide a missing timing or a turn start, even across a midnight boundary.
+    // Resolve only streams with a hit, using the device/client/session index.
+    let whole_streams = filters.from.is_none()
+        && filters.to.is_none()
+        && filters.models.is_empty()
+        && filters.projects.is_empty();
+    let columns = "device_id, client, session_id, parent_session_id, is_turn_start,
+                   precision = 'measured', duration_ms, model_id, output";
+    let order = "ORDER BY device_id, client, session_id, parent_session_id, ts, event_key";
+    let mut params = scope.values.clone();
+    let sql = if whole_streams {
+        format!(
+            "SELECT {columns}, 1 FROM counted_events {} {order}",
+            scope.clause
+        )
+    } else {
+        let selected = scope.clause.trim_start_matches("WHERE ");
+        params.extend_from_slice(&scope.values);
+        params.push(SqlValue::Text(tenant_id.to_owned()));
+        format!(
+            "WITH streams(dev, tool, sid) AS (
+               SELECT DISTINCT device_id, client, session_id FROM counted_events {}
+             )
+             SELECT {columns}, ({selected})
+             FROM streams CROSS JOIN counted_events
+             WHERE tenant_id = ? AND device_id = dev AND client = tool AND session_id = sid
+             {order}",
+            scope.clause
+        )
+    };
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(&params))?;
+    let mut speeds = HashMap::new();
+    let mut previous = None;
+    let mut turn = SpeedTurn::default();
+    while let Some(row) = rows.next()? {
+        let stream = (
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        );
+        if previous.as_ref() != Some(&stream) || row.get::<_, bool>(4)? {
+            turn.finish(&mut speeds);
+            previous = Some(stream);
+        }
+        let duration = row.get::<_, Option<i64>>(6)?;
+        turn.timing.add(duration);
+        let output = row.get::<_, i64>(8)?;
+        turn.invalid |= !row.get::<_, bool>(5)? || output < 0;
+        if let Some(ms) = duration
+            && !turn.invalid
+            && !turn.timing.incomplete
+            && row.get::<_, Option<bool>>(9)? == Some(true)
+        {
+            let sample = turn.selected.entry(row.get(7)?).or_default();
+            sample.output += i128::from(output);
+            sample.millis += i128::from(ms);
+        }
+    }
+    turn.finish(&mut speeds);
+    for model in models {
+        if let Some(sample) = speeds.get(&model.key) {
+            model.output_tps = Some(sample.output as f64 * 1000.0 / sample.millis as f64);
+        }
+    }
+    Ok(())
+}
+
 pub fn summary(
     conn: &Connection,
     tz: Tz,
@@ -884,6 +999,10 @@ pub fn summary(
         })
         .collect::<Vec<_>>();
     caveats.extend(device_caveats(&devices));
+    let mut by_model = slices(conn, &scope, Dimension::Model, &names)?;
+    if overall.measured > 0 {
+        model_speeds(conn, &scope, filters, tenant_id, &mut by_model)?;
+    }
     Ok(Summary {
         range: scope.out(tz),
         measures: overall.measures(),
@@ -891,7 +1010,7 @@ pub fn summary(
         turn_count,
         active_days,
         by_client: slices(conn, &scope, Dimension::Client, &names)?,
-        by_model: slices(conn, &scope, Dimension::Model, &names)?,
+        by_model,
         by_device: slices(conn, &scope, Dimension::Device, &names)?,
         by_project: slices(conn, &scope, Dimension::Project, &names)?,
         caveats,
@@ -1506,6 +1625,8 @@ pub struct SessionTurn {
     pub ended_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// Every event has a positive duration and their sum fits in `i64`.
+    pub duration_complete: bool,
     pub models: Vec<String>,
     pub is_subagent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1529,6 +1650,9 @@ pub struct Subagent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDetail {
+    /// Fraction of the full API-equivalent cost, before per-row rounding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_cost_share: Option<f64>,
     pub session: SessionSummary,
     pub turns: Vec<SessionTurn>,
     pub subagents: Vec<Subagent>,
@@ -1585,10 +1709,28 @@ fn event_totals(row: &Row<'_>) -> rusqlite::Result<Totals> {
     })
 }
 
+#[derive(Default)]
+struct TurnTiming {
+    duration: Option<i64>,
+    incomplete: bool,
+}
+
+impl TurnTiming {
+    fn add(&mut self, duration: Option<i64>) {
+        if let Some(ms) = duration {
+            let accumulated = self.duration.unwrap_or(0);
+            self.incomplete |= ms <= 0 || accumulated.checked_add(ms).is_none();
+            self.duration = Some(accumulated.saturating_add(ms));
+        } else {
+            self.incomplete = true;
+        }
+    }
+}
+
 struct TurnAcc {
     started: i64,
     ended: i64,
-    duration: Option<i64>,
+    timing: TurnTiming,
     models: BTreeSet<String>,
     subagent: Option<String>,
     totals: Totals,
@@ -1673,7 +1815,7 @@ pub fn session_detail(
                 turns.push(TurnAcc {
                     started: event.ts,
                     ended: event.ts,
-                    duration: None,
+                    timing: TurnTiming::default(),
                     models: BTreeSet::new(),
                     subagent: stream.clone(),
                     totals: Totals::default(),
@@ -1697,9 +1839,7 @@ pub fn session_detail(
             turn.ended = event.ts;
             turn.models.insert(event.model.clone());
             turn.totals.add(&event.totals);
-            if let Some(duration) = event.duration_ms {
-                turn.duration = Some(turn.duration.unwrap_or(0).saturating_add(duration));
-            }
+            turn.timing.add(event.duration_ms);
         }
         if let Some(id) = &stream {
             let entry = subagents
@@ -1731,7 +1871,24 @@ pub fn session_detail(
         subagent_count: i64::try_from(subagents.len()).unwrap_or(i64::MAX),
         measures: overall.measures(),
     };
+    // A partial price may still carry a dollar amount. Credits do not
+    // provide a comparable USD denominator either.
+    let subagent_cost_share = (!truncated
+        && !subagents.is_empty()
+        && overall.partial == 0
+        && overall.priced == overall.events
+        && overall.credits.is_none()
+        && overall.cost.is_finite()
+        && overall.cost > 0.0)
+        .then(|| {
+            let cost: f64 = subagents
+                .values()
+                .map(|(_, _, _, _, totals)| totals.cost)
+                .sum();
+            (cost / overall.cost).clamp(0.0, 1.0)
+        });
     Ok(Some(SessionDetail {
+        subagent_cost_share,
         session,
         turns: turns
             .into_iter()
@@ -1740,7 +1897,8 @@ pub fn session_detail(
                 index: position + 1,
                 started_at: iso(turn.started).unwrap_or_default(),
                 ended_at: iso(turn.ended).unwrap_or_default(),
-                duration_ms: turn.duration,
+                duration_ms: turn.timing.duration,
+                duration_complete: !turn.timing.incomplete,
                 models: turn.models.into_iter().collect(),
                 is_subagent: turn.subagent.is_some(),
                 subagent_session_id: turn.subagent,
@@ -2004,6 +2162,7 @@ pub fn devices(
                 by_client: by_client
                     .into_iter()
                     .map(|(client, totals)| Slice {
+                        output_tps: None,
                         label: client.clone(),
                         key: client,
                         measures: totals.measures(),

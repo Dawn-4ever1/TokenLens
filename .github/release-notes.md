@@ -2,15 +2,15 @@
 
 ## 本版变化
 
-- Windows 上的应用图标放大，和其他应用一样大
-- 托盘和任务栏图标也一起变大
-- 安装程序里的图标也一起变大
+- 总览可看各模型平均输出速度，会话里可看每轮耗时和 TPS
+- 额度页显示消耗节奏，预估能否用到重置
+- 会话详情显示子代理用量和费用占比，标出缓存读写突变
 
 ## What's new
 
-- The Windows app icon is now full size, like other apps
-- The tray and taskbar icons are larger too
-- The installer icon is larger too
+- See average output speed by model, plus elapsed time and tokens per second for each turn.
+- Check your quota pace and see whether your remaining allowance may last until reset.
+- See subagents’ shares of session tokens and cost, and spot sharp changes in cache reads and writes.
 
 ## 下载
 
@@ -23,7 +23,7 @@
 
 ## 自建服务器升级
 
-自建用户可以直接更新桌面应用，原有设置、配对和历史记录都会保留。
+自建用户可直接更新桌面应用，原有设置、配对和历史记录都会保留。要在云端看板查看输出速度和子代理费用占比，请同时升级服务端。本版沿用原数据库结构。
 
 ## 第一次打开
 
