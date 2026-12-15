@@ -954,5 +954,10 @@ async fn same_model_and_session_do_not_share_speed_between_tenants() {
         let b = read(&t.h, &path, &t.b.read).await;
         assert_eq!(a["byModel"][0]["outputTps"], expected);
         assert_eq!(b["byModel"][0]["outputTps"], 0.0);
+        let list = format!("/api/dashboard/sessions{query}");
+        let a = read(&t.h, &list, &t.a.read).await;
+        let b = read(&t.h, &list, &t.b.read).await;
+        assert_eq!(a["sessions"][0]["outputTps"], 30.0);
+        assert_eq!(b["sessions"][0]["outputTps"], 0.0);
     }
 }

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { summarizeSessionSpeed } from "./speed";
+import { todayIn } from "./range";
 import type { AppStatus, Breakdown, Devices, FilterOptions, SessionDetail, SessionPage, Summary, Timeseries } from "./types";
 
 vi.hoisted(() => {
@@ -43,6 +45,30 @@ describe("mock backend keeps the API invariants", () => {
     expect(detail.turns.length).toBeGreaterThan(0);
     expect(detail.turns.every((t) => typeof t.durationComplete === "boolean")).toBe(true);
     expect(detail.turns.some((t) => !t.isSubagent && t.durationComplete === true && (t.durationMs ?? 0) > 0)).toBe(true);
+    const detailSpeed = summarizeSessionSpeed(detail).outputTps;
+    expect(detailSpeed).not.toBeNull();
+    expect(measured!.outputTps).toBeCloseTo(detailSpeed!, 10);
+    expect(detail.session.outputTps).toBeCloseTo(detailSpeed!, 10);
+
+    const withSubagents = page.sessions.find((s) => s.precision === "measured" && s.subagentCount > 0);
+    expect(withSubagents).toBeDefined();
+    const subDetail = await get<SessionDetail>(`sessions/${withSubagents!.sessionKey}`);
+    const subSpeed = summarizeSessionSpeed(subDetail).outputTps;
+    expect(subSpeed).not.toBeNull();
+    expect(withSubagents!.outputTps).toBeCloseTo(subSpeed!, 10);
+
+    const estimated = page.sessions.find((s) => s.precision === "estimated");
+    expect(estimated).toBeDefined();
+    expect(estimated!.outputTps).toBeUndefined();
+    const estDetail = await get<SessionDetail>(`sessions/${estimated!.sessionKey}`);
+    expect(summarizeSessionSpeed(estDetail).outputTps).toBeNull();
+    expect(estDetail.session.outputTps).toBeUndefined();
+
+    // Filtering by date range must not cut off timing for session list outputTps.
+    const day = todayIn(page.range.timeZone, new Date(measured!.lastUsedAt));
+    const filteredPage = await get<SessionPage>("sessions", { from: day, to: day, limit: "200" });
+    const filteredMatch = filteredPage.sessions.find((s) => s.sessionKey === measured!.sessionKey);
+    expect(filteredMatch?.outputTps).toBeCloseTo(detailSpeed!, 10);
   });
 
   it("device scopes include, exclude and combine with other filters", async () => {

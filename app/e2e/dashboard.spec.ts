@@ -343,6 +343,29 @@ test("overview keeps equal KPIs until Tokens needs more room, then stacks tools 
   expect(errors).toEqual([]);
 });
 
+test("graphite tools fit long names and exact counts beside the model TPS column", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 950 });
+  await freezeClock(page);
+  await open(page, { direction: "graphite", exactNumbers: true });
+  await settle(page, "总览");
+  const tools = page.locator(".terminal-table");
+  const row = tools.locator("tbody tr").first();
+  await expect(row.locator("[data-exact]")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const bounds = await row.evaluate((el) => {
+    const label = el.querySelector("button .truncate")!;
+    const count = el.querySelector("[data-exact]")!;
+    label.textContent = "Example development tool with a very long name";
+    count.textContent = "123,456,789,012";
+    return [label, count].map((item) => {
+      const cell = item.closest("td")!;
+      return item.getBoundingClientRect().right - cell.getBoundingClientRect().right;
+    });
+  });
+  expect(Math.max(...bounds)).toBeLessThanOrEqual(0);
+  expect(await tools.evaluate((el) => el.parentElement!.scrollWidth - el.parentElement!.clientWidth)).toBeLessThanOrEqual(1);
+});
+
 test("tool and model cards switch only once in either resize direction", async ({ page }) => {
   // This exact value needs more room at 36px than a 1440px window provides.
   // Start wide enough for a real side-by-side state; never shrink the text.
@@ -617,6 +640,21 @@ test("a Qoder session keeps credits without a precision badge", async ({ page })
   }
 });
 
+test("a month filter can split session usage but keeps whole main-session TPS", async ({ page }) => {
+  // The first main turn is in November. The child and the second main turn are in December.
+  await freezeClock(page, "2026-12-01T00:03:30+08:00");
+  await open(page, { view: "sessions", query: "?server&usage-insights" });
+  await settle(page, "会话");
+  const row = page.locator("tbody tr").filter({ hasText: "sess-usage" });
+  await expect(row.getByText("1,024", { exact: true })).toBeVisible();
+  const tps = await row.getByTestId("session-output-tps").innerText();
+  expect(tps).toMatch(/^\d/);
+  await row.click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByTestId("speed-countable-turns")).toContainText("2/2");
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText(`${tps} tok/s`);
+});
+
 test("session drawer shows main-session speed summary, per-turn TPS, and safe fallbacks", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   const errors = await open(page, { view: "sessions" });
@@ -641,7 +679,8 @@ test("session drawer shows main-session speed summary, per-turn TPS, and safe fa
   await page.evaluate(() => sessionStorage.clear());
   await open(page, { view: "sessions", query: "?session-speed=legacy" });
   await settle(page, "会话");
-  await page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first().click();
+  await expect(measuredRow.getByTestId("session-output-tps")).toHaveText("—");
+  await measuredRow.click();
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
   await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
   await expect(drawer.getByTestId("speed-median-duration")).toContainText("—");
@@ -653,7 +692,8 @@ test("session drawer shows main-session speed summary, per-turn TPS, and safe fa
   await page.evaluate(() => sessionStorage.clear());
   await open(page, { view: "sessions", query: "?session-speed=truncated" });
   await settle(page, "会话");
-  await page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first().click();
+  await expect(measuredRow.getByTestId("session-output-tps")).toHaveText("—");
+  await measuredRow.click();
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
   await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
   await expect(drawer.getByTestId("speed-countable-turns")).toContainText("—");

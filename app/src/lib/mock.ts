@@ -8,6 +8,7 @@ import type {
 } from "./types";
 import { ApiError } from "./types";
 import { addDays, todayIn } from "./range";
+import { summarizeSessionSpeed } from "./speed";
 
 const TZ = "Asia/Shanghai";
 const OFFSET_MS = 8 * 3_600_000;
@@ -156,6 +157,48 @@ function rawEvents(): Ev[] {
       precision: "measured",
       title: index === 0 ? (englishFixture ? "Usage insights demo" : "用量洞察示例") : undefined,
     })));
+  }
+  if (params.has("tps-fixture")) {
+    out.push(
+      {
+        ts: now - 3 * 60_000,
+        device: "dev_mock_mbp",
+        client: "claude",
+        model: "anthropic/claude-opus-4-5-extended-thinking-preview-long-variant",
+        session: "sess-tps-long-model",
+        root: "sess-tps-long-model",
+        sub: false,
+        turnStart: true,
+        input: 2_000,
+        output: 1_800,
+        cr: 55_000_000,
+        cw: 0,
+        reasoning: 0,
+        cost: 16.5,
+        credits: null,
+        precision: "measured",
+        title: englishFixture ? "Long model name speed fixture" : "超长模型名速度示例",
+      },
+      {
+        ts: now - 2 * 60_000,
+        device: "dev_mock_mbp",
+        client: "claude",
+        model: "claude-zero-output-probe",
+        session: "sess-tps-zero",
+        root: "sess-tps-zero",
+        sub: false,
+        turnStart: true,
+        input: 2_000,
+        output: 0,
+        cr: 60_000_000,
+        cw: 0,
+        reasoning: 0,
+        cost: 18,
+        credits: null,
+        precision: "measured",
+        title: englishFixture ? "Zero output speed fixture" : "零输出实测示例",
+      },
+    );
   }
   out.sort((a, b) => a.ts - b.ts);
   cache = { events: out, now };
@@ -458,7 +501,12 @@ function sessions(q: Q): SessionPage {
   );
   const offset = Number(q.cursor ?? 0);
   const limit = Number(q.limit ?? 50);
-  const page = rows.slice(offset, offset + limit);
+  const wholeGroups = sessionGroups(events());
+  const page = rows.slice(offset, offset + limit).map((row) => {
+    const whole = wholeGroups.get(row.sessionKey);
+    const outputTps = whole ? mockSessionOutputTps(buildSessionTurns(turnsByStream(whole))) : undefined;
+    return outputTps === undefined ? row : { ...row, outputTps };
+  });
   return {
     range,
     sessions: page,
@@ -507,15 +555,16 @@ function mockModelOutputTps(items: Ev[]): Map<string, number> {
       });
     }
   }
-  return new Map([...accum].map(([model, { output, duration }]) => [model, (output * 1000) / duration]));
+  return new Map(
+    [...accum]
+      .filter(([, { duration }]) => duration > 0)
+      .map(([model, { output, duration }]) => [model, (output * 1000) / duration]),
+  );
 }
 
-function sessionDetail(key: string): SessionDetail {
-  const group = sessionGroups(events()).get(key);
-  if (!group) throw new ApiError("not_found", 404);
+function buildSessionTurns(streams: Map<string, Ev[][]>): SessionTurn[] {
   const speedScenario = params.get("session-speed");
   const turns: SessionTurn[] = [];
-  const streams = turnsByStream(group);
   const all: { events: Ev[]; sub: boolean; session: string }[] = [];
   for (const [session, list] of streams) for (const t of list) all.push({ events: t, sub: t[0]!.sub, session });
   all.sort((a, b) => a.events[0]!.ts - b.events[0]!.ts);
@@ -548,6 +597,21 @@ function sessionDetail(key: string): SessionDetail {
       ...m,
     });
   });
+  return turns;
+}
+
+function mockSessionOutputTps(turns: SessionTurn[]): number | undefined {
+  if (params.has("legacy-insights")) return undefined;
+  const truncated = params.get("session-speed") === "truncated";
+  return summarizeSessionSpeed({ turns, truncated }).outputTps ?? undefined;
+}
+
+function sessionDetail(key: string): SessionDetail {
+  const group = sessionGroups(events()).get(key);
+  if (!group) throw new ApiError("not_found", 404);
+  const speedScenario = params.get("session-speed");
+  const streams = turnsByStream(group);
+  const turns = buildSessionTurns(streams);
   const subagents: Subagent[] = [...streams.entries()]
     .filter(([, list]) => list[0]![0]!.sub)
     .map(([session, list]) => {
@@ -561,7 +625,9 @@ function sessionDetail(key: string): SessionDetail {
         ...measures(flat),
       };
     });
-  const session = summarize(key, group);
+  const baseSession = summarize(key, group);
+  const outputTps = mockSessionOutputTps(turns);
+  const session = outputTps === undefined ? baseSession : { ...baseSession, outputTps };
   const truncated = speedScenario === "truncated";
   const cost = session.costUsd;
   const subagentCostShare = !truncated && !params.has("legacy-insights") && cost !== null && cost > 0

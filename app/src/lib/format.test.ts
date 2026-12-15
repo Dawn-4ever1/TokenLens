@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compact, credits, dayLabel, duration, exact, percent, relativeTime, shortDayLabel, shortId, tokensPerSecond, usd, weekdayLabel } from "./format";
+import { compact, credits, dayLabel, duration, exact, percent, relativeTime, shortDayLabel, shortId, tokensPerSecond, tpsNumber, usd, weekdayLabel } from "./format";
 
 describe("compact", () => {
   it("keeps small numbers exact", () => {
@@ -81,6 +81,29 @@ describe("other formatters", () => {
     expect(weekdayLabel("2026-11-29")).toBe("周日");
     expect(weekdayLabel("2026-02-31")).toBe("");
     expect(weekdayLabel("not-a-date")).toBe("");
+  });
+
+  it("tpsNumber formats bare numbers reusing tokensPerSecond precision and validation", () => {
+    expect(tpsNumber(null)).toBe("—");
+    expect(tpsNumber(undefined)).toBe("—");
+    expect(tpsNumber(Number.NaN)).toBe("—");
+    expect(tpsNumber(Number.POSITIVE_INFINITY)).toBe("—");
+    expect(tpsNumber(Number.NEGATIVE_INFINITY)).toBe("—");
+    expect(tpsNumber(-1)).toBe("—");
+    expect(tpsNumber(-0.01)).toBe("—");
+    expect(tpsNumber(0)).toBe("0");
+    expect(tpsNumber(-0)).toBe("0");
+    expect(tpsNumber(0.04)).toBe("<0.1");
+    expect(tpsNumber(0.099)).toBe("<0.1");
+    expect(tpsNumber(0.1)).toBe("0.1");
+    expect(tpsNumber(42.34)).toBe("42.3");
+    expect(tpsNumber(99.94)).toBe("99.9");
+    expect(tpsNumber(99.95)).toBe("100");
+    expect(tpsNumber(124.6)).toBe("125");
+    expect(tpsNumber(1_234.5)).toBe("1,235");
+    expect(tpsNumber(9_999.4)).toBe("9,999");
+    expect(tpsNumber(9_999.5)).toBe("10K");
+    expect(tpsNumber(15_400)).toBe("15.4K");
   });
 
   it("tokensPerSecond formats zero, tiny, normal, integer rollover, compact, and invalid values", () => {

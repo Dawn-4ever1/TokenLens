@@ -1,8 +1,8 @@
 import { exact } from "../number";
 
 export const en = {
-  outputTpsHint: "Includes subagents. Total model output divided by logged time for fully timed, measured turns. Time may include tool calls and waiting.",
-  averageOutputTps: "Avg. output TPS",
+  tps: "TPS",
+  outputTpsHint: "Average output speed (output tokens per second, tok/s), including subagents. Total model output divided by logged time for fully timed, measured turns. Time may include tool calls and waiting.",
   backfillStatus: ({ status, count }: { status: string; count: string | null }) => count === null ? status : `${status} (${count})`,
   cost: "Cost",
   cacheHit: "Cache hit rate",

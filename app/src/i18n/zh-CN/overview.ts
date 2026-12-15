@@ -3,8 +3,8 @@ import { exact } from "../number";
 import { messages } from "../locale";
 
 const zhCN = {
-  outputTpsHint: "含子代理。只统计耗时完整的实测轮次，用该模型的总输出除以对应耗时。耗时可能包含工具调用和等待。",
-  averageOutputTps: "平均输出 TPS",
+  tps: "TPS",
+  outputTpsHint: "平均输出速度（每秒输出 token 数，tok/s），含子代理。只统计耗时完整的实测轮次，用该模型的总输出除以对应耗时。耗时可能包含工具调用和等待。",
   backfillStatus: ({ status, count }: { status: string; count: string | null }) => count === null ? status : `${status}（${count}）`,
   cost: "成本",
   cacheHit: "缓存命中率",

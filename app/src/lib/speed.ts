@@ -63,7 +63,7 @@ export function median(values: readonly number[]): number | null {
  * Weighted average uses sum(outputTokens) * 1000 / sum(durationMs) — excluding
  * reasoning, input, and cache tokens, and never averaging per-turn TPS.
  */
-export function summarizeSessionSpeed(detail: SessionDetail): SessionSpeedSummary {
+export function summarizeSessionSpeed(detail: Pick<SessionDetail, "turns" | "truncated">): SessionSpeedSummary {
   const mainTurns = detail.turns.filter((turn) => !turn.isSubagent);
   const totalMainTurns = mainTurns.length;
 

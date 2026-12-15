@@ -2,15 +2,15 @@
 
 ## 本版变化
 
-- 总览可看各模型平均输出速度，会话里可看每轮耗时和 TPS
-- 额度页显示消耗节奏，预估能否用到重置
-- 会话详情显示子代理用量和费用占比，标出缓存读写突变
+- 会话列表新增 TPS 列，可直接比较各主会话的输出速度
+- 总览把模型 TPS 移到独立一列，模型名和图标恢复单行居中
+- 悬停或聚焦 TPS 表头，可查看单位和子代理是否计入统计
 
 ## What's new
 
-- See average output speed by model, plus elapsed time and tokens per second for each turn.
-- Check your quota pace and see whether your remaining allowance may last until reset.
-- See subagents’ shares of session tokens and cost, and spot sharp changes in cache reads and writes.
+- Compare output speed across main sessions in the new TPS column without opening each session.
+- Model TPS now has its own column in Overview, keeping each model name and icon centered on one line.
+- Hover over or focus either TPS header to see the unit and whether subagents are included.
 
 ## 下载
 
@@ -23,7 +23,7 @@
 
 ## 自建服务器升级
 
-自建用户可直接更新桌面应用，原有设置、配对和历史记录都会保留。要在云端看板查看输出速度和子代理费用占比，请同时升级服务端。本版沿用原数据库结构。
+自建用户可直接更新桌面应用，原有设置、配对和历史记录都会保留。要在云端会话列表查看 TPS，请同时升级服务端。旧版服务端对应的这一列会显示「—」。本版无需迁移数据库。
 
 ## 第一次打开
 

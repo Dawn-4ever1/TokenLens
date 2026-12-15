@@ -133,6 +133,8 @@ export interface SessionSummary extends Measures {
   lastUsedAt: string;
   turnCount: number;
   subagentCount: number;
+  /** Weighted whole main-session output tokens per second across fully timed measured turns; omitted when unavailable or on older servers. */
+  outputTps?: number;
 }
 
 export type SessionSort = "recent" | "tokens" | "cost" | "turns";

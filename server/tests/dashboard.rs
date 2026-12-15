@@ -544,12 +544,17 @@ async fn sessions_group_subagents_sort_and_page() {
     assert_eq!(page["total"], 4);
     assert_eq!(page["nextCursor"], "2");
     let first = &page["sessions"][0];
+    assert_eq!(first["outputTps"], 0.0, "a measured zero is a real speed");
     assert_eq!(
         (first["deviceId"].as_str(), first["totalTokens"].as_i64()),
         (Some(w.b.id.as_str()), Some(1000))
     );
     let parent = &page["sessions"][1];
     assert_eq!(parent["sessionId"], "s1");
+    assert_eq!(
+        parent["outputTps"], 7.5,
+        "exclude the child and the other device's s1"
+    );
     assert_eq!(parent["totalTokens"], 576);
     assert_eq!(parent["subagentCount"], 1);
     assert_eq!(parent["turnCount"], 1);
@@ -563,6 +568,13 @@ async fn sessions_group_subagents_sort_and_page() {
         )
         .await;
     assert_eq!(totals(&rest["sessions"]), [500, 22]);
+    assert!(
+        rest["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("outputTps").is_none())
+    );
     assert_eq!(rest["nextCursor"], Value::Null);
 
     let (_, recent) = w.h.get("/api/dashboard/sessions", Some(&w.a.read)).await;
@@ -816,6 +828,9 @@ async fn session_detail_tracks_duration_completeness_per_turn_and_stream() {
     assert_eq!(status, StatusCode::OK);
     // Child: 4 / 0.3s plus root: 2 / 0.5s. Overflow and negative durations excluded.
     assert_eq!(model(&summary, "m1")["outputTps"], 7.5);
+    let (_, page) = h.get("/api/dashboard/sessions", Some(&device.read)).await;
+    assert_eq!(page["sessions"][0]["outputTps"], 4.0);
+    assert_eq!(detail["session"]["outputTps"], 4.0);
     let turns = detail["turns"].as_array().unwrap();
     let expected = [
         (None, Some(900), false),
@@ -943,6 +958,22 @@ async fn model_speed_uses_measured_whole_turns_but_only_selected_model_events() 
         )
         .await;
     assert_eq!(model(&s, "m2")["outputTps"], 5.0);
+
+    // The list's speed follows the full drawer, even for filters matching
+    // only one event, or a search matching only the interleaved child.
+    let key = tokenlens_server::dashboard::session_key(&a.id, "codex", "root");
+    let (_, detail) = h
+        .get(&format!("/api/dashboard/sessions/{key}"), Some(&a.read))
+        .await;
+    let tps = 320_000.0 / 14_100.0; // 120 / 6s, 200 / 8s, 0 / 0.1s.
+    assert_eq!(detail["session"]["outputTps"], tps);
+    for query in ["", "?to=2027-01-14&models=m1", "?q=child&models=m2"] {
+        let (status, page) = h
+            .get(&format!("/api/dashboard/sessions{query}"), Some(&a.read))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["sessions"][0]["outputTps"], tps, "{query}");
+    }
 }
 
 #[tokio::test]
@@ -1027,6 +1058,50 @@ async fn subagent_share_needs_a_positive_fully_priced_session_before_rounding() 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(d["truncated"], true);
     assert!(d.get("subagentCostShare").is_none());
+    assert!(d["session"].get("outputTps").is_none());
+    let (_, page) = h.get("/api/dashboard/sessions", Some(&a.read)).await;
+    assert!(page["sessions"][0].get("outputTps").is_none());
+}
+
+#[tokio::test]
+async fn session_speed_counts_implicit_turns_and_child_events_toward_detail_limits() {
+    use tokenlens_server::dashboard::{MAX_SESSION_EVENTS, MAX_TURNS};
+    let h = Harness::start().await;
+    let device = h.pair().await;
+    let db = h.side_db();
+    // No explicit first turn in either stream. The main event alone yields 8 tok/s.
+    db.execute(
+        "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < ?1)
+         INSERT INTO usage_events (tenant_id, device_id, event_key, client, session_id, parent_session_id,
+           model_id, ts, input, output, cache_read, cache_write, reasoning, cost_source, precision,
+           collector_version, tokscale_rev, scan_generation, ingested_at, updated_at, is_turn_start, duration_ms)
+         SELECT 'tenant_personal', ?2, printf('%064x',i), 'codex',
+           CASE WHEN i=1 THEN 'root' ELSE 'child' END, CASE WHEN i>1 THEN 'root' END,
+           'm', ?3+i, 10, CASE WHEN i=1 THEN 8 ELSE 40 END, 0, 0, 0, 'synthetic', 'measured',
+           '1', 'rev', 'g1', ?3, ?3, i>2 AND i<=?4, 1000 FROM ids",
+        rusqlite::params![MAX_SESSION_EVENTS + 1, device.id, utc("2027-01-14T12:00:00Z"), MAX_TURNS],
+    ).unwrap();
+    for (count, turns, expected) in [
+        (MAX_SESSION_EVENTS, MAX_TURNS, Some(8.0)),
+        (MAX_SESSION_EVENTS, MAX_TURNS + 1, None),
+        (MAX_SESSION_EVENTS + 1, MAX_TURNS, None),
+    ] {
+        db.execute(
+            "UPDATE usage_events SET counted = event_key <= printf('%064x', ?1),
+             is_turn_start = event_key > printf('%064x', 2) AND event_key <= printf('%064x', ?2)",
+            rusqlite::params![count, turns],
+        )
+        .unwrap();
+        let (status, page) = h.get("/api/dashboard/sessions", Some(&device.read)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["total"], 1);
+        assert_eq!(
+            page["sessions"][0]
+                .get("outputTps")
+                .map(|v| v.as_f64().unwrap()),
+            expected
+        );
+    }
 }
 
 #[tokio::test]

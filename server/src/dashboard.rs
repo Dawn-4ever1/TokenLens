@@ -865,6 +865,23 @@ struct SpeedSample {
     millis: i128,
 }
 
+impl SpeedSample {
+    fn output_tps(&self) -> Option<f64> {
+        (self.millis > 0).then(|| self.output as f64 * 1000.0 / self.millis as f64)
+    }
+
+    fn add_main_turn(&mut self, timing: &TurnTiming, measured: bool, output: i64) {
+        if measured
+            && output >= 0
+            && !timing.incomplete
+            && let Some(ms) = timing.duration
+        {
+            self.output += i128::from(output);
+            self.millis += i128::from(ms);
+        }
+    }
+}
+
 impl SpeedTurn {
     fn finish(&mut self, speeds: &mut HashMap<String, SpeedSample>) {
         if !self.invalid && !self.timing.incomplete {
@@ -955,7 +972,7 @@ fn model_speeds(
     turn.finish(&mut speeds);
     for model in models {
         if let Some(sample) = speeds.get(&model.key) {
-            model.output_tps = Some(sample.output as f64 * 1000.0 / sample.millis as f64);
+            model.output_tps = sample.output_tps();
         }
     }
     Ok(())
@@ -1439,6 +1456,9 @@ pub struct SessionSummary {
     pub last_used_at: String,
     pub turn_count: i64,
     pub subagent_count: i64,
+    /// Full-session main-turn speed, even when filters select only part of the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tps: Option<f64>,
     #[serde(flatten)]
     pub measures: Measures,
 }
@@ -1570,11 +1590,13 @@ pub fn sessions(
                 last_used_at: iso(row.get(base + 1)?).unwrap_or_default(),
                 turn_count: row.get(base + 2)?,
                 subagent_count: row.get(base + 3)?,
+                output_tps: None,
                 measures: totals.measures(),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     if !rows.is_empty() {
+        session_speeds(conn, tenant_id, &mut rows)?;
         let mut title_stmt = conn.prepare_cached(
             "SELECT session_title FROM (
                SELECT ts, rowid AS row_id, session_title
@@ -1614,6 +1636,123 @@ pub fn sessions(
         total,
         generated_at: iso(now).unwrap_or_default(),
     })
+}
+
+#[derive(Default)]
+struct MainTurn {
+    timing: TurnTiming,
+    unmeasured: bool,
+    output: i64,
+}
+
+#[derive(Default)]
+struct SessionSpeed {
+    turns: usize,
+    children: HashSet<String>,
+    main: Option<MainTurn>,
+    total: SpeedSample,
+}
+
+impl SessionSpeed {
+    fn finish_turn(&mut self) {
+        if let Some(turn) = self.main.take() {
+            self.total
+                .add_main_turn(&turn.timing, !turn.unmeasured, turn.output);
+        }
+    }
+
+    fn finish(mut self) -> Option<f64> {
+        if self.turns > MAX_TURNS {
+            return None;
+        }
+        self.finish_turn();
+        self.total.output_tps()
+    }
+
+    fn add(&mut self, row: &Row<'_>) -> rusqlite::Result<()> {
+        if self.turns > MAX_TURNS {
+            return Ok(());
+        }
+        let start = row.get::<_, bool>(2)?;
+        if let Some(child) = row.get::<_, Option<String>>(1)? {
+            // Child turns count toward the drawer's limits, never toward speed.
+            if self.children.insert(child) || start {
+                self.turns += 1;
+            }
+            return Ok(());
+        }
+        if self.main.is_none() || start {
+            self.finish_turn();
+            self.turns += 1;
+        }
+        let turn = self.main.get_or_insert_default();
+        turn.unmeasured |= !row.get::<_, bool>(3)?;
+        turn.timing.add(row.get(4)?);
+        turn.output = turn.output.saturating_add(row.get(5)?);
+        Ok(())
+    }
+}
+
+/// Fetch just the visible roots in one query. Separate indexed lookups for
+/// roots and children keep filters from cutting turns or hiding truncation.
+fn session_speeds(
+    conn: &Connection,
+    tenant_id: &str,
+    sessions: &mut [SessionSummary],
+) -> QueryResult<()> {
+    let keys = (0..sessions.len())
+        .map(|i| format!("({i}, ?, ?, ?)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let bindings = sessions
+        .iter()
+        .flat_map(|s| {
+            [
+                s.device_id.as_str(),
+                s.client.as_str(),
+                s.session_id.as_str(),
+            ]
+        })
+        .chain([tenant_id]);
+    // Probe for the first event beyond the drawer limit without sorting.
+    // Materialize only the eligible keys so both branches reuse that decision.
+    let mut stmt = conn.prepare(&format!(
+        "WITH requested(pos, dev, tool, root) AS (VALUES {keys}),
+         page AS MATERIALIZED (
+            SELECT * FROM requested WHERE NOT EXISTS (
+                SELECT 1 FROM counted_events
+                WHERE tenant_id = :tenant AND device_id = dev AND client = tool
+                  AND session_id = root AND parent_session_id IS NULL
+                UNION ALL
+                SELECT 1 FROM counted_events
+                WHERE tenant_id = :tenant AND device_id = dev AND client = tool AND parent_session_id = root
+                LIMIT 1 OFFSET {MAX_SESSION_EVENTS}
+            )
+         )
+         SELECT pos, NULL AS child, is_turn_start, precision = 'measured', duration_ms, output, ts, event_key
+         FROM page CROSS JOIN counted_events
+         WHERE tenant_id = :tenant AND device_id = dev AND client = tool
+           AND session_id = root AND parent_session_id IS NULL
+         UNION ALL
+         SELECT pos, session_id, is_turn_start, NULL, NULL, NULL, ts, event_key
+         FROM page CROSS JOIN counted_events
+         WHERE tenant_id = :tenant AND device_id = dev AND client = tool AND parent_session_id = root
+         ORDER BY pos, ts, event_key"
+    ))?;
+    let mut rows = stmt.query(params_from_iter(bindings))?;
+    let mut speed = SessionSpeed::default();
+    let mut pos = 0;
+    while let Some(row) = rows.next()? {
+        let next = row.get::<_, usize>(0)?;
+        if next != pos {
+            sessions[pos].output_tps = speed.finish();
+            speed = SessionSpeed::default();
+            pos = next;
+        }
+        speed.add(row)?;
+    }
+    sessions[pos].output_tps = speed.finish();
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1853,6 +1992,16 @@ pub fn session_detail(
     let first = events.first().map_or(0, |event| event.ts);
     let last = events.last().map_or(0, |event| event.ts);
     let names = device_names(conn, tenant_id)?;
+    let mut speed = SpeedSample::default();
+    if !truncated {
+        for turn in turns.iter().filter(|turn| turn.subagent.is_none()) {
+            speed.add_main_turn(
+                &turn.timing,
+                turn.totals.precision() == "measured",
+                turn.totals.output,
+            );
+        }
+    }
     let session = SessionSummary {
         session_key: key.to_owned(),
         session_id: root,
@@ -1869,6 +2018,7 @@ pub fn session_detail(
         last_used_at: iso(last).unwrap_or_default(),
         turn_count: root_turns,
         subagent_count: i64::try_from(subagents.len()).unwrap_or(i64::MAX),
+        output_tps: speed.output_tps(),
         measures: overall.measures(),
     };
     // A partial price may still carry a dollar amount. Credits do not

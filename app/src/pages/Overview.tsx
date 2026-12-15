@@ -7,7 +7,7 @@ import { ClientName, IdentityIcon, LoadError, ModelName, Num, ShareBar } from "@
 import { Badge, Button, Card, EmptyState, Segmented, Skeleton, StatusDot, Tip, cn } from "@/components/ui";
 import type { Palette } from "@/lib/colors";
 import { useData, useDashboard } from "@/lib/data";
-import { bucketLabel, compact, dayLabel, escapeHtml, exact, percent, relativeTime, share, shortDayLabel, tokensPerSecond, usd, weekdayLabel } from "@/lib/format";
+import { bucketLabel, compact, dayLabel, escapeHtml, exact, percent, relativeTime, share, shortDayLabel, tpsNumber, usd, weekdayLabel } from "@/lib/format";
 import { clientColor, clientIcon, clientLabel, formFactorLabel, OTHER_KEY, platformLabel } from "@/lib/labels";
 import { useNav } from "@/lib/nav";
 import { useSettings } from "@/lib/settings";
@@ -182,26 +182,28 @@ function TerminalTools({ summary }: { summary: Summary }) {
   const rows = summary.byClient.slice(0, 8);
   return rows.length ? (
     <div className="overflow-x-auto">
-      <table className="terminal-table w-full min-w-[520px] table-fixed text-left text-xs">
+      <table className="terminal-table w-full whitespace-nowrap text-left text-xs">
         <thead className="text-[10px] uppercase tracking-[0.08em] text-ink-3">
           <tr>
-            <th className="w-[32%] px-3 py-2 font-medium">{overviewText().tool}</th>
+            <th className="w-[36%] px-3 py-2 font-medium">{overviewText().tool}</th>
             <th className="px-3 py-2 font-medium">Tokens</th>
-            <th className="w-[22%] px-3 py-2 text-right font-medium">{overviewText().cost}</th>
-            <th className="w-[18%] px-3 py-2 text-right font-medium">{overviewText().share}</th>
+            <th className="w-[20%] px-3 py-2 text-right font-medium">{overviewText().cost}</th>
+            <th className="w-[16%] px-3 py-2 text-right font-medium">{overviewText().share}</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
             <tr key={row.key} className="transition-colors">
-              <td className="px-3 py-2.5">
+              <td className="max-w-0 px-3 py-2.5">
                 <button
                   type="button"
                   disabled={row.key === OTHER_KEY}
-                  className="text-left disabled:opacity-70"
+                  className="max-w-full text-left disabled:opacity-70"
                   onClick={() => go("sessions", { clients: [row.key] })}
                 >
-                  <ClientName id={row.key} label={row.label} className="text-ink" />
+                  <Tip content={clientLabel(row.key, row.label)}>
+                    <ClientName id={row.key} label={row.label} className="max-w-full text-ink" />
+                  </Tip>
                 </button>
               </td>
               <td className="px-3 py-2.5"><Num value={row.totalTokens} plain className="font-semibold text-ink" /></td>
@@ -229,7 +231,7 @@ function TerminalOverview({ summary, empty, trend, trendError, trendReload, buck
         <>
           <TrendCard data={trend} error={trendError} reload={trendReload} bucket={bucket} preset={preset} today={today} />
           <Card title={overviewText().breakdown}><Composition value={summary} /></Card>
-          <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-[1.15fr_0.85fr]">
+          <div className="grid grid-cols-1 gap-[var(--grid-gap)] min-[1100px]:grid-cols-2">
             <Card title={overviewText().tool} subtitle={overviewText().toolUsage}><TerminalTools summary={summary} /></Card>
             <ModelCard summary={summary} />
           </div>
@@ -579,50 +581,84 @@ function ToolCard({ summary }: { summary: Summary }) {
 function ModelCard({ summary }: { summary: Summary }) {
   const rows = summary.byModel.slice(0, 8);
   const max = Math.max(0, ...rows.map((row) => row.totalTokens));
+  const text = overviewText();
   return (
-    <Card title={overviewText().model} subtitle={overviewText().topModels({ count: rows.length })} bodyClassName="px-0 pb-2" data-testid="overview-models">
+    <Card title={text.model} subtitle={text.topModels({ count: rows.length })} bodyClassName="px-0 pb-2" data-testid="overview-models">
       {rows.length === 0 ? (
-        <EmptyState title={overviewText().noModels} />
+        <EmptyState title={text.noModels} />
       ) : (
-        <table className="w-full table-fixed text-left text-[13px]">
-          <thead className="text-xs text-ink-3">
-            <tr>
-              <th className="w-[38%] px-5 pb-2 font-medium">
-                {overviewText().model}
-                <Tip content={overviewText().outputTpsHint}>
-                  <span tabIndex={0} className="block w-fit cursor-help text-[11px] font-normal">{overviewText().averageOutputTps}</span>
-                </Tip>
-              </th>
-              <th className="px-2 pb-2 font-medium">Tokens</th>
-              <th className="w-[16%] px-2 pb-2 text-right font-medium">{overviewText().cost}</th>
-              <th className="w-[18%] px-5 pb-2 text-right font-medium">{overviewText().cacheHits}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.key} className="border-t border-line/70">
-                <td className="px-5 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Tip content={row.key}>
-                      <ModelName id={row.key} className="text-ink" />
-                    </Tip>
-                  </div>
-                  <div className="num mt-0.5 whitespace-nowrap text-[11px] text-ink-3" data-testid="model-output-tps">
-                    {tokensPerSecond(row.outputTps)}
-                  </div>
-                </td>
-                <td className="px-2 py-2">
-                  <div className="flex items-center gap-2">
-                    <Num value={row.totalTokens} className="min-w-12 shrink-0 text-left text-ink" />
-                    <ShareBar value={row.totalTokens} max={max} color="var(--primary)" />
-                  </div>
-                </td>
-                <td className="num px-2 py-2 text-right text-ink-2">{usd(row.costUsd)}</td>
-                <td className="num px-5 py-2 text-right text-ink-2">{percent(row.cacheHitRate)}</td>
+        <div className="@container">
+          <table className="w-full text-left text-[13px]">
+            <thead className="border-b border-line/80 text-xs text-ink-3">
+              <tr>
+                <th scope="col" className="w-full pb-2 pl-[var(--card-px)] pr-1.5 font-medium whitespace-nowrap @[500px]:pr-2.5">
+                  {text.model}
+                </th>
+                <th scope="col" className="w-[1%] px-1.5 pb-2 font-medium whitespace-nowrap @[500px]:px-2.5">
+                  Tokens
+                </th>
+                <th scope="col" className="w-[1%] px-1.5 pb-2 text-right font-medium whitespace-nowrap @[500px]:px-2.5">
+                  <Tip content={text.outputTpsHint}>
+                    <span
+                      tabIndex={0}
+                      className="inline-block cursor-help rounded-sm underline decoration-dotted decoration-current/45 underline-offset-[3px] transition-colors hover:text-ink-2 focus-visible:text-ink"
+                    >
+                      {text.tps}
+                    </span>
+                  </Tip>
+                </th>
+                <th scope="col" className="w-[1%] px-1.5 pb-2 text-right font-medium whitespace-nowrap @[500px]:px-2.5">
+                  {text.cost}
+                </th>
+                <th scope="col" className="w-[1%] pb-2 pl-1.5 pr-[var(--card-px)] text-right font-medium whitespace-nowrap @[500px]:pl-2.5">
+                  {text.cacheHits}
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const tps = tpsNumber(row.outputTps);
+                return (
+                  <tr key={row.key} className="border-t border-line/70 first:border-t-0">
+                    <td className="w-full max-w-0 py-[var(--table-cell-y)] pl-[var(--card-px)] pr-1.5 align-middle @[500px]:pr-2.5">
+                      <div className="flex w-0 min-w-full items-center">
+                        <Tip content={row.key}>
+                          <ModelName id={row.key} className="max-w-full text-ink" />
+                        </Tip>
+                      </div>
+                    </td>
+                    <td className="w-[1%] whitespace-nowrap px-1.5 py-[var(--table-cell-y)] align-middle @[500px]:px-2.5">
+                      <div className="flex items-center gap-2">
+                        <Num value={row.totalTokens} className="min-w-12 shrink-0 text-left font-medium text-ink" />
+                        <ShareBar
+                          value={row.totalTokens}
+                          max={max}
+                          color="var(--primary)"
+                          className="hidden w-11 shrink-0 @[450px]:block @[540px]:w-16 @[680px]:w-24"
+                        />
+                      </div>
+                    </td>
+                    <td
+                      className={cn(
+                        "num w-[1%] whitespace-nowrap px-1.5 py-[var(--table-cell-y)] text-right align-middle @[500px]:px-2.5",
+                        tps === "—" ? "text-ink-3" : "text-ink-2",
+                      )}
+                      data-testid="model-output-tps"
+                    >
+                      {tps}
+                    </td>
+                    <td className="num w-[1%] whitespace-nowrap px-1.5 py-[var(--table-cell-y)] text-right align-middle text-ink-2 @[500px]:px-2.5">
+                      {usd(row.costUsd)}
+                    </td>
+                    <td className="num w-[1%] whitespace-nowrap py-[var(--table-cell-y)] pl-1.5 pr-[var(--card-px)] text-right align-middle text-ink-2 @[500px]:pl-2.5">
+                      {percent(row.cacheHitRate)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </Card>
   );

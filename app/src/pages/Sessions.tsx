@@ -7,7 +7,7 @@ import { IdentityIcon, LoadError, ModelName, Num } from "@/components/common";
 import { Badge, Button, Card, EmptyState, Popover, PopoverContent, PopoverTrigger, Segmented, Skeleton, Tip, cn, inputClass } from "@/components/ui";
 import { dashboardGet, errorMessage } from "@/lib/api";
 import { useData, useDashboard } from "@/lib/data";
-import { dateTime, exact, relativeTime, shortId, usd } from "@/lib/format";
+import { dateTime, exact, relativeTime, shortId, tpsNumber, usd } from "@/lib/format";
 import { clientColor, clientIcon, clientLabel, NO_PROJECT_KEY } from "@/lib/labels";
 import { useNav } from "@/lib/nav";
 import { activeFilterCount, rangeLabel, resolveRange } from "@/lib/range";
@@ -169,86 +169,111 @@ export function Sessions() {
 }
 
 function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; timeZone: string; onOpen: (key: string) => void }) {
-  const th = "px-3 py-[var(--table-cell-y)] text-left text-xs font-medium text-ink-3 whitespace-nowrap";
-  const td = "px-3 py-[var(--table-cell-y)] whitespace-nowrap";
+  const text = sessionsText();
+  const midPad = "px-2 min-[1200px]:px-1.5 min-[1320px]:px-2.5 min-[1400px]:px-3";
+  const leadPad = "pl-[var(--card-px)] pr-2 min-[1200px]:pr-1.5 min-[1320px]:pr-2.5 min-[1400px]:pr-3";
+  const trailPad = "pl-2 min-[1200px]:pl-1.5 min-[1320px]:pl-2.5 min-[1400px]:pl-3 pr-[var(--card-px)]";
+  const thBase = "py-[var(--table-cell-y)] text-left text-xs font-medium text-ink-3 whitespace-nowrap";
+  const tdBase = "py-[var(--table-cell-y)] whitespace-nowrap";
+  const th = cn(midPad, thBase);
+  const td = cn(midPad, tdBase);
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-[13px]">
         <thead className="border-b border-line">
           <tr>
-            <th className={cn(th, "min-w-[200px] pl-5 min-[1100px]:min-w-[220px]")}>{sessionsText().session}</th>
-            <th className={cn(th, "hidden min-[1200px]:table-cell")}>{sessionsText().device}</th>
-            <th className={th}>{sessionsText().model}</th>
-            <th className={cn(th, "text-right")}>{sessionsText().totalTokens}</th>
-            <th className={cn(th, "hidden text-right min-[1200px]:table-cell")}>{sessionsText().cacheRead}</th>
-            <th className={cn(th, "text-right")}>{sessionsText().output}</th>
-            <th className={cn(th, "text-right")}>{sessionsText().cost}</th>
-            <th className={cn(th, "text-right")}>{sessionsText().turns}</th>
-            <th className={cn(th, "pr-5 text-right")}>{sessionsText().lastUsed}</th>
+            <th scope="col" className={cn(leadPad, thBase, "min-w-[170px] min-[1100px]:min-w-[190px] min-[1360px]:min-w-[220px]")}>{text.session}</th>
+            <th scope="col" className={cn(th, "hidden min-[1200px]:table-cell")}>{text.device}</th>
+            <th scope="col" className={th}>{text.model}</th>
+            <th scope="col" className={cn(th, "text-right")}>{text.totalTokens}</th>
+            <th scope="col" className={cn(th, "hidden text-right min-[1200px]:table-cell")}>{text.cacheRead}</th>
+            <th scope="col" className={cn(th, "text-right")}>{text.output}</th>
+            <th scope="col" className={cn(th, "text-right")}>
+              <Tip content={text.tpsHint}>
+                <span
+                  tabIndex={0}
+                  className="inline-block cursor-help rounded-sm underline decoration-dotted decoration-current/45 underline-offset-[3px] transition-colors hover:text-ink-2 focus-visible:text-ink"
+                >
+                  {text.tps}
+                </span>
+              </Tip>
+            </th>
+            <th scope="col" className={cn(th, "text-right")}>{text.cost}</th>
+            <th scope="col" className={cn(th, "text-right")}>{text.turns}</th>
+            <th scope="col" className={cn(trailPad, thBase, "text-right")}>{text.lastUsed}</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((session) => (
-            <tr
-              key={session.sessionKey}
-              tabIndex={0}
-              onClick={() => onOpen(session.sessionKey)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onOpen(session.sessionKey);
-                }
-              }}
-              className="cursor-default border-b border-line/60 last:border-0 hover:bg-surface-2/60 focus-visible:bg-surface-2/60"
-            >
-              <td data-session-primary className={cn(td, "max-w-[215px] pl-5 min-[1100px]:max-w-[320px]")}>
-                <Tip content={session.title || clientLabel(session.client)}>
-                  <div className="flex min-w-0 items-center gap-2 font-medium text-ink">
-                    <IdentityIcon icon={clientIcon(session.client)} color={clientColor(session.client)} label={clientLabel(session.client)} className="h-4 w-4" />
-                    <span className="min-w-0 truncate">{session.title || clientLabel(session.client)}</span>
+          {rows.map((session) => {
+            const tps = tpsNumber(session.outputTps);
+            return (
+              <tr
+                key={session.sessionKey}
+                tabIndex={0}
+                onClick={() => onOpen(session.sessionKey)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    onOpen(session.sessionKey);
+                  }
+                }}
+                className="cursor-default border-b border-line/60 last:border-0 hover:bg-surface-2/60 focus-visible:bg-surface-2/60"
+              >
+                <td data-session-primary className={cn(leadPad, tdBase, "max-w-[210px] min-[1100px]:max-w-[250px] min-[1200px]:max-w-[205px] min-[1360px]:max-w-[300px]")}>
+                  <Tip content={session.title || clientLabel(session.client)}>
+                    <div className="flex min-w-0 items-center gap-2 font-medium text-ink">
+                      <IdentityIcon icon={clientIcon(session.client)} color={clientColor(session.client)} label={clientLabel(session.client)} className="h-4 w-4" />
+                      <span className="min-w-0 truncate">{session.title || clientLabel(session.client)}</span>
+                    </div>
+                  </Tip>
+                  <div className="mt-1 flex min-w-0 items-center gap-x-1.5 text-[11px] leading-4 text-ink-3">
+                    <Tip content={text.sessionIdentity({ tool: clientLabel(session.client), deviceName: session.deviceName, models: session.models.join(formatText().listSeparator) || text.unknownModel, sessionId: session.sessionId })}>
+                      <span className="min-w-0 truncate">
+                        {session.projectLabel && session.projectLabel !== NO_PROJECT_KEY ? <span>{session.projectLabel} · </span> : null}
+                        {session.models.length ? <ModelName id={session.models[0]!} className="inline-flex" /> : clientLabel(session.client)}
+                        {session.models.length > 1 ? <span> +{session.models.length - 1}</span> : null}
+                        <span className="min-[1200px]:hidden"> · {session.deviceName}</span>
+                        <span> · </span>
+                        <span className="font-mono">{shortId(session.sessionId, 10)}</span>
+                      </span>
+                    </Tip>
+                    {session.subagentCount > 0 ? <Badge className="shrink-0 py-0">{text.subagentCount({ subagentCount: session.subagentCount })}</Badge> : null}
                   </div>
-                </Tip>
-                <div className="mt-1 flex min-w-0 items-center gap-x-1.5 text-[11px] leading-4 text-ink-3">
-                  <Tip content={sessionsText().sessionIdentity({ tool: clientLabel(session.client), deviceName: session.deviceName, models: session.models.join(formatText().listSeparator) || sessionsText().unknownModel, sessionId: session.sessionId })}>
-                    <span className="min-w-0 truncate">
-                      {session.projectLabel && session.projectLabel !== NO_PROJECT_KEY ? <span>{session.projectLabel} · </span> : null}
-                      {session.models.length ? <ModelName id={session.models[0]!} className="inline-flex" /> : clientLabel(session.client)}
-                      {session.models.length > 1 ? <span> +{session.models.length - 1}</span> : null}
-                      <span className="min-[1200px]:hidden"> · {session.deviceName}</span>
-                      <span> · </span>
-                      <span className="font-mono">{shortId(session.sessionId, 10)}</span>
+                </td>
+                <td className={cn(td, "hidden max-w-[104px] truncate text-ink-2 min-[1200px]:table-cell min-[1360px]:max-w-[144px]")}>{session.deviceName}</td>
+                <td className={cn(td, "max-w-[138px] text-ink-2 min-[1100px]:max-w-[152px] min-[1200px]:max-w-[136px] min-[1360px]:max-w-[180px]")}>
+                  <Tip content={session.models.join(formatText().listSeparator) || "—"}>
+                    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+                      {session.models.length ? <ModelName id={session.models[0]!} className="min-w-0" /> : "—"}
+                      {session.models.length > 1 ? <span className="shrink-0 text-ink-3">+{session.models.length - 1}</span> : null}
                     </span>
                   </Tip>
-                  {session.subagentCount > 0 ? <Badge className="shrink-0 py-0">{sessionsText().subagentCount({ subagentCount: session.subagentCount })}</Badge> : null}
-                </div>
-              </td>
-              <td className={cn(td, "hidden truncate text-ink-2 min-[1200px]:table-cell")}>{session.deviceName}</td>
-              <td className={cn(td, "truncate text-ink-2")}>
-                <Tip content={session.models.join(formatText().listSeparator) || "—"}>
-                  <span>
-                    {session.models.length ? <ModelName id={session.models[0]!} /> : "—"}
-                    {session.models.length > 1 ? <span className="text-ink-3"> +{session.models.length - 1}</span> : null}
-                  </span>
-                </Tip>
-              </td>
-              <td className={cn(td, "text-right font-medium text-ink")}>
-                <Num value={session.totalTokens} plain />
-              </td>
-              <td className={cn(td, "hidden text-right text-ink-2 min-[1200px]:table-cell")}>
-                <Num value={session.cacheReadTokens} plain />
-              </td>
-              <td className={cn(td, "text-right text-ink-2")}>
-                <Num value={session.outputTokens} plain />
-              </td>
-              <td className={cn(td, "num text-right text-ink-2")}>{usd(session.costUsd)}</td>
-              <td className={cn(td, "num text-right text-ink-2")}>{exact(session.turnCount)}</td>
-              <td className={cn(td, "pr-5 text-right text-ink-2")}>
-                <Tip content={sessionsText().timestamps({ firstUsed: dateTime(session.startedAt, timeZone), lastUsed: dateTime(session.lastUsedAt, timeZone) })}>
-                  <span>{relativeTime(session.lastUsedAt)}</span>
-                </Tip>
-              </td>
-            </tr>
-          ))}
+                </td>
+                <td className={cn(td, "text-right font-medium text-ink")}>
+                  <Num value={session.totalTokens} plain />
+                </td>
+                <td className={cn(td, "hidden text-right text-ink-2 min-[1200px]:table-cell")}>
+                  <Num value={session.cacheReadTokens} plain />
+                </td>
+                <td className={cn(td, "text-right text-ink-2")}>
+                  <Num value={session.outputTokens} plain />
+                </td>
+                <td
+                  data-testid="session-output-tps"
+                  className={cn(td, "num text-right", tps === "—" ? "text-ink-3" : "text-ink-2")}
+                >
+                  {tps}
+                </td>
+                <td className={cn(td, "num text-right text-ink-2")}>{usd(session.costUsd)}</td>
+                <td className={cn(td, "num text-right text-ink-2")}>{exact(session.turnCount)}</td>
+                <td className={cn(trailPad, tdBase, "text-right text-ink-2")}>
+                  <Tip content={text.timestamps({ firstUsed: dateTime(session.startedAt, timeZone), lastUsed: dateTime(session.lastUsedAt, timeZone) })}>
+                    <span>{relativeTime(session.lastUsedAt)}</span>
+                  </Tip>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
