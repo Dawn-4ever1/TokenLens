@@ -15,11 +15,11 @@
     <a href="#界面与亮点">界面与亮点</a> · <a href="#下载">立即下载</a> · <a href="#支持的工具">支持工具</a> · <a href="#两种用法">本机与云端</a> · <a href="#隐私">隐私边界</a> · <a href="#从源码构建">源码构建</a>
   </p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/overview-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset=".github/readme/overview-light.webp">
-    <img src=".github/readme/overview-light.webp" alt="TokenLens 总览界面演示图，展示 Tokens、成本、缓存命中率、会话数、工具分布、模型排行与每日趋势，数字均为虚构演示数据。" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/overview-zh-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset=".github/readme/overview-zh-light.webp">
+    <img src=".github/readme/overview-zh-light.webp" alt="TokenLens 总览界面演示图，展示 Tokens、成本、缓存命中率、会话数、工具分布、含输出 TPS 列的模型排行与每日趋势，数字均为虚构演示数据。" width="100%">
   </picture>
-  <p><sub>虚构演示数据 · 随 GitHub 浅色/深色模式自动切图 · 早期版本（<code>0.x</code>，应用界面目前为简体中文）</sub></p>
+  <p><sub>虚构演示数据 · 随 GitHub 浅色/深色模式自动切图 · 早期版本（<code>0.x</code>）· 支持简体中文与英文界面</sub></p>
 </div>
 
 ---
@@ -28,40 +28,56 @@
 
 - **看清 Token 花在哪** — 输入、输出、缓存读取、缓存写入、推理分开计算；缓存读取通常占九成以上，不直接等于实际扣费。
 - **API 等价成本估算** — 按 LiteLLM、OpenRouter、models.dev 三份公开价格表每天刷新估算（明确标注非实际账单：订阅制与中转站价格可能相差很大；Qoder 保留原始 credits）。
-- **输出速度和会话用量** — 总览按模型显示平均输出速度。会话详情列出每轮耗时与 TPS、子代理用量和费用占比，标出缓存读取骤降且写入激增的轮次。速度只统计耗时齐全的实测轮次，耗时可能包含等待和工具执行。
-- **订阅额度一眼可见** — 查看 Codex 和 Claude Code 的本机额度、重置倒计时和消耗节奏。读数足够时，按当前周期的平均速度预估额度能否用到重置。只在本机按需读取，不联网、不读取登录凭据、不上传。
-- **可选桌面宠物** — 在「宠物」页选一个喜欢的形象。活跃天数、会话和 Token 用量可积累经验，解锁五个成长阶段。点按小宠物看看它怎么回应。
-- 界面支持简体中文和英文，可在设置里切换。
-- **轻量后台常驻** — 基于 Tauri 2 的 Windows / macOS 托盘应用，仅在本地日志变化时读取，关闭窗口即释放界面内存；Mac 端可选在顶部状态栏显示今日总用量简写。
+- **输出速度与会话洞察** — 总览按模型展示独立 TPS 列（含子代理），会话列表直接展示主会话 TPS。会话详情列出主会话速度摘要、每轮耗时与 TPS、子代理用量和费用占比，并标出缓存读取骤降且写入激增的轮次。速度只统计耗时齐全的实测轮次，耗时可能包含等待和工具执行。
+- **订阅额度与消耗预测** — 左侧「额度」页查看 Codex 和 Claude Code 的本机 5 小时与本周额度、重置倒计时、80% 起警示与消耗节奏；读数足够时，按当前周期的平均速度预估额度能否撑到重置。只在本机按需读取，不联网、不读取登录凭据、不上传。
+- **可选桌面宠物** — 内置五只角色（TokenLens 原创角色小镜、咕咕嘎嘎，以及 Clawd、Codey、DeepSeek 小鲸鱼），并支持导入本地自定义 ZIP 宠物包。活跃天数、连续天数、会话和 Token 用量可积累经验，解锁五个成长阶段与可开关的头顶成长饰品（纸折小皇冠、星星头箍、银色小冠、金色星冠加光晕）；内置日常挂机小动作、每只九个点击互动、Claude Code / Codex 长回合跑完挥手提醒，macOS 端采用原生绘制。
+- **中英文界面切换** — 支持跟随系统语言，或在设置里即时切换简体中文与英文，看板、桌面宠物、托盘和菜单同步生效。
+- **轻量后台常驻** — 基于 Tauri 2 的 Windows / macOS 托盘应用，仅在本地日志变化时读取（并轻量探测持续写入中的活跃日志，Codex 长任务也能及时入库），关闭窗口即释放界面内存；Mac 端可选在顶部状态栏显示今日总用量简写。
 - **应用内验签更新** — 优先检查 GitHub 正式版本，失败时回退至 `tokenlens.online` 已验证发布镜像（可在设置里关闭自动检查）；点「下载并更新」后才下载、验签并安装。
-
-<p align="center"><img src=".github/readme/lensy.webp" alt="TokenLens 原创桌面宠物小镜，有一只琥珀色镜眼。" width="120"></p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/trends-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/trends-light.webp">
-        <img src=".github/readme/trends-light.webp" alt="TokenLens 趋势页演示图：按工具堆叠的每日用量、本周/本月对比、日历与星期乘小时使用习惯热力图。" width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/trends-zh-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/trends-zh-light.webp">
+        <img src=".github/readme/trends-zh-light.webp" alt="TokenLens 趋势页演示图：按工具堆叠的每日用量、本周/本月对比、日历与星期乘小时使用习惯热力图。" width="100%">
       </picture>
       <p><strong>趋势与习惯热力图</strong><br>支持小时、日、周、月粒度及按工具、模型、设备、项目堆叠展示，搭配本周/本月周期对比、日历热力与「星期 × 小时」习惯热力图。</p>
     </td>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/session-detail-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/session-detail-light.webp">
-        <img src=".github/readme/session-detail-light.webp" alt="TokenLens 会话详情演示图：展示缓存占比放大条、逐轮柱状图以及每一轮的明细表格。" width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/session-detail-zh-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/session-detail-zh-light.webp">
+        <img src=".github/readme/session-detail-zh-light.webp" alt="TokenLens 会话详情演示图：展示缓存占比放大条、子代理用量和费用占比、主会话输出 TPS、逐轮柱状图以及带缓存突变标记的明细表格。" width="100%">
       </picture>
-      <p><strong>会话与逐轮拆解</strong><br>按工具已保存标题、会话 ID、模型或项目搜索，展开即可查看会话成本汇总以及每一轮的 Token 构成与耗时；子代理用量自动归入父会话。</p>
+      <p><strong>会话速度与逐轮拆解</strong><br>按工具已保存标题、会话 ID、模型或项目搜索，在列表直接对比主会话 TPS；展开即可查看逐轮 Token 构成、耗时与 TPS、子代理用量和费用占比，以及缓存读写突变提示。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/devices-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/devices-light.webp">
-        <img src=".github/readme/devices-light.webp" alt="TokenLens 设备页演示图：汇总 Mac 与 Windows 多台电脑的用量、采集端状态与补传进度。" width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/quota-zh-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/quota-zh-light.webp">
+        <img src=".github/readme/quota-zh-light.webp" alt="TokenLens 额度页演示图：展示 Claude Code 与 Codex 的 5 小时与本周已用比例、重置倒计时和消耗节奏预测。" width="100%">
+      </picture>
+      <p><strong>订阅额度与消耗预测</strong><br>一眼查看 Codex 和 Claude Code 记在这台电脑上的 5 小时与本周额度、周期进度标线、重置倒计时与续航预估，纯本机按需读取，不联网也不碰登录信息。</p>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/pet-zh-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/pet-zh-light.webp">
+        <img src=".github/readme/pet-zh-light.webp" alt="TokenLens 宠物页演示图：展示戴着 Lv.3 星星头箍的小镜、分组动作预览、成长等级进度与形象画廊。" width="100%">
+      </picture>
+      <p><strong>桌面宠物与成长陪伴</strong><br>五只内置形象与自定义 ZIP 宠物包导入任选；可分组预览挂机小动作、点击互动与 AI 跑完提醒，随日常编程解锁头顶成长皇冠与饰品。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/devices-zh-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/devices-zh-light.webp">
+        <img src=".github/readme/devices-zh-light.webp" alt="TokenLens 设备页演示图：汇总 Mac 与 Windows 多台电脑的用量、采集端状态与补传进度。" width="100%">
       </picture>
       <p><strong>多设备汇总与状态总览</strong><br>并排查看台式机与笔记本用量、采集端版本、扫描与同步新鲜度，并用覆盖矩阵一眼发现哪台电脑少了哪部分工具记录。</p>
     </td>
@@ -69,8 +85,8 @@
       <p><strong>顺手的日常查看体验</strong></p>
       <ul>
         <li><strong>设备范围一键切换</strong> — 顶部直接选择「全账号」「本机」或单独某一台电脑。</li>
-        <li><strong>下钻与联动筛选</strong> — 按日期、设备、工具、模型、项目任意组合筛选；点击工具或日历某一天直接跳入对应会话。</li>
-        <li><strong>点击数字切换精确值</strong> — 在任意页面点击 Token 数字，即可在简写（<code>147M</code>）与完整数字之间切换。</li>
+        <li><strong>自绘区间日历与下钻筛选</strong> — 通过快捷范围或区间月历自由选择日期，按设备、工具、模型、项目任意组合筛选；点击工具或日历某一天直接跳入对应会话。</li>
+        <li><strong>点击数字切换精确值</strong> — 在任意页面点击 Token 数字，即可在简写（<code>175M</code>）与完整数字之间切换。</li>
         <li><strong>断网不丢记录</strong> — 本机 SQLite 搭配独立发送队列，离线照常采集，恢复联网后自动补传。</li>
       </ul>
     </td>
@@ -78,11 +94,11 @@
   <tr>
     <td colspan="2" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/styles-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/styles-light.webp">
-        <img src=".github/readme/styles-light.webp" alt="TokenLens 三种视觉风格对比：舒适、终端、书卷。" width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/styles-zh-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/styles-zh-light.webp">
+        <img src=".github/readme/styles-zh-light.webp" alt="TokenLens 三种视觉风格对比：舒适、终端、书卷。" width="100%">
       </picture>
-      <p><strong>三种视觉风格 · 均支持浅色与深色模式</strong> — 随时在<strong>舒适（Editorial）</strong>、<strong>终端（Graphite）</strong>与<strong>书卷（Paper）</strong>之间切换，字体、卡片密度与图表形态各有侧重，统计口径与交互方式完全一致。</p>
+      <p><strong>三种视觉风格 · 均支持浅色与深色模式</strong> — 随时在<strong>舒适（Cozy）</strong>、<strong>终端（Terminal）</strong>与<strong>书卷（Paper）</strong>之间切换，字体、卡片密度与图表形态各有侧重，统计口径与交互方式完全一致。</p>
     </td>
   </tr>
 </table>
@@ -183,6 +199,7 @@
 ## 隐私
 
 - **只取数字与必要统计标签** — 仅从 agent 日志读取 token 数、工具与模型名、时间、会话标识、工具已保存的会话标题，以及项目名称与工作区标识的单向哈希。**提示词、回答、代码、文件内容和完整文件路径绝不入库，也不会上传。**
+- **额度与宠物仅本机按需读取** — 看板窗口或可选桌面宠物开启时，Codex 与 Claude Code 的订阅额度仅从本机已有记录按需读取，不保存、不上传、不联网查询，也不读取登录凭据；AI 跑完提醒仅读取本机回合结束标记。
 - **凭据只存系统钥匙串** — 连接服务器的上传/读取凭据保存在 macOS 钥匙串或 Windows 凭据管理器中，网页视图 JS 拿不到；服务端仅保存哈希。
 - **本机模式零上传** — 处于「只在这台电脑上」模式时，不会向服务器上传任何用量记录。完整数据边界见 [隐私政策](https://tokenlens.online/privacy)。
 - **匿名更新检查** — 开启自动检查后，启动约 10 秒及每 24 小时匿名读取公开版本信息（GitHub 优先，失败回退官网验证副本），不携带任何用量或凭据；安装前强制验证 Minisign 签名，也可在设置里随时关闭。
@@ -233,7 +250,7 @@ npm run test:e2e         # Chrome 界面自动化测试（Playwright，使用内
 
 - [tokscale](https://github.com/junhoyeo/tokscale)（`MIT`）— 解析本地 agent 日志与模型定价参考。
 - [TokenTracker](https://github.com/xiufengsun/TokenTracker)（`MIT`）— 界面配色思路参考。
-- 小镜是 TokenLens 的原创角色。第三方角色归各自权利方所有。角色归属与项目关系见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 小镜和咕咕嘎嘎是 TokenLens 的原创角色。第三方角色归各自权利方所有。角色归属与项目关系见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 各 agent 与模型厂商标志归各自版权所有者所有，仅用于区分工具来源，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 许可

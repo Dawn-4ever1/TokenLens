@@ -15,11 +15,11 @@
     <a href="#highlights">Highlights</a> · <a href="#download">Download</a> · <a href="#supported-agents">Supported Agents</a> · <a href="#two-ways-to-use-it">Local &amp; Cloud</a> · <a href="#privacy">Privacy</a> · <a href="#build-from-source">Build</a>
   </p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/overview-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset=".github/readme/overview-light.webp">
-    <img src=".github/readme/overview-light.webp" alt="TokenLens Overview dashboard with synthetic demo data, showing total tokens, API-equivalent cost, cache hit rate, top agents, top models, and daily trend." width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/overview-en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset=".github/readme/overview-en-light.webp">
+    <img src=".github/readme/overview-en-light.webp" alt="TokenLens Overview dashboard with synthetic demo data, showing total tokens, API-equivalent cost, cache hit rate, top agents, top models with output TPS, and daily trend." width="100%">
   </picture>
-  <p><sub>Synthetic demo data · Switches automatically with GitHub Light &amp; Dark theme · Early release (<code>0.x</code>, UI currently in Simplified Chinese)</sub></p>
+  <p><sub>Synthetic demo data · Switches automatically with GitHub Light &amp; Dark theme · Early release (<code>0.x</code>) · English &amp; Simplified Chinese UI</sub></p>
 </div>
 
 ---
@@ -28,49 +28,65 @@
 
 - **Token anatomy, separated** — Input, output, cache read, cache write, and reasoning tokens are broken out apart, because cache reads often make up 90%+ of raw totals and are not what you pay for.
 - **API-equivalent cost reference** — Estimated daily from the public LiteLLM, OpenRouter, and `models.dev` price catalogs. Clearly marked as a reference (*not your bill*: subscriptions, team plans, and relays can differ substantially; Qoder preserves original credits).
-- **Output speed and session usage** — Compare average output speed by model and see each turn’s elapsed time and tokens per second. Timings can include waiting and tool calls. Only fully timed, measured turns count. Session details also show subagents’ shares of tokens and cost and flag sharp drops in cache reads paired with spikes in writes.
-- **Subscription quotas at a glance** — Check Codex and Claude Code quotas, reset countdowns, and usage pace. When enough data is available, an estimate based on average use this period shows whether your quota may last until reset. Read locally on demand, without network requests, credentials, or uploads.
-- **Optional desktop pet** — Choose a character from the Pet page. Active days, sessions, and token usage unlock five growth stages. Click the pet to see it react.
-- Interface in English or Simplified Chinese, switchable in Settings.
-- **Light in the background** — A native Tauri 2 tray app on Windows and macOS that reads agent logs only when files change and destroys its WebView on close. On macOS, it can optionally show today's abbreviated total in the menu bar.
+- **Output speed & session insights** — Compare average output TPS by model on Overview (including subagents) and check main-session TPS right in the Sessions list. Session details show main-session speed summaries, per-turn elapsed time and TPS, subagents' shares of tokens and cost, and flags when cache reads drop sharply while writes spike. Only fully timed, measured turns count; timings can include waiting and tool calls.
+- **Subscription limits & pace forecast** — Check Codex and Claude Code 5-hour and weekly quotas, reset countdowns, 80%+ warnings, and usage pace on the Limits page. When enough data is available, a pace estimate shows whether remaining quota may last until reset. Read locally on demand — no network requests, no credentials, nothing uploaded.
+- **Optional desktop pet** — Five built-in characters (TokenLens originals Lens and Gugu Gaga, plus Clawd, Codey, and Whaley) and local ZIP import for custom pets. Active days, streaks, sessions, and token usage unlock five growth stages with toggleable head-worn accessories (paper crown, star headband, silver crown, and golden star crown with halo). Includes daily idle activities, nine tap actions per character, gentle wave alerts when Claude Code or Codex finishes a long turn, and native rendering on macOS.
+- **English & Simplified Chinese UI** — Follows your system language or switches instantly in Settings across the dashboard, desktop pet, tray, and menus.
+- **Light in the background** — A native Tauri 2 tray app on Windows and macOS that reads logs on file changes (plus lightweight active-log probing so long Codex turns appear promptly) and destroys its WebView on close. On macOS, it can optionally show today's abbreviated total in the menu bar.
 - **Verified in-app updates** — Checks GitHub first and falls back to the verified release mirror on `tokenlens.online` (auto-check can be turned off in Settings). Downloads and installs a Minisign-verified update only when you choose.
-
-<p align="center"><img src=".github/readme/lensy.webp" alt="Lensy, the original TokenLens desktop pet with an amber camera lens." width="120"></p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/trends-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/trends-light.webp">
-        <img src=".github/readme/trends-light.webp" alt="TokenLens Trends page with stacked daily bars, period comparison, calendar, and weekday-by-hour heatmap." width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/trends-en-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/trends-en-light.webp">
+        <img src=".github/readme/trends-en-light.webp" alt="TokenLens Trends page with stacked daily bars, period comparison, calendar, and weekday-by-hour heatmap." width="100%">
       </picture>
       <p><strong>Trends &amp; Activity Heatmap</strong><br>Hourly, daily, weekly, and monthly stacked usage by tool, model, device, or project — paired with week-over-week comparisons, calendar views, and a weekday × hour rhythm heatmap.</p>
     </td>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/session-detail-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/session-detail-light.webp">
-        <img src=".github/readme/session-detail-light.webp" alt="TokenLens Session detail drawer showing per-turn token breakdown, cache composition bar, and turn table." width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/session-detail-en-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/session-detail-en-light.webp">
+        <img src=".github/readme/session-detail-en-light.webp" alt="TokenLens Session detail drawer showing token breakdown, subagent token and cost shares, main-session speed summary, per-turn TPS, and cache-shift flags." width="100%">
       </picture>
-      <p><strong>Session &amp; Per-Turn Drill-Down</strong><br>Search sessions by saved title, ID, model, or project. Inspect session cost summaries alongside every turn's token split and latency, with subagent streams rolled cleanly into their parent session.</p>
+      <p><strong>Session Speed &amp; Per-Turn Drill-Down</strong><br>Search sessions by saved title, ID, model, or project and compare main-session TPS in the list. Open any session for per-turn token splits, latency and TPS, subagent token and cost shares, and cache-shift flags.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/devices-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/devices-light.webp">
-        <img src=".github/readme/devices-light.webp" alt="TokenLens Devices page comparing usage, collector status, and sync progress across Mac and Windows computers." width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/quota-en-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/quota-en-light.webp">
+        <img src=".github/readme/quota-en-light.webp" alt="TokenLens Limits page showing Claude Code and Codex 5-hour and weekly quotas, reset countdowns, and usage pace estimates." width="100%">
       </picture>
-      <p><strong>Multi-Computer Sync &amp; Coverage</strong><br>Track desktops and laptops side by side, check collector version, scan freshness, and upload backlog, and spot which agents have logs on each machine.</p>
+      <p><strong>Subscription Limits &amp; Pace Forecast</strong><br>See the latest 5-hour and weekly limits saved locally by Codex and Claude Code, complete with reset countdowns, elapsed-window markers, and pace forecasts — all read locally without credentials or network calls.</p>
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/pet-en-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/pet-en-light.webp">
+        <img src=".github/readme/pet-en-light.webp" alt="TokenLens Pet page showing Lens wearing the Lv.3 star headband, grouped action preview buttons, growth levels, and character gallery." width="100%">
+      </picture>
+      <p><strong>Desktop Pet &amp; Growth</strong><br>Pick from five built-in companions or import a custom ZIP pet pack. Preview idle routines, tap reactions, and AI-done wave alerts, and unlock head-worn growth crowns as you code.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/devices-en-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/devices-en-light.webp">
+        <img src=".github/readme/devices-en-light.webp" alt="TokenLens Devices page comparing usage, collector status, and sync progress across Mac and Windows computers." width="100%">
+      </picture>
+      <p><strong>Multi-Computer Sync &amp; Coverage</strong><br>Track desktops and laptops side by side, check tracker version, scan freshness, and upload backlog, and spot which agents have logs on each machine.</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>Built for Daily Checking</strong></p>
       <ul>
-        <li><strong>Instant scope switching</strong> — Toggle between <em>All Account</em>, <em>This Computer</em>, or any individual machine right from the header.</li>
-        <li><strong>Cross-filter &amp; drill down</strong> — Filter by date range, agent, model, or project; click any agent row or calendar day to jump straight into matching sessions.</li>
-        <li><strong>Click any number for exact digits</strong> — Toggle between compact abbreviations (<code>147M</code>) and full exact counts anywhere on screen.</li>
+        <li><strong>Instant scope switching</strong> — Toggle between <em>All devices</em>, <em>This device</em>, or any individual machine right from the header.</li>
+        <li><strong>Custom range calendar &amp; drill-down</strong> — Pick presets or exact date spans in the built-in range calendar, filter by agent, model, or project, and click any tool or calendar day to jump straight into matching sessions.</li>
+        <li><strong>Click any number for exact digits</strong> — Toggle between compact abbreviations (<code>175M</code>) and full exact counts anywhere on screen.</li>
         <li><strong>Offline-resilient queue</strong> — Local SQLite storage and an independent outbox ensure zero missed events while offline, with automatic backfill when connected.</li>
       </ul>
     </td>
@@ -78,11 +94,11 @@
   <tr>
     <td colspan="2" valign="top">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/styles-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset=".github/readme/styles-light.webp">
-        <img src=".github/readme/styles-light.webp" alt="Comparison of the three TokenLens visual styles: Editorial, Graphite, and Paper." width="100%">
+        <source media="(prefers-color-scheme: dark)" srcset=".github/readme/styles-en-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset=".github/readme/styles-en-light.webp">
+        <img src=".github/readme/styles-en-light.webp" alt="Comparison of the three TokenLens visual styles: Cozy, Terminal, and Paper." width="100%">
       </picture>
-      <p><strong>Three Visual Styles, Light &amp; Dark</strong> — Switch anytime between <strong>Editorial</strong> (comfortable rounded cards &amp; warm gradient bars), <strong>Graphite</strong> (monospace numerals &amp; compact grid), and <strong>Paper</strong> (serif headings &amp; slim ink bars). Numbers and workflows stay identical.</p>
+      <p><strong>Three Visual Styles, Light &amp; Dark</strong> — Switch anytime between <strong>Cozy</strong> (warm rounded cards &amp; gradient bars), <strong>Terminal</strong> (monospace numerals &amp; compact grid), and <strong>Paper</strong> (editorial headings &amp; slim ink bars). Numbers and workflows stay identical.</p>
     </td>
   </tr>
 </table>
@@ -183,6 +199,7 @@ TokenLens automatically discovers supported AI coding agents on your machine wit
 ## Privacy
 
 - **Numbers and labels only** — Only statistical fields leave your agent logs: token counts, agent and model names, timestamps, session IDs, tool-saved session titles, project folder name, and a one-way hash of the workspace. **Prompts, answers, code, file contents, and full file paths are never stored in the database or uploaded.**
+- **Local-only limits & pet reads** — When the dashboard window or optional desktop pet is open, Codex and Claude Code subscription limits are read from their local records on demand (never stored, uploaded, or queried over the network, and without accessing sign-in credentials). AI completion alerts read only local end-of-turn markers.
 - **OS-keychain credentials** — Device ingest/read tokens and account sessions live in the macOS Keychain or Windows Credential Manager, never reach the WebView, and are stored on the server as hashes only.
 - **Local stays local** — In local mode, zero usage data is uploaded. Read the full [Privacy Policy](https://tokenlens.online/privacy).
 - **Anonymous update checks** — When enabled, checks run via anonymous GET requests ~10 seconds after launch and every 24 hours (GitHub first, verified release copy on `tokenlens.online` fallback) with no usage data or credentials sent. Updates are Minisign-verified before installation and can be turned off in Settings.
@@ -233,7 +250,7 @@ npm run test:e2e         # UI tests in Chrome (Playwright, synthetic mock data)
 
 - [tokscale](https://github.com/junhoyeo/tokscale) (`MIT`) — parses agent logs and provides catalog-based pricing.
 - [TokenTracker](https://github.com/xiufengsun/TokenTracker) (`MIT`) — inspiration for the warm colour system.
-- Lensy is an original TokenLens character. Third-party pet characters belong to their respective owners. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and the project’s independent status.
+- Lens and Gugu Gaga are original TokenLens characters. Third-party pet characters belong to their respective owners. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and the project's independent status.
 - Agent and vendor marks belong to their respective owners and are used solely to identify each tool; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
