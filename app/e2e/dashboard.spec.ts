@@ -2,13 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 import { clientLabel } from "../src/lib/labels";
 import { freezeClock } from "./clock";
 
-type View = "overview" | "trends" | "sessions" | "quota" | "pet" | "devices" | "cloud" | "settings";
+type View = "overview" | "trends" | "sessions" | "quota" | "leaderboard" | "pet" | "devices" | "cloud" | "settings";
 
 const VIEWS: { key: View; label: string }[] = [
   { key: "overview", label: "总览" },
   { key: "trends", label: "趋势" },
   { key: "sessions", label: "会话" },
   { key: "quota", label: "额度" },
+  { key: "leaderboard", label: "排行榜" },
   { key: "pet", label: "宠物" },
   { key: "devices", label: "设备" },
   { key: "cloud", label: "云端" },
@@ -142,7 +143,7 @@ test("the Windows sidebar aligns the brand with the page title and keeps navigat
     const brand = document.querySelector<HTMLElement>("[data-sidebar-brand]");
     const title = document.querySelector<HTMLElement>("header h1");
     const nav = document.querySelector<HTMLElement>('nav[aria-label="主导航"]');
-    const buttons = ["总览", "趋势", "会话", "额度", "宠物", "设备", "云端"].map((label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`));
+    const buttons = ["总览", "趋势", "会话", "额度", "排行榜", "宠物", "设备", "云端"].map((label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`));
     if (!image || !settings || !brand || !title || !nav || buttons.some((button) => !button)) throw new Error("Sidebar layout pieces are missing");
     const box = (element: HTMLElement) => {
       const rect = element.getBoundingClientRect();

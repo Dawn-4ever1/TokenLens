@@ -130,12 +130,9 @@ fn v14_migration_updates_indexes_and_verifies_atomic_pre_migration_backup() {
     assert_eq!(legacy_count, 1);
     drop(v13);
 
-    let upgraded = db::open(&path).expect("upgrade to v14");
+    let upgraded = db::open_with(&path, &MIGRATIONS[..14]).expect("upgrade to v14");
     let backup = upgraded.backup.expect("pre-migration backup");
-    assert_eq!(
-        db::schema_version(&upgraded.conn).expect("version"),
-        MIGRATIONS.last().unwrap().version
-    );
+    assert_eq!(db::schema_version(&upgraded.conn).expect("version"), 14);
     let partial_files = std::fs::read_dir(dir.path())
         .expect("list")
         .filter_map(Result::ok)
@@ -183,5 +180,79 @@ fn v14_migration_updates_indexes_and_verifies_atomic_pre_migration_backup() {
             )
             .expect("query index");
         assert_eq!(present, 1, "{created} must exist");
+    }
+}
+
+#[test]
+fn v15_preserves_accounts_without_enrolling_them_and_keeps_the_v14_backup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("server.sqlite");
+    let v14 = db::open_with(&path, &MIGRATIONS[..14]).expect("v14");
+    v14.conn
+        .execute(
+            "INSERT INTO accounts (id, email, tenant_id, created_at)
+             VALUES ('existing', 'existing@example.com', 'tenant_personal', 1)",
+            [],
+        )
+        .expect("existing account");
+    drop(v14);
+
+    let v15 = db::open_with(&path, &MIGRATIONS[..15]).expect("upgrade to v15");
+    assert_eq!(db::schema_version(&v15.conn).expect("version"), 15);
+    let backup = v15.backup.expect("pre-migration backup");
+    assert_eq!(version_of(&backup), 14);
+    let (accounts, memberships): (i64, i64) = v15
+        .conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM accounts WHERE id = 'existing'),
+                    (SELECT COUNT(*) FROM leaderboard_memberships)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("account consent state");
+    assert_eq!((accounts, memberships), (1, 0));
+}
+
+#[test]
+fn v16_keeps_v15_anonymous_consent_and_saves_the_old_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.sqlite");
+    let v15 = db::open_with(&path, &MIGRATIONS[..15]).unwrap();
+    v15.conn
+        .execute_batch(
+            "INSERT INTO accounts (id, email, tenant_id, created_at)
+             VALUES ('member', 'member@example.com', 'tenant_personal', 1);
+             INSERT INTO leaderboard_memberships (account_id, alias)
+             VALUES ('member', 'TL-OLDALIAS0');
+             INSERT INTO account_identities
+                 (provider, subject, account_id, email, created_at, last_login_at, display_name)
+             VALUES ('github', '1', 'member', 'member@example.com', 1, 1, 'old-login');",
+        )
+        .unwrap();
+    drop(v15);
+
+    let v16 = db::open(&path).unwrap();
+    assert_eq!(db::schema_version(&v16.conn).unwrap(), 16);
+    let backup = v16.backup.unwrap();
+    assert_eq!(version_of(&backup), 15);
+    let alias: String = v16
+        .conn
+        .query_row("SELECT alias FROM leaderboard_memberships", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(alias, "TL-OLDALIAS0");
+    for table in [
+        "leaderboard_public_ids",
+        "leaderboard_profiles",
+        "leaderboard_profile_previews",
+    ] {
+        let count: i64 = v16
+            .conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
     }
 }

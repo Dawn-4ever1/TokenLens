@@ -3,6 +3,7 @@ export const en = {
   trends: "Trends",
   sessions: "Sessions",
   quota: "Limits",
+  leaderboard: "Leaderboard",
   pet: "Pet",
   devices: "Devices",
   cloud: "Cloud",

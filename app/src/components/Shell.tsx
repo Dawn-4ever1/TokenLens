@@ -1,7 +1,7 @@
 import { useNotice } from "../i18n/react";
 import { nativeError } from "../i18n/zh-CN/nativeErrors";
 import { shellText } from "../i18n/zh-CN/shell";
-import { Cloud as CloudIcon, Gauge, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, UserRound, type LucideIcon } from "lucide-react";
+import { Cloud as CloudIcon, Gauge, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, Trophy, UserRound, type LucideIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { relativeTime } from "@/lib/format";
 import { PAGES, useNav, type Page } from "@/lib/nav";
@@ -19,6 +19,7 @@ import { ConnectServer } from "@/pages/Pairing";
 const Trends = lazy(() => import("@/pages/Trends").then((m) => ({ default: m.Trends })));
 const Sessions = lazy(() => import("@/pages/Sessions").then((m) => ({ default: m.Sessions })));
 const Quota = lazy(() => import("@/pages/Quota").then((m) => ({ default: m.Quota })));
+const Leaderboard = lazy(() => import("@/pages/Leaderboard").then((m) => ({ default: m.Leaderboard })));
 const Pet = lazy(() => import("@/pages/Pet").then((m) => ({ default: m.Pet })));
 const Devices = lazy(() => import("@/pages/Devices").then((m) => ({ default: m.Devices })));
 const Cloud = lazy(() => import("@/pages/Cloud").then((m) => ({ default: m.Cloud })));
@@ -29,6 +30,7 @@ const ICONS: Record<Page, LucideIcon> = {
   trends: TrendingUp,
   sessions: MessagesSquare,
   quota: Gauge,
+  leaderboard: Trophy,
   pet: PawPrint,
   devices: MonitorSmartphone,
   cloud: CloudIcon,
@@ -87,6 +89,8 @@ function PageView({ page }: { page: Page }): ReactNode {
       return <Sessions />;
     case "quota":
       return <Quota />;
+    case "leaderboard":
+      return <Leaderboard />;
     case "pet":
       return <Pet />;
     case "devices":

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { app } from "./api";
 import { summarizeSessionSpeed } from "./speed";
 import { todayIn } from "./range";
 import type { AppStatus, Breakdown, Devices, FilterOptions, SessionDetail, SessionPage, Summary, Timeseries } from "./types";
@@ -14,6 +15,28 @@ const get = <T,>(path: string, query: Record<string, string> = {}) => command("d
 const parts = (b: Breakdown) => b.inputTokens + b.outputTokens + b.cacheReadTokens + b.cacheWriteTokens + b.reasoningTokens;
 
 describe("mock backend keeps the API invariants", () => {
+  it("preview is private and membership-only updates preserve the public choice", async () => {
+    const source = { server: "https://dash.example.com", email: "mock@example.com" };
+    const read = () => app.leaderboard(source, "week");
+    const profile = await app.leaderboardPreview(source);
+    expect(profile.provider).toBe("github");
+    expect(JSON.stringify(profile)).not.toContain(source.email);
+    expect((await read()).joined).toBe(false);
+    await app.setLeaderboardJoined(source, true, profile);
+    await app.setLeaderboardJoined(source, true);
+    const published = await read();
+    expect(published.profile).toEqual(profile);
+    await expect(app.setLeaderboardJoined({ ...source, email: "other@example.test" }, true, null))
+      .rejects.toMatchObject({ kind: "account_mismatch" });
+    await app.setLeaderboardJoined(source, true, null);
+    const anonymous = await read();
+    expect(anonymous.joined).toBe(true);
+    expect(anonymous.alias).not.toBe(published.alias);
+    expect(JSON.stringify(anonymous)).not.toContain(profile.publicId);
+    await app.setLeaderboardJoined(source, false);
+    expect((await read()).joined).toBe(false);
+  });
+
   it("summary total equals its parts and every slice dimension", async () => {
     const summary = await get<Summary>("summary", {});
     expect(summary.totalTokens).toBeGreaterThan(0);

@@ -32,6 +32,7 @@ export const en = {
   daily: "Daily",
   weekly: "Weekly",
   monthly: "Monthly",
+  average: { hour: "Hourly avg", day: "Daily avg", week: "Weekly avg", month: "Monthly avg" },
   trends: "Trends",
   estimatedCost: "Cost (API-equivalent estimate)",
   nonCacheTokens: "Non-cache tokens (input + output + reasoning)",

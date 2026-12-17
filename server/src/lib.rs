@@ -9,6 +9,8 @@ pub mod db;
 pub mod github;
 pub mod google;
 pub mod http;
+mod leaderboard;
+mod leaderboard_profile;
 pub mod limiter;
 pub mod mailer;
 pub mod pairing_crypto;

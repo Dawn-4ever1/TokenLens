@@ -2,7 +2,7 @@
 //! authenticated account, never from a request field.
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
@@ -10,6 +10,8 @@ use http_body_util::{BodyExt, LengthLimitError, Limited};
 use crate::accounts::{self, Account, AccountError};
 use crate::db;
 use crate::http::{self, ApiError, AppState};
+use crate::leaderboard;
+use crate::leaderboard_profile;
 use crate::mailer::Mailer;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -56,7 +58,10 @@ fn valid_client_binding_id(value: &str) -> bool {
 }
 
 fn json<T: serde::Serialize>(value: &T) -> Response {
-    let mut response = axum::Json(value).into_response();
+    no_store(axum::Json(value).into_response())
+}
+
+fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -306,6 +311,156 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Ok(account) => account_reply(&state, account).await,
         Err(error) => error.into_response(),
     }
+}
+
+pub async fn leaderboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let result = async {
+        let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
+        state
+            .with_reader_snapshot(move |conn, time_zone, now| {
+                let account = leaderboard_account(conn, &token, now).map_err(Ok)?;
+                let query: leaderboard::Query =
+                    serde_urlencoded::from_str(query.as_deref().unwrap_or_default())
+                        .map_err(|_| Ok(ApiError::BadRequest))?;
+                let range = leaderboard::Range::new(query.period, time_zone, now)
+                    .ok_or(Ok(ApiError::Internal))?;
+                leaderboard::read(conn, &account, range).map_err(|error| Err(error.into()))
+            })
+            .await
+    }
+    .await;
+    no_store(result.map(axum::Json).into_response())
+}
+
+pub async fn leaderboard_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let result = async {
+        let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
+        if !token.starts_with("tls_") || token.len() > 128 {
+            return Err(ApiError::Unauthorized);
+        }
+        enum Step {
+            Ready(leaderboard_profile::Profile),
+            Fetch(leaderboard_profile::Preview, String),
+        }
+        let limits = state.clone();
+        let preview_token = token.clone();
+        let step = run_db(&state, move |conn, now| {
+            leaderboard_transaction(conn, &preview_token, now, |tx, account| {
+                if query.is_some_and(|query| !query.is_empty()) {
+                    return Err(ApiError::BadRequest);
+                }
+                if !limits.allow_auth_scoped_with("leaderboard-preview", &account.id, 30, 600) {
+                    return Err(ApiError::TooManyRequests);
+                }
+                let mut preview = leaderboard_profile::begin_preview(tx, account, now)?;
+                if let Some(url) = preview.avatar_url.take() {
+                    return Ok(Step::Fetch(preview, url));
+                }
+                Ok(Step::Ready(leaderboard_profile::finish_preview(
+                    tx, account, now, preview, None,
+                )?))
+            })
+        })
+        .await??;
+        let (preview, url) = match step {
+            Step::Ready(profile) => return Ok(profile),
+            Step::Fetch(preview, url) => (preview, url),
+        };
+        let proxy = state.avatar_data();
+        let now = state.now_ms();
+        let avatar = run_blocking(move || {
+            let (bytes, mime) = proxy.image(&url, now)?;
+            leaderboard_profile::oauth_thumbnail(&bytes, mime)
+        })
+        .await?;
+        // Re-authenticate and recheck the reservation after the network I/O.
+        // Neither the main database lock nor a read snapshot spans the fetch.
+        run_db(&state, move |conn, now| {
+            leaderboard_transaction(conn, &token, now, |tx, account| {
+                leaderboard_profile::finish_preview(tx, account, now, preview, avatar)
+                    .map_err(Into::into)
+            })
+        })
+        .await?
+    }
+    .await;
+    no_store(result.map(axum::Json).into_response())
+}
+
+pub async fn leaderboard_membership(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+    body: Body,
+) -> Response {
+    let result = async {
+        let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
+        if !token.starts_with("tls_") || token.len() > 128 {
+            return Err(ApiError::Unauthorized);
+        }
+        // Cookie-authenticated writes must not be reachable with a cross-origin
+        // simple request. Bearer clients use the same JSON contract.
+        if query.is_some_and(|query| !query.is_empty())
+            || !headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        {
+            return Err(ApiError::BadRequest);
+        }
+        let body = read_body(body).await?;
+        // Serde derives also accept positional arrays for structs.
+        if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(ApiError::BadRequest);
+        }
+        let request: leaderboard::Membership =
+            serde_json::from_slice(&body).map_err(|_| ApiError::BadRequest)?;
+        run_db(&state, move |conn, now| {
+            leaderboard_transaction(conn, &token, now, |tx, account| {
+                let joined = request.joined;
+                leaderboard::set_membership(tx, account, now, request)?;
+                Ok(serde_json::json!({ "joined": joined }))
+            })
+        })
+        .await?
+    }
+    .await;
+    no_store(result.map(axum::Json).into_response())
+}
+
+fn leaderboard_transaction<T>(
+    conn: &mut rusqlite::Connection,
+    token: &str,
+    now: i64,
+    work: impl FnOnce(&rusqlite::Transaction<'_>, &Account) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    // Serialize permission, preview and consent changes on the same writer.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| ApiError::Internal)?;
+    let account = leaderboard_account(&tx, token, now)?;
+    let result = work(&tx, &account)?;
+    tx.commit().map_err(|_| ApiError::Internal)?;
+    Ok(result)
+}
+
+fn leaderboard_account(
+    conn: &rusqlite::Connection,
+    token: &str,
+    now: i64,
+) -> Result<Account, ApiError> {
+    accounts::authenticate(conn, token, now)
+        .map_err(|_| ApiError::Internal)?
+        .ok_or(ApiError::Unauthorized)
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {

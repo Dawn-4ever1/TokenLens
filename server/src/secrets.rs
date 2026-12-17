@@ -153,6 +153,14 @@ pub fn new_token_id() -> String {
     format!("tok_{}", random_crockford(16).to_ascii_lowercase())
 }
 
+pub(crate) fn new_leaderboard_alias() -> String {
+    format!("TL-{}", random_crockford(10))
+}
+
+pub(crate) fn new_leaderboard_public_id() -> String {
+    format!("TLID-{}", random_crockford(12))
+}
+
 /// Opaque account login credential. Unlike device tokens it is never an
 /// ingest/read credential and cannot be used to upload or read usage directly.
 pub fn new_session() -> Secret {

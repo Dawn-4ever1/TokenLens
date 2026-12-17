@@ -6,6 +6,7 @@ const zhCN = {
   trends: "趋势",
   sessions: "会话",
   quota: "额度",
+  leaderboard: "排行榜",
   pet: "宠物",
   devices: "设备",
   cloud: "云端",

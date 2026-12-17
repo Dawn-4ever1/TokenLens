@@ -80,6 +80,33 @@ export interface PricingInfo {
 }
 
 export type Bucket = "hour" | "day" | "week" | "month";
+export interface LeaderboardSource { server: string; email: string }
+export type LeaderboardPeriod = "today" | "week" | "month";
+export interface LeaderboardProfile {
+  publicId: string;
+  provider: "github" | "google" | "custom";
+  displayName: string;
+  /** Bounded inline JPEG thumbnail. Never a remote image URL. */
+  avatar: string | null;
+}
+export interface LeaderboardEntry {
+  profile?: LeaderboardProfile | null;
+  rank: number;
+  alias: string;
+  totalTokens: number;
+  isMe: boolean;
+}
+export interface Leaderboard extends RangeOut {
+  supportsProfiles?: boolean;
+  profile?: LeaderboardProfile | null;
+  period: LeaderboardPeriod;
+  joined: boolean;
+  alias: string | null;
+  participantCount: number;
+  entries: LeaderboardEntry[];
+  me: LeaderboardEntry | null;
+}
+
 export type GroupBy = "none" | "client" | "model" | "device" | "project";
 
 export interface Series extends Measures {

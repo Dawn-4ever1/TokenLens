@@ -40,7 +40,7 @@ const SMALL_BODY_BYTES: usize = 16 * 1024;
 const HEARTBEAT_BODY_BYTES: usize = 256 * 1024;
 const MAX_HEARTBEAT_CLIENTS: usize = 256;
 /// JavaScript numbers are exact up to 2^53 - 1; the dashboard reads them there.
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+pub(crate) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const MAX_TEXT_BYTES: usize = 512;
 const READ_TOKEN_TOUCH_INTERVAL_MS: i64 = 5 * 60 * 1_000;
 const MAX_READ_TOKEN_TOUCH_CACHE: usize = 2_048;
@@ -400,7 +400,7 @@ impl AppState {
 impl AppState {
     /// Runs a read-only database closure on the next reader connection in the
     /// pool (or falls back to `db` in unit tests without a separate reader).
-    async fn with_reader_snapshot<T, F>(&self, work: F) -> Result<T, ApiError>
+    pub(crate) async fn with_reader_snapshot<T, F>(&self, work: F) -> Result<T, ApiError>
     where
         T: Send + 'static,
         F: FnOnce(&Connection, Tz, i64) -> Result<T, Result<ApiError, db::DbError>>
@@ -547,6 +547,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/account/devices", post(crate::auth_http::pair_device))
         .route("/api/account/avatar", get(crate::auth_http::account_avatar))
+        .route(
+            "/api/account/leaderboard",
+            get(crate::auth_http::leaderboard).post(crate::auth_http::leaderboard_membership),
+        )
+        .route(
+            "/api/account/leaderboard/preview",
+            get(crate::auth_http::leaderboard_preview),
+        )
         .route("/api/pair/claim", post(pair_claim))
         .route("/api/pair/codes", post(pair_codes))
         .route("/api/ingest/events", post(ingest_events))
@@ -597,6 +605,10 @@ pub enum ApiError {
     InvalidPairCode,
     Unauthorized,
     DeviceMismatch,
+    SharedSpace,
+    PreviewRequired,
+    MembershipChanged,
+    ProfileUnavailable,
     NotFound,
     PayloadTooLarge,
     UnsupportedEncoding,
@@ -612,7 +624,10 @@ impl ApiError {
         match self {
             Self::BadRequest => StatusCode::BAD_REQUEST,
             Self::InvalidPairCode | Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::DeviceMismatch => StatusCode::FORBIDDEN,
+            Self::DeviceMismatch | Self::SharedSpace => StatusCode::FORBIDDEN,
+            Self::PreviewRequired => StatusCode::CONFLICT,
+            Self::MembershipChanged => StatusCode::PRECONDITION_FAILED,
+            Self::ProfileUnavailable => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedEncoding => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -628,6 +643,10 @@ impl ApiError {
             Self::InvalidPairCode => "invalid_pair_code",
             Self::Unauthorized => "unauthorized",
             Self::DeviceMismatch => "device_mismatch",
+            Self::SharedSpace => "shared_space",
+            Self::PreviewRequired => "preview_required",
+            Self::MembershipChanged => "membership_changed",
+            Self::ProfileUnavailable => "profile_unavailable",
             Self::NotFound => "not_found",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedEncoding => "unsupported_encoding",

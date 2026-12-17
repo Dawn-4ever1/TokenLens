@@ -4,6 +4,17 @@
 
 use std::time::Duration;
 
+/// A single profile path segment. Shared by the leaderboard and desktop opener.
+pub fn valid_profile_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && !login.starts_with('-')
+        && !login.ends_with('-')
+        && !login.contains("--")
+        && login
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// One device-flow attempt. `device_code` is a short-lived secret; the app's
 /// Rust side keeps it and never passes it to the WebView.
 /// GitHub could not be reached or answered something unusable.

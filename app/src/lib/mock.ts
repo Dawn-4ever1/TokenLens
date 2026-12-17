@@ -2,12 +2,12 @@
 // Tauri app (api.ts only imports it when not running inside Tauri, in dev).
 import type {
   AppStatus, Breakdown, Caveat, DeviceStatus, Devices, FilterOptions, Health, Heatmap,
-  Measures, PetGrowthInfo, PetGrowthRules, PetSettings, PetSize, PetSnapshot, PetState,
+  Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, Measures, PetGrowthInfo, PetGrowthRules, PetSettings, PetSize, PetSnapshot, PetState,
   Point, Precision, SessionDetail, SessionPage, SessionSummary, SessionTurn,
   Quotas, Slice, Subagent, Timeseries, UpdateStatus,
 } from "./types";
 import { ApiError } from "./types";
-import { addDays, todayIn } from "./range";
+import { addDays, todayIn, weekStart } from "./range";
 import { summarizeSessionSpeed } from "./speed";
 
 const TZ = "Asia/Shanghai";
@@ -847,6 +847,53 @@ export function mockUpdateStatus(scenario: string | null): UpdateStatus {
   };
 }
 const updateState = mockUpdateStatus(params.get("update"));
+const boardAliases = new Map<string, string>();
+const boardProfiles = new Map<string, LeaderboardProfile>();
+const boardIds = new Map<string, string>();
+let aliasNumber = 0;
+let previewExpiredOnce = false;
+
+function mockPreview(email: string): LeaderboardProfile {
+  const existing = boardProfiles.get(email);
+  if (existing) return { ...existing };
+  if (!boardIds.has(email)) boardIds.set(email, "TLID-D7W0M3QJ" + String(boardIds.size + 1).padStart(4, "0"));
+  const publicId = boardIds.get(email)!;
+  if (params.has("email-board") || !state.accountProvider) {
+    return { provider: "custom", displayName: "", publicId, avatar: null };
+  }
+  const google = params.has("google-board") || state.accountProvider === "google";
+  return { provider: google ? "google" : "github", displayName: google ? "G User" : "octocat",
+    publicId, avatar: state.accountAvatarUrl };
+}
+
+function mockLeaderboard(email: string, period: LeaderboardPeriod): Leaderboard {
+  const to = todayIn(TZ);
+  const from = period === "today" ? to : period === "week" ? weekStart(to) : to.slice(0, 8) + "01";
+  const alias = boardAliases.get(email) ?? null;
+  const supportsProfiles = !params.has("anonymous-only");
+  const profile = boardProfiles.get(email) ?? null;
+  const examples: LeaderboardProfile[] = supportsProfiles ? [
+    { publicId: "TLID-QM53KJ7E4X2D", provider: "github", displayName: "river-lab", avatar: null },
+    { publicId: "TLID-F7EX42BN9M5T", provider: "google", displayName: "Mia Chen", avatar: null },
+    { publicId: "TLID-QT3HM69B14KY", provider: "custom", displayName: "Kite", avatar: null },
+  ] : [];
+  const factor = { today: 1, week: 4, month: 17 }[period];
+  const rows = params.has("empty-board") ? [] : [
+    ["E09A71KJ71", 15_209_481], ["32BD504EWA", 12_382_672], ["7F121C85Y2", 9_569_312],
+    ["635CBAP3GQ", 6_382_800], ["96B24DWA2F", 5_201_090], ["BDF132S37B", 5_201_090],
+    ["F24A10EV06", 2_034_640], ["190FE2RH89", 807_088],
+  ].map(([key, score], i) => ({ alias: "TL-" + key, totalTokens: Number(score) * factor, isMe: false,
+    profile: examples[i] ?? null }));
+  if (alias && !params.has("empty-board")) {
+    const { totalTokens } = dashboard("summary", { from, to }) as { totalTokens: number };
+    if (totalTokens > 0) rows.push({ alias, totalTokens, isMe: true, profile });
+  }
+  rows.sort((a, b) => b.totalTokens - a.totalTokens);
+  const entries = rows.map(row => ({ ...row, rank: 1 + rows.findIndex(r => r.totalTokens === row.totalTokens) }));
+  return { period, from, to, timeZone: TZ, joined: Boolean(alias), alias, supportsProfiles, profile,
+    participantCount: entries.length, entries, me: entries.find(r => r.isMe) ?? null };
+}
+
 const startsLocal = !params.has("server") && !params.has("offline");
 const state: AppStatus = {
   paired: !params.has("local-error"),
@@ -1200,6 +1247,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.paired = true;
       return { status: "ok", app: { ...state, collector: { ...state.collector } } };
     }
+    case "open_github_profile":
     case "open_github_device_page":
       return null;
     case "start_google_login":
@@ -1246,6 +1294,48 @@ export async function command(name: string, args: Record<string, unknown>): Prom
     }
     case "refresh_account":
       return state.accountEmail;
+    case "leaderboard":
+    case "leaderboard_preview":
+    case "set_leaderboard_joined": {
+      if (!state.accountEmail || state.mode !== "server") throw new ApiError("not_signed_in");
+      const source = args.source as LeaderboardSource;
+      if (source.email !== state.accountEmail || source.server !== state.server) throw new ApiError("account_mismatch");
+      if (params.has("expired-board")) throw new ApiError("unauthorized", 401);
+      if (params.has("old-board")) throw new ApiError("not_found", 404);
+      if (name === "leaderboard") return mockLeaderboard(state.accountEmail, args.period as LeaderboardPeriod);
+      if (params.has("shared-board")) throw new ApiError("forbidden", 403);
+      if (name === "leaderboard_preview") {
+        if (params.has("preview-error")) throw new ApiError("network");
+        if (params.has("profile-unavailable")) throw new ApiError("bad_request", 422);
+        return mockPreview(state.accountEmail);
+      }
+      if (params.has("board-write-error")) throw new ApiError("network");
+      const email = state.accountEmail;
+      const identity = args.identity as { profile: LeaderboardProfile | null; expectedAlias?: string } | null;
+      if (identity?.expectedAlias !== undefined && params.has("left-elsewhere")) {
+        boardAliases.delete(email);
+        boardProfiles.delete(email);
+      }
+      if (identity?.expectedAlias !== undefined && boardAliases.get(email) !== identity.expectedAlias) {
+        throw new ApiError("server", 412);
+      }
+      if (identity?.profile && params.has("expired-preview") && !previewExpiredOnce) {
+        previewExpiredOnce = true;
+        throw new ApiError("server", 409);
+      }
+      if (!args.joined) {
+        boardAliases.delete(email);
+        boardProfiles.delete(email);
+      } else {
+        if (!boardAliases.has(email) || (identity && Boolean(identity.profile) !== boardProfiles.has(email))) {
+          boardAliases.set(email, "TL-C7D6WA3" + String(++aliasNumber).padStart(3, "0"));
+        }
+        if (identity?.profile) boardProfiles.set(email, { ...identity.profile });
+        else if (identity) boardProfiles.delete(email);
+      }
+      if (params.has("board-lost-reply")) throw new ApiError("network");
+      return { joined: Boolean(args.joined) };
+    }
     case "account_pair_code":
       if (!state.accountEmail) throw new ApiError("not_signed_in");
       return { code: args.rotate ? "NEWW-CODE-0002" : "K7QM-4XPR", replaceable: true };

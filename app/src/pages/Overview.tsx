@@ -368,23 +368,39 @@ function pointValue(point: Point, mode: TrendMode): number {
   }
 }
 
+function trendAverage(data: Timeseries, values: number[]): number | null {
+  const asOf = new Date(data.generatedAt);
+  if (!Number.isFinite(asOf.getTime())) return null;
+  const { timeZone } = data.range;
+  let cutoff = todayIn(timeZone, asOf);
+  // The API pads the current day through 23:00. Other buckets use their start date or YYYY-MM.
+  if (data.bucket === "hour") {
+    const hour = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", hourCycle: "h23" }).format(asOf);
+    cutoff += `T${hour}:00`;
+  }
+  const elapsed = values.filter((value, i) => data.buckets[i]! <= cutoff && Number.isFinite(value));
+  const sum = elapsed.reduce((total, value) => total + value, 0);
+  return sum > 0 ? sum / elapsed.length : null;
+}
+
 export function buildTrendPoints(
   data: Timeseries | null,
   mode: TrendMode,
   preset: RangePreset,
   today: string,
-): { buckets: string[]; values: (number | null)[]; weekly: boolean } {
-  if (!data) return { buckets: [], values: [], weekly: false };
+): { buckets: string[]; values: (number | null)[]; weekly: boolean; average: number | null } {
+  if (!data) return { buckets: [], values: [], weekly: false, average: null };
   const rawValues = data.buckets.map((_, index) =>
     data.series.reduce((sum, series) => sum + (series.points[index] ? pointValue(series.points[index], mode) : 0), 0),
   );
+  const average = trendAverage(data, rawValues);
   if (!isCurrentWeekDaily(data, preset, today)) {
-    return { buckets: data.buckets, values: rawValues, weekly: false };
+    return { buckets: data.buckets, values: rawValues, weekly: false, average };
   }
   const byDate = new Map(data.buckets.map((bucket, index) => [bucket, rawValues[index] ?? 0]));
   const buckets = weekCalendarDates(today);
   const values = buckets.map((date) => (byDate.has(date) ? byDate.get(date)! : null));
-  return { buckets, values, weekly: true };
+  return { buckets, values, weekly: true, average };
 }
 
 function TrendCard({
@@ -403,15 +419,15 @@ function TrendCard({
   today: string;
 }) {
   const [mode, setMode] = useState<TrendMode>("total");
-  const { buckets, values, weekly } = useMemo(
+  const { buckets, values, weekly, average } = useMemo(
     () => buildTrendPoints(data, mode, preset, today),
     [data, mode, preset, today],
   );
+  const kind = data?.bucket ?? bucket;
+  const format = mode === "cost" ? usd : compact;
   const option = useCallback(
     (palette: Palette): ChartOption => {
-      const format = mode === "cost" ? (v: number) => usd(v) : (v: number) => compact(v);
       const formatExact = mode === "cost" ? (v: number) => usd(v) : (v: number) => exact(v);
-      const kind = data?.bucket ?? bucket;
       const comfortable = palette.direction === "editorial";
       const paper = palette.direction === "paper";
       const base = baseOption(palette);
@@ -472,6 +488,16 @@ function TrendCard({
           {
             type: "bar",
             data: values,
+            markLine: average === null ? undefined : {
+              silent: true,
+              animation: false,
+              precision: -1, // Keep sub-cent costs above the zero axis.
+              z: 2, z2: 2, // Above bars, below weekly value labels.
+              symbol: "none",
+              label: { show: false },
+              lineStyle: { color: palette.ink, type: "dashed", width: 1.5, opacity: 0.8 },
+              data: [{ yAxis: average }],
+            },
             barMaxWidth: comfortable ? (weekly ? 40 : 30) : paper ? (weekly ? 24 : 18) : palette.barMaxWidth,
             barCategoryGap: paper ? "38%" : "24%",
             itemStyle: {
@@ -489,6 +515,8 @@ function TrendCard({
                   show: true,
                   position: "top",
                   distance: 6,
+                  backgroundColor: comfortable ? palette.surface : palette.resolve("var(--bg)"),
+                  padding: [1, 3],
                   color: palette.ink2,
                   fontSize: 11,
                   fontFamily: palette.fontFamily,
@@ -499,17 +527,27 @@ function TrendCard({
         ],
       };
     },
-    [data, buckets, values, weekly, today, mode, bucket],
+    [data, buckets, values, weekly, average, today, mode, kind, format],
   );
-  const unit = { hour: overviewText().hourly, day: overviewText().daily, week: overviewText().weekly, month: overviewText().monthly }[data?.bucket ?? bucket];
+  const unit = { hour: overviewText().hourly, day: overviewText().daily, week: overviewText().weekly, month: overviewText().monthly }[kind];
   return (
     <Card
       bodyClassName="flex flex-col"
       title={overviewText().trends}
-      subtitle={overviewText().trendSubtitle({
-        interval: unit,
-        metric: mode === "cost" ? overviewText().estimatedCost : mode === "nonCache" ? overviewText().nonCacheTokens : overviewText().totalTokens,
-      })}
+      subtitle={
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span>{overviewText().trendSubtitle({
+            interval: unit,
+            metric: mode === "cost" ? overviewText().estimatedCost : mode === "nonCache" ? overviewText().nonCacheTokens : overviewText().totalTokens,
+          })}</span>
+          {average !== null && (
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-medium tabular-nums text-ink-2">
+              <span aria-hidden className="w-5 border-t-[1.5px] border-dashed border-ink/80" />
+              {overviewText().average[kind]} {format(average)}
+            </span>
+          )}
+        </span>
+      }
       action={
         <Segmented
           size="sm"

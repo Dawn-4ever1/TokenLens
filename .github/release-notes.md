@@ -2,15 +2,17 @@
 
 ## 本版变化
 
-- 会话列表新增 TPS 列，可直接比较各主会话的输出速度
-- 总览把模型 TPS 移到独立一列，模型名和图标恢复单行居中
-- 悬停或聚焦 TPS 表头，可查看单位和子代理是否计入统计
+- 总览趋势图新增平均线，可对比所选时段的用量和成本
+- 登录后可查看同服用户的今日、本周和本月用量榜
+- 自愿参榜，默认匿名。可预览并确认公开身份，随时切回匿名或退榜
+- 邮箱用户可自选昵称和头像，榜单不展示邮箱
 
 ## What's new
 
-- Compare output speed across main sessions in the new TPS column without opening each session.
-- Model TPS now has its own column in Overview, keeping each model name and icon centered on one line.
-- Hover over or focus either TPS header to see the unit and whether subagents are included.
+- Compare usage and cost against the average for the selected period in Overview.
+- Sign in to see daily, weekly, and monthly token rankings on your server.
+- Joining is optional and anonymous by default. Preview and confirm a public profile, switch back to anonymous, or leave at any time.
+- Email users can choose a nickname and an optional avatar. The leaderboard never shows email addresses.
 
 ## 下载
 
@@ -23,7 +25,9 @@
 
 ## 自建服务器升级
 
-自建用户可直接更新桌面应用，原有设置、配对和历史记录都会保留。要在云端会话列表查看 TPS，请同时升级服务端。旧版服务端对应的这一列会显示「—」。本版无需迁移数据库。
+排行榜需要配套服务端。升级前请先备份数据库。新版服务端会自动将 v14 数据库升级至 v16，已有账号不会自动参榜。仅更新桌面应用也能使用总览平均线。
+
+The leaderboard requires an updated server. Back up your database before upgrading. The server migrates schema v14 to v16 automatically and leaves existing accounts opted out. The Overview average line also works with older servers.
 
 ## 第一次打开
 

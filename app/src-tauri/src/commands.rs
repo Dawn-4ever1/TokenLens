@@ -553,6 +553,11 @@ fn adopt<R: tauri::Runtime>(
     let saved = {
         let state = app.state::<AppState>();
         let _connection = lock(&state.connection);
+        // A device-only pairing must not inherit an account session, including
+        // one established while the pairing request was in flight.
+        if !rotating && state.account_session().is_some() {
+            return Err(CommandError::new("account_mismatch"));
+        }
         adopt_locked(app, next, rotating)
     };
     if saved.is_ok() || rotating {
@@ -849,6 +854,9 @@ pub async fn pair_device(
     };
     blocking(app, move |app| {
         let state = app.state::<AppState>();
+        if state.account_session().is_some() {
+            return Err(CommandError::new("account_mismatch"));
+        }
         let next = credentials::claim(state.remote.transport(), &server, &code, form_factor, &name)
             .map_err(pair_error)?;
         adopt(app, next, false)?;
@@ -1413,6 +1421,108 @@ pub async fn open_google_auth_page(caller: WebviewWindow, url: String) -> CmdRes
     .await
 }
 
+/// Non-secret UI snapshot. Never use client-supplied values as a destination
+/// or identity. An old confirmation cannot authorize the next account.
+#[derive(serde::Deserialize)]
+pub struct LeaderboardSource {
+    server: String,
+    email: String,
+}
+
+impl LeaderboardSource {
+    fn check(&self, state: &AppState, session: &str) -> CmdResult<Credentials> {
+        let _guard = lock(&state.connection);
+        let signed_in = || CommandError::new("not_signed_in");
+        let current = state.account_session().ok_or_else(signed_in)?;
+        let server = state.server_credentials().ok_or_else(signed_in)?;
+        if current != session
+            || state.account_email().as_deref() != Some(self.email.as_str())
+            || self.server != server.server_url
+        {
+            return Err(CommandError::new("account_mismatch"));
+        }
+        Ok(server)
+    }
+
+    fn send<R: tauri::Runtime, T>(
+        &self,
+        app: &AppHandle<R>,
+        session: &str,
+        request: impl FnOnce(&str, &str) -> CmdResult<T>,
+    ) -> CmdResult<T> {
+        let state = app.state::<AppState>();
+        let server = self.check(&state, session)?;
+        let reply = request(&server.server_url, session);
+        if self.check(&state, session)? != server {
+            return Err(CommandError::new("account_mismatch"));
+        }
+        if let Err(error) = &reply
+            && error.kind == "unauthorized"
+        {
+            handle_account_refresh(app, session, Some(server), Err(error.clone()))?;
+        }
+        reply
+    }
+}
+
+async fn leaderboard_request<T: Send + 'static>(
+    caller: WebviewWindow,
+    source: LeaderboardSource,
+    request: impl FnOnce(&str, &str) -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    require_main(&caller)?;
+    let app = caller.app_handle().clone();
+    let session = app
+        .state::<AppState>()
+        .account_session()
+        .ok_or(CommandError::new("not_signed_in"))?;
+    blocking(app, move |app| source.send(app, &session, request)).await
+}
+
+#[tauri::command]
+pub async fn leaderboard(
+    caller: WebviewWindow,
+    source: LeaderboardSource,
+    period: String,
+) -> CmdResult<crate::account::Leaderboard> {
+    leaderboard_request(caller, source, move |server, session| {
+        crate::account::leaderboard(server, session, &period)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_github_profile(caller: WebviewWindow, login: String) -> CmdResult<()> {
+    require_main(&caller)?;
+    let url = crate::account::github_profile_url(&login)
+        .ok_or_else(|| CommandError::new("bad_request"))?;
+    blocking(caller.app_handle().clone(), move |_app| {
+        browser_command(&url).map_err(|_| CommandError::new("server"))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn leaderboard_preview(
+    caller: WebviewWindow,
+    source: LeaderboardSource,
+) -> CmdResult<crate::account::LeaderboardProfile> {
+    leaderboard_request(caller, source, crate::account::leaderboard_preview).await
+}
+
+#[tauri::command]
+pub async fn set_leaderboard_joined(
+    caller: WebviewWindow,
+    source: LeaderboardSource,
+    joined: bool,
+    identity: Option<crate::account::IdentityChange>,
+) -> CmdResult<Value> {
+    leaderboard_request(caller, source, move |server, session| {
+        crate::account::set_leaderboard_joined(server, session, joined, identity)
+    })
+    .await
+}
+
 /// The space's persistent, replaceable pairing code. Requires a sign-in.
 #[tauri::command]
 pub async fn account_pair_code(caller: WebviewWindow, rotate: bool) -> CmdResult<Value> {
@@ -1798,6 +1908,50 @@ mod tests {
             }
         }
         panic!("test queue stayed busy: {}", dir.display());
+    }
+
+    #[test]
+    fn leaderboard_actions_are_bound_to_the_displayed_account_and_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(Paths {
+            keychain_service: "unused-test-store".into(),
+            state_dir: dir.path().to_path_buf(),
+            home: None,
+        });
+        let mut credentials = lock(&state.local_credentials).clone().unwrap();
+        credentials.server_url = "https://fixture.example".into();
+        let source = LeaderboardSource {
+            server: credentials.server_url.clone(),
+            email: "first@example.test".into(),
+        };
+        assert_eq!(
+            source.check(&state, "session1").unwrap_err().kind,
+            "not_signed_in"
+        );
+        *lock(&state.server_credentials) = Some(credentials);
+        *lock(&state.account_email) = Some(source.email.clone());
+        *lock(&state.account_session) = Some("session1".into());
+        assert_eq!(
+            source.check(&state, "session1").unwrap().server_url,
+            source.server
+        );
+        *lock(&state.account_session) = Some("session2".into());
+        assert_eq!(
+            source.check(&state, "session1").unwrap_err().kind,
+            "account_mismatch"
+        );
+        *lock(&state.account_email) = Some("second@example.test".into());
+        assert_eq!(
+            source.check(&state, "session2").unwrap_err().kind,
+            "account_mismatch"
+        );
+        *lock(&state.account_email) = Some(source.email.clone());
+        lock(&state.server_credentials).as_mut().unwrap().server_url =
+            "https://other.example".into();
+        assert_eq!(
+            source.check(&state, "session2").unwrap_err().kind,
+            "account_mismatch"
+        );
     }
 
     #[test]
@@ -2487,6 +2641,60 @@ mod tests {
         assert!(State::exists_in(dir.path()));
         assert_eq!(state.account_session().as_deref(), Some("tls_new"));
         assert_eq!(state.account_email().as_deref(), Some("new@example.test"));
+    }
+
+    #[test]
+    fn only_a_current_leaderboard_rejection_clears_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .manage(AppState::load(Paths {
+                keychain_service: "unused-test-store".into(),
+                state_dir: dir.path().to_path_buf(),
+                home: None,
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let app = app.handle();
+        let state = app.state::<AppState>();
+        let original = Credentials {
+            server_url: "https://fixture.example".into(),
+            ..state
+                .remote
+                .local()
+                .unwrap()
+                .pair(FormFactor::Desktop, "Cloud")
+                .unwrap()
+        };
+        let source = LeaderboardSource {
+            server: original.server_url.clone(),
+            email: "fixture@example.test".into(),
+        };
+        adopt(app, original.clone(), false).unwrap();
+        *lock(&state.account_session) = Some("first".into());
+        *lock(&state.account_email) = Some(source.email.clone());
+        let replacement = Credentials {
+            server_url: "https://other.example".into(),
+            ..original.clone()
+        };
+        assert_eq!(
+            adopt(app, replacement, false).unwrap_err().kind,
+            "account_mismatch"
+        );
+        let stale = source.send(app, "first", |_, _| {
+            *lock(&state.account_session) = Some("second".into());
+            Err::<(), _>(CommandError::from_status(401))
+        });
+        assert_eq!(stale.unwrap_err().kind, "account_mismatch");
+        assert_eq!(state.account_session().as_deref(), Some("second"));
+        assert_eq!(state.server_credentials(), Some(original));
+        let current = source.send(app, "second", |_, _| {
+            Err::<(), _>(CommandError::from_status(401))
+        });
+        assert_eq!(current.unwrap_err().kind, "unauthorized");
+        assert!(state.account_session().is_none());
+        assert!(state.account_email().is_none());
+        assert!(state.server_credentials().is_none());
+        assert_eq!(status(app).mode, Some("local"));
     }
 
     #[test]

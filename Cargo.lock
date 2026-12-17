@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "collector"
-version = "0.5.55"
+version = "0.5.56"
 dependencies = [
  "chrono",
  "clap",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "collector-core"
-version = "0.5.55"
+version = "0.5.56"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -846,6 +846,12 @@ dependencies = [
  "walkdir",
  "zstd",
 ]
+
+[[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "colorchoice"
@@ -1926,6 +1932,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gif"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
+dependencies = [
+ "color_quant",
+ "weezl",
+]
+
+[[package]]
 name = "gio"
 version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2466,11 +2482,15 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "image-webp",
  "moxcms",
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -5835,7 +5855,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenlens-app"
-version = "0.5.55"
+version = "0.5.56"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5894,6 +5914,7 @@ dependencies = [
  "getrandom 0.3.4",
  "http-body",
  "http-body-util",
+ "image",
  "minisign-verify",
  "reqwest 0.12.28",
  "rusqlite",

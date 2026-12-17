@@ -89,6 +89,7 @@ describe("weekly trend helpers", () => {
       buckets: weekCalendarDates("2026-11-23"),
       values: [5000, null, null, null, null, null, null],
       weekly: true,
+      average: 5000,
     });
   });
 
@@ -105,15 +106,20 @@ describe("weekly trend helpers", () => {
     expect(buildTrendPoints(data, "total", "week", "2026-11-24").values).toEqual([0, 2000, null, null, null, null, null]);
     expect(buildTrendPoints(data, "nonCache", "week", "2026-11-24").values).toEqual([0, 600, null, null, null, null, null]);
     expect(buildTrendPoints(data, "cost", "week", "2026-11-24").values).toEqual([0, 2.25, null, null, null, null, null]);
+    expect(buildTrendPoints(data, "total", "week", "2026-11-24").average).toBe(1000);
+    expect(buildTrendPoints(data, "nonCache", "week", "2026-11-24").average).toBe(300);
+    expect(buildTrendPoints(data, "cost", "week", "2026-11-24").average).toBe(1.125);
   });
 
   it("projects Sunday with all 7 elapsed days and no null slots", () => {
     const dates = weekCalendarDates("2026-11-29");
     const data = makeSeries("2026-11-23", "2026-11-29", dates, dates.map((_, i) => makePoint({ totalTokens: (i + 1) * 100 })));
+    data.generatedAt = "2026-11-29T00:00:00Z";
     expect(buildTrendPoints(data, "total", "week", "2026-11-29")).toEqual({
       buckets: dates,
       values: [100, 200, 300, 400, 500, 600, 700],
       weekly: true,
+      average: 400,
     });
   });
 
@@ -124,7 +130,30 @@ describe("weekly trend helpers", () => {
       buckets: ["2026-11-01", "2026-11-24"],
       values: [10, 20],
       weekly: false,
+      average: 15,
     });
+  });
+});
+
+describe("overview trend average", () => {
+  it("uses the source time zone and includes the current hour, but not future hours", () => {
+    const day = "2026-11-24";
+    const hours = Array.from({ length: 24 }, (_, i) => `${day}T${String(i).padStart(2, "0")}:00`);
+    const data = makeSeries(day, day, hours, hours.map((_, i) => makePoint({ totalTokens: i === 8 ? 900 : 0 })), "hour");
+    // 00:00 UTC is 08:00 in Shanghai.
+    expect(buildTrendPoints(data, "total", "today", day).average).toBe(100);
+    data.generatedAt = "2026-11-25T00:00:00Z";
+    expect(buildTrendPoints(data, "total", "custom", "2026-11-25").average).toBe(37.5);
+  });
+
+  it("excludes future periods and hides the line when no values are positive", () => {
+    const today = "2026-11-24";
+    const data = makeSeries("2026-10-01", "2026-12-31", ["2026-10", "2026-11", "2026-12"],
+      [makePoint(), makePoint({ totalTokens: 0 }), makePoint({ totalTokens: 0 })], "month");
+    expect(buildTrendPoints(data, "total", "custom", today).average).toBe(500);
+    data.series = [];
+    expect(buildTrendPoints(data, "total", "custom", today).average).toBeNull();
+    expect(buildTrendPoints(null, "total", "week", today).average).toBeNull();
   });
 });
 

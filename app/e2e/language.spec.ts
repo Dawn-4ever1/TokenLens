@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { freezeClock } from "./clock";
 
-const pages = ["Overview", "Trends", "Sessions", "Limits", "Pet", "Devices", "Cloud", "Settings"];
+const pages = ["Overview", "Trends", "Sessions", "Limits", "Leaderboard", "Pet", "Devices", "Cloud", "Settings"];
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const nav = (page: Page, name: string) => page.getByRole("navigation").getByRole("button", { name, exact: true });
 const radio = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
@@ -89,6 +89,7 @@ for (const { direction, theme, width } of variants) {
         Trends: page.getByText("Usage trends", {exact:true}).first(),
         Sessions: page.locator("tbody tr").first(),
         Limits: page.getByRole("meter").first(),
+        Leaderboard: button(page, "Join leaderboard"),
         Pet: page.getByTestId("pet-preview-canvas"),
         Devices: button(page,"Actions for MacBook Pro"),
         Cloud: button(page,"Manage devices"),

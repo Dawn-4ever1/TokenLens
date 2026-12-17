@@ -6,7 +6,7 @@ export const en = {
   account: ({ name }: { name: string | null | undefined }) => `Account ${name}`,
   openAccount: "Open account menu",
   signOut: "Sign out",
-  signOutHint: "Signing out stops cloud sync and shows only this computer. Local tracking continues. Your cloud devices and history stay in your space and reappear when you sign in again.",
+  signOutHint: "Signing out stops cloud sync and shows only this computer. Local tracking continues. Your cloud devices and history stay in your space and reappear when you sign in again. Signing out does not remove you from the leaderboard.",
   cancel: "Cancel",
   syncHint: "Sign in to sync usage across computers",
   signInForSync: "Sign in to sync devices",

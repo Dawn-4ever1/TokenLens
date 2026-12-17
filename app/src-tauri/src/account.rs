@@ -485,6 +485,180 @@ pub fn create_device(
     Ok(credential)
 }
 
+#[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ProfileProvider {
+    Github,
+    Google,
+    Custom,
+}
+
+/// Only labels and inline thumbnails cross this boundary. In particular, do
+/// not forward provider subjects, account emails, or arbitrary image URLs.
+#[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaderboardProfile {
+    public_id: String,
+    provider: ProfileProvider,
+    display_name: String,
+    avatar: Option<String>,
+}
+
+pub fn github_profile_url(login: &str) -> Option<String> {
+    tokenlens_server::github::valid_profile_login(login)
+        .then(|| format!("https://github.com/{login}"))
+}
+
+impl LeaderboardProfile {
+    fn valid(&self, preview: bool) -> bool {
+        let name = self.display_name.as_str();
+        let id_ok = self.public_id.strip_prefix("TLID-").is_some_and(|id| {
+            id.len() == 12
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        });
+        let name_ok = name.trim() == name && !name.chars().any(|ch| {
+            ch.is_control()
+                || matches!(ch, '@' | '\u{ff20}' | '\u{fe6b}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
+        }) && match self.provider {
+            ProfileProvider::Github => tokenlens_server::github::valid_profile_login(name),
+            ProfileProvider::Google => (1..=64).contains(&name.chars().count()),
+            ProfileProvider::Custom => (preview || !name.is_empty()) && name.chars().count() <= 24,
+        };
+        id_ok
+            && name_ok
+            && self.avatar.as_deref().is_none_or(|url| {
+                url.len() <= 12_288
+                    && url
+                        .strip_prefix("data:image/jpeg;base64,")
+                        .and_then(|data| STANDARD.decode(data).ok())
+                        .is_some_and(|bytes| {
+                            bytes.starts_with(b"\xff\xd8\xff") && bytes.ends_with(b"\xff\xd9")
+                        })
+            })
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeaderboardEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<LeaderboardProfile>,
+    rank: u64,
+    alias: String,
+    total_tokens: u64,
+    is_me: bool,
+}
+
+// Deserialize before crossing the WebView boundary. Only public totals and the
+// caller's own participation state belong in this view.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Leaderboard {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_profiles: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<LeaderboardProfile>,
+    period: String,
+    from: String,
+    to: String,
+    time_zone: String,
+    joined: bool,
+    alias: Option<String>,
+    participant_count: u64,
+    entries: Vec<LeaderboardEntry>,
+    me: Option<LeaderboardEntry>,
+}
+
+pub fn leaderboard(server: &str, session: &str, period: &str) -> CmdResult<Leaderboard> {
+    if !matches!(period, "today" | "week" | "month") {
+        return Err(CommandError::new("bad_request"));
+    }
+    let path = format!("/api/account/leaderboard?period={period}");
+    let body = session_get(&server_url(server)?, session, &path)?;
+    parse_leaderboard(body, period)
+}
+
+fn parse_leaderboard(body: Value, period: &str) -> CmdResult<Leaderboard> {
+    let board: Leaderboard =
+        serde_json::from_value(body).map_err(|_| CommandError::new("server"))?;
+    let valid_profile =
+        |p: &LeaderboardProfile| board.supports_profiles == Some(true) && p.valid(false);
+    if board.period != period
+        || board.entries.len() > 50
+        || !board.profile.as_ref().is_none_or(valid_profile)
+        || (!board.joined && (board.profile.is_some() || board.me.is_some()))
+        || board.entries.iter().chain(&board.me).any(|entry| {
+            !entry.profile.as_ref().is_none_or(valid_profile)
+                || (entry.is_me && (!board.joined || entry.profile != board.profile))
+        })
+    {
+        return Err(CommandError::new("server"));
+    }
+    Ok(board)
+}
+
+pub fn leaderboard_preview(server: &str, session: &str) -> CmdResult<LeaderboardProfile> {
+    let body = session_get(
+        &server_url(server)?,
+        session,
+        "/api/account/leaderboard/preview",
+    )?;
+    let preview: LeaderboardProfile =
+        serde_json::from_value(body).map_err(|_| CommandError::new("server"))?;
+    if !preview.valid(true) {
+        return Err(CommandError::new("server"));
+    }
+    Ok(preview)
+}
+
+// Preserve three states over IPC: no identity change, anonymous, or public.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentityChange {
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    profile: Option<LeaderboardProfile>,
+    expected_alias: Option<String>,
+}
+
+fn membership_body(joined: bool, identity: Option<IdentityChange>) -> CmdResult<Value> {
+    let mut request = json!({ "joined": joined });
+    if let Some(change) = identity {
+        if !joined || change.profile.as_ref().is_some_and(|p| !p.valid(false)) {
+            return Err(CommandError::new("bad_request"));
+        }
+        request["profile"] = json!(change.profile);
+        if let Some(alias) = change.expected_alias {
+            request["expectedAlias"] = json!(alias);
+        }
+    }
+    Ok(request)
+}
+
+pub fn set_leaderboard_joined(
+    server: &str,
+    session: &str,
+    joined: bool,
+    identity: Option<IdentityChange>,
+) -> CmdResult<Value> {
+    let body = session_post(
+        &server_url(server)?,
+        session,
+        "/api/account/leaderboard",
+        &membership_body(joined, identity)?,
+    )?;
+    confirm_leaderboard_membership(body, joined)
+}
+
+fn confirm_leaderboard_membership(body: Value, joined: bool) -> CmdResult<Value> {
+    if body["joined"].as_bool() != Some(joined) {
+        return Err(CommandError::new("server"));
+    }
+    Ok(json!({ "joined": joined }))
+}
+
 /// The space's replaceable pairing code, shown only after signing in.
 pub fn pair_code(server: &str, session: &str, rotate: bool) -> CmdResult<String> {
     let server = server_url(server)?;
@@ -665,6 +839,190 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn leaderboard_public_profile_is_scoped_and_bounded() {
+        let profile = json!({"publicId":"TLID-A1B2C3D4E5F6", "provider":"github", "displayName":"dev-123", "avatar":null});
+        let mut response = json!({
+            "period":"week","from":"2026-12-14","to":"2026-12-16","timeZone":"UTC",
+            "supportsProfiles":true,"joined":false,"alias":null, "participantCount":1, "me":null,
+            "entries":[{"rank":1,"alias":"TL-73DG2AFX93","totalTokens":1234,"isMe":false,"profile":profile}]
+        });
+        response["entries"][0]["profile"]["email"] = json!("private@example.test");
+        let board = parse_leaderboard(response.clone(), "week").unwrap();
+        assert_eq!(
+            serde_json::to_value(board).unwrap()["entries"][0]["profile"],
+            profile
+        );
+        for (field, invalid) in [
+            ("publicId", json!("internal_id")),
+            ("avatar", json!("https://example.test/avatar")),
+            ("avatar", json!("data:image/jpeg;base64,AAAA")),
+            (
+                "avatar",
+                json!("data:image/jpeg;base64,".to_owned() + &"A".repeat(12_288)),
+            ),
+            ("displayName", json!("dev@example.test")),
+            ("displayName", json!("dev/other")),
+            ("provider", json!("unknown")),
+        ] {
+            let mut bad = response.clone();
+            bad["entries"][0]["profile"][field] = invalid;
+            assert!(parse_leaderboard(bad, "week").is_err(), "{field}");
+        }
+        response["profile"] = profile;
+        assert!(parse_leaderboard(response, "week").is_err());
+    }
+
+    #[test]
+    fn leaderboard_distinguishes_membership_anonymous_and_public() {
+        let change = |p: Value| Some(serde_json::from_value(json!({"profile":p})).unwrap());
+        let mut p = json!({"publicId":"TLID-A1B2C3D4E5F6","provider":"custom","displayName":"","avatar":null});
+        assert_eq!(membership_body(true, None).unwrap(), json!({"joined":true}));
+        assert_eq!(
+            membership_body(false, None).unwrap(),
+            json!({"joined":false})
+        );
+        assert_eq!(
+            membership_body(true, change(Value::Null)).unwrap(),
+            json!({"joined":true,"profile":null})
+        );
+        assert!(
+            serde_json::from_value::<LeaderboardProfile>(p.clone())
+                .unwrap()
+                .valid(true)
+        );
+        assert!(membership_body(true, change(p.clone())).is_err());
+        for name in [
+            "  ",
+            "name@example.test",
+            "bad\u{202e}name",
+            &"X".repeat(25),
+        ] {
+            p["displayName"] = json!(name);
+            assert!(membership_body(true, change(p.clone())).is_err());
+        }
+        p["displayName"] = json!("Pine");
+        assert_eq!(
+            membership_body(true, change(p.clone())).unwrap(),
+            json!({"joined":true,"profile":p})
+        );
+        assert!(membership_body(false, change(p)).is_err());
+    }
+
+    #[test]
+    fn github_profile_is_a_single_login_on_a_fixed_origin() {
+        assert_eq!(
+            github_profile_url("dev-123").as_deref(),
+            Some("https://github.com/dev-123")
+        );
+        for value in [
+            "",
+            "a/b",
+            "a?x",
+            "../login",
+            "a%2Fb",
+            "a--b",
+            "-a",
+            "a-",
+            "a@b",
+            "a\n",
+            &"z".repeat(40),
+        ] {
+            assert!(github_profile_url(value).is_none());
+        }
+    }
+
+    #[test]
+    fn leaderboard_only_forwards_rank_fields_and_accepts_known_periods() {
+        let row = json!({"rank": 1, "alias": "A3746D", "totalTokens": 90, "isMe": true});
+        let mut response = json!({
+            "period": "week", "from": "2026-11-23", "to": "2026-11-24", "timeZone": "UTC",
+            "joined": true, "alias": "A3746D", "participantCount": 1, "entries": [row], "me": row
+        });
+        let expected = response.clone();
+        response["email"] = json!("omitted");
+        response["entries"][0]["deviceId"] = json!("omitted");
+        response["me"]["accountId"] = json!("omitted");
+        assert!(parse_leaderboard(response.clone(), "today").is_err());
+        let board = parse_leaderboard(response.clone(), "week").unwrap();
+        response["entries"] = json!(vec![row; 51]);
+        assert!(parse_leaderboard(response, "week").is_err());
+        assert!(confirm_leaderboard_membership(json!({"joined":false}), true).is_err());
+        assert_eq!(
+            confirm_leaderboard_membership(json!({"joined":true, "extra":"omitted"}), true)
+                .unwrap(),
+            json!({"joined":true})
+        );
+        assert_eq!(serde_json::to_value(board).unwrap(), expected);
+        assert_eq!(
+            leaderboard("", "", "other").err().unwrap().kind,
+            "bad_request"
+        );
+    }
+
+    // Use the production HTTP router and the desktop transport, independently
+    // of the JS mock. An account with zero events must still control visibility.
+    #[tokio::test]
+    async fn leaderboard_desktop_and_server_round_trip_visibility_without_usage() {
+        use std::sync::Arc;
+        use tokenlens_server::{accounts, clock::ManualClock, db, http::AppState};
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test.sqlite");
+        let mut conn = db::open(&db_path).unwrap().conn;
+        let now = 1_800_000_000_000;
+        let email = "test@example.test";
+        let code = accounts::stage_code(&conn, email, now).unwrap();
+        accounts::mark_sent(&conn, email).unwrap();
+        let login = accounts::login(&mut conn, email, code.expose(), now).unwrap();
+        let state = AppState::new(conn, Arc::new(ManualClock::new(now)))
+            .with_reader(db::open_reader(&db_path).unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(tokenlens_server::serve(
+            listener,
+            state,
+            std::future::pending(),
+        ));
+        tokio::task::spawn_blocking(move || {
+            let session = login.session.expose();
+            let read = || leaderboard(&server, session, "week").unwrap();
+            let mut preview = leaderboard_preview(&server, session).unwrap();
+            assert!(!read().joined);
+            assert!(preview.provider == ProfileProvider::Custom);
+            let id = preview.public_id.clone();
+            preview.display_name = "Pine".into();
+            let publish = IdentityChange {
+                profile: Some(preview),
+                expected_alias: None,
+            };
+            set_leaderboard_joined(&server, session, true, Some(publish)).unwrap();
+            let published = read();
+            assert!(published.me.is_none() && published.joined);
+            assert_eq!(published.profile.unwrap().display_name, "Pine");
+            set_leaderboard_joined(&server, session, true, None).unwrap();
+            assert_eq!(read().profile.unwrap().public_id, id);
+            set_leaderboard_joined(
+                &server,
+                session,
+                true,
+                Some(IdentityChange {
+                    profile: None,
+                    expected_alias: published.alias.clone(),
+                }),
+            )
+            .unwrap();
+            let anonymous = read();
+            assert_ne!(anonymous.alias, published.alias);
+            assert!(anonymous.profile.is_none() && anonymous.joined);
+            set_leaderboard_joined(&server, session, false, None).unwrap();
+            assert!(!read().joined);
+            assert_eq!(leaderboard_preview(&server, session).unwrap().public_id, id);
+        })
+        .await
+        .unwrap();
+        task.abort();
+    }
 
     fn avatar_fixture(status: &str, mime: &str, body: &[u8]) -> (Option<String>, String) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");

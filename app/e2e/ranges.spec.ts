@@ -195,14 +195,45 @@ async function readChartOption(chart: import("@playwright/test").Locator) {
     if (!instance) throw new Error("ECharts instance is missing");
     const option = instance.getOption() as {
       xAxis: { data: string[] }[];
-      series: { type: string; data: (number | null)[] }[];
+      series: {
+        type: string;
+        data: (number | null)[];
+        markLine?: { data: { yAxis: number }[]; lineStyle: { type: string }; silent: boolean };
+      }[];
     };
     return {
       xAxisData: option.xAxis[0]?.data ?? [],
-      series: option.series.map((s) => ({ type: s.type, data: s.data })),
+      series: option.series.map((s) => ({
+        type: s.type,
+        data: s.data,
+        average: s.markLine?.data[0]?.yAxis,
+        lineStyle: s.markLine?.lineStyle.type,
+        silent: s.markLine?.silent,
+      })),
     };
   });
 }
+
+test("Overview average follows the selected metric and includes zero-usage hours", async ({ page }) => {
+  await freezeClock(page);
+  await openOverview(page, 900);
+  const chart = page.getByRole("img", { name: "用量趋势柱状图" });
+  const metric = page.getByRole("radiogroup", { name: "趋势指标" });
+  await page.getByRole("radiogroup", { name: "时间范围" }).getByRole("radio", { name: "日", exact: true }).click();
+  await expect.poll(async () => (await readChartOption(chart)).xAxisData[0]).toBe("2026-11-24T00:00");
+  let previous: number | undefined;
+  for (const name of ["总量", "非缓存", "成本"]) {
+    await metric.getByRole("radio", { name, exact: true }).click();
+    await expect.poll(async () => (await readChartOption(chart)).series[0]!.average).not.toBe(previous);
+    const series = (await readChartOption(chart)).series[0]!;
+    // FIXED_NOW is 22:30 in Shanghai. Include 00:00–22:00, even if unused, but not 23:00.
+    const hours = series.data.slice(0, 23);
+    expect(hours).toContain(0);
+    expect(series.average).toBeCloseTo(hours.reduce<number>((sum, n) => sum + (n ?? 0), 0) / 23, 6);
+    expect(series).toMatchObject({ lineStyle: "dashed", silent: true });
+    previous = series.average;
+  }
+});
 
 test("Overview uses bars for every calendar preset and keeps the full week across directions and Trends", async ({ page }) => {
   const errors: string[] = [];
@@ -274,6 +305,9 @@ test("Overview uses bars for every calendar preset and keeps the full week acros
         expect(option.xAxisData).toEqual(expectedWeek);
         expect(option.series[0]!.data.slice(0, 2)).toEqual([expect.any(Number), expect.any(Number)]);
         expect(option.series[0]!.data.slice(2)).toEqual([null, null, null, null, null]);
+        const { data, average } = option.series[0]!;
+        expect(average).toBeCloseTo((data[0]! + data[1]!) / 2, 6);
+        await expect(trendCard).toContainText("日均");
       }
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);

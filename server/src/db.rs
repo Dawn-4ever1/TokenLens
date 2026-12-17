@@ -93,6 +93,14 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 14,
         sql: include_str!("../migrations/0014_perf_and_indexes.sql"),
     },
+    Migration {
+        version: 15,
+        sql: include_str!("../migrations/0015_leaderboard.sql"),
+    },
+    Migration {
+        version: 16,
+        sql: include_str!("../migrations/0016_leaderboard_profiles.sql"),
+    },
 ];
 
 /// How many events carry a `counted` flag that disagrees with the D029 rule
@@ -752,13 +760,17 @@ pub fn authenticate(
     Ok(Some(ctx))
 }
 
-/// Deletes long-expired pairing codes, email challenges and retired account
-/// sessions so short-lived auth tables stay small over months of operation.
+/// Deletes expired previews, long-expired pairing codes, email challenges
+/// and retired account sessions.
 pub fn prune_expired_records(conn: &Connection, now: i64) -> Result<usize, DbError> {
     const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
     let short_cutoff = now.saturating_sub(DAY_MS);
     let session_cutoff = now.saturating_sub(7 * DAY_MS);
     let mut removed = 0;
+    removed += conn.execute(
+        "DELETE FROM leaderboard_profile_previews WHERE expires_at <= ?1",
+        params![now],
+    )?;
     removed += conn.execute(
         "DELETE FROM pair_codes WHERE expires_at < ?1",
         params![short_cutoff],

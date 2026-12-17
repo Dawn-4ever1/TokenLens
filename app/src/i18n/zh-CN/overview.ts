@@ -34,6 +34,7 @@ const zhCN = {
   daily: "每天",
   weekly: "每周",
   monthly: "每月",
+  average: { hour: "小时均值", day: "日均", week: "周均", month: "月均" },
   trends: "趋势",
   estimatedCost: "成本（API 等价估算）",
   nonCacheTokens: "非缓存 tokens（输入 + 输出 + 推理）",

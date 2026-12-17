@@ -1,6 +1,6 @@
 import { apiText } from "../i18n/zh-CN/api";
 import type {
-  AppStatus, FormFactor, PairCode, PetGrowthInfo, PetSettings, PetSettingsPatch,
+  AppStatus, FormFactor, Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, PairCode, PetGrowthInfo, PetSettings, PetSettingsPatch,
   PetSnapshot, Quotas, SpaceCode, UpdateStatus,
 } from "./types";
 import { ApiError, type ApiErrorKind } from "./types";
@@ -78,6 +78,14 @@ export const app = {
   }) => call<AppStatus>("login_account", input),
   refreshAccount: () => call<string | null>("refresh_account"),
   accountPairCode: (rotate: boolean) => call<SpaceCode>("account_pair_code", { rotate }),
+  leaderboard: (source: LeaderboardSource, period: LeaderboardPeriod) => call<Leaderboard>("leaderboard", { source, period }),
+  leaderboardPreview: (source: LeaderboardSource) => call<LeaderboardProfile>("leaderboard_preview", { source }),
+  // Omitted means membership only. Explicit null requests a new anonymous identity.
+  setLeaderboardJoined: (source: LeaderboardSource, joined: boolean, profile?: LeaderboardProfile | null, expectedAlias?: string) =>
+    call<{ joined: boolean }>("set_leaderboard_joined", {
+      source, joined, identity: profile === undefined ? null : { profile, expectedAlias },
+    }),
+  openGitHubProfile: (login: string) => call<void>("open_github_profile", { login }),
   logoutAccount: () => call<AppStatus>("logout_account"),
   startGitHubLogin: (server: string) =>
     call<{
