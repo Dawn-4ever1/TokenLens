@@ -4,6 +4,8 @@ import { messages } from "../locale";
 const zhCN = {
   navigation: "主导航",
   signIn: "登录 TokenLens",
+  accountExpired: "登录已过期，云端同步已暂停",
+  signInAgain: "重新登录",
   googleAccount: ({ name }: { name: string | null | undefined }) => `Google 账号 ${name}`,
   githubAccount: ({ name }: { name: string | null | undefined }) => `GitHub 账号 ${name}`,
   account: ({ name }: { name: string | null | undefined }) => `账号 ${name}`,

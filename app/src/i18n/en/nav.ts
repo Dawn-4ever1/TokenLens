@@ -4,6 +4,7 @@ export const en = {
   sessions: "Sessions",
   quota: "Limits",
   leaderboard: "Leaderboard",
+  leaderboardTitle: "Leaderboard",
   pet: "Pet",
   devices: "Devices",
   cloud: "Cloud",

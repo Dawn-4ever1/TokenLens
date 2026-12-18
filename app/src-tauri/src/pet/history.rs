@@ -114,6 +114,7 @@ fn read<T: serde::de::DeserializeOwned>(
 ) -> CmdResult<T> {
     let path = remote::dashboard_path(endpoint, &query)?;
     let state = app.state::<AppState>();
+    let revision = state.login_revision();
     // A connection can change while an all-time request is running. Don't
     // issue its next segment using the retired credentials.
     if state.credentials().as_ref() != Some(credentials) {
@@ -123,7 +124,7 @@ fn read<T: serde::de::DeserializeOwned>(
         Ok(reply) => serde_json::from_value(reply).map_err(|_| CommandError::new("server")),
         Err(err) => {
             if err.kind == "unauthorized" && !crate::local::is_local(credentials) {
-                let _ = commands::handle_server_unauthorized(app, credentials.clone());
+                let _ = commands::handle_server_unauthorized(app, credentials.clone(), revision);
             }
             Err(err)
         }

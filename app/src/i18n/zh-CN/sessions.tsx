@@ -27,7 +27,7 @@ const zhCN = {
   cacheRead: "缓存读取",
   output: "输出",
   tps: "TPS",
-  tpsHint: "整场主会话平均输出速度（每秒输出 token 数，tok/s），不含子代理，与会话详情一致。只统计耗时完整的实测主会话轮次，筛选不会切断计时；耗时可能包含工具调用和等待。",
+  tpsHint: "整场主会话平均生成速度（每秒输出 token 数，tok/s），不含子代理，与会话详情一致。按有效调用累计供应方输出除以从首个有效内容（含推理/工具参数）到完成的秒数计算，不含首段等待与工具执行，筛选不会切断计时。",
   lastUsed: "最后使用",
   unknownModel: "未知模型",
   sessionIdentity: ({ tool, deviceName, models, sessionId }: { tool: string; deviceName: string; models: string; sessionId: string }) => `${tool} · ${deviceName} · ${models} · 会话 ${sessionId}`,

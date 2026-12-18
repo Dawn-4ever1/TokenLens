@@ -205,7 +205,7 @@ function SessionTable({ rows, timeZone, onOpen }: { rows: SessionSummary[]; time
         </thead>
         <tbody>
           {rows.map((session) => {
-            const tps = tpsNumber(session.outputTps);
+            const tps = tpsNumber(session.decodeTps);
             return (
               <tr
                 key={session.sessionKey}

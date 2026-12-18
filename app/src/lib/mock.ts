@@ -2,7 +2,7 @@
 // Tauri app (api.ts only imports it when not running inside Tauri, in dev).
 import type {
   AppStatus, Breakdown, Caveat, DeviceStatus, Devices, FilterOptions, Health, Heatmap,
-  Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, Measures, PetGrowthInfo, PetGrowthRules, PetSettings, PetSize, PetSnapshot, PetState,
+  Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, LeaderboardToolKey, LeaderboardToolTokens, Measures, PetGrowthInfo, PetGrowthRules, PetSettings, PetSize, PetSnapshot, PetState,
   Point, Precision, SessionDetail, SessionPage, SessionSummary, SessionTurn,
   Quotas, Slice, Subagent, Timeseries, UpdateStatus,
 } from "./types";
@@ -34,6 +34,8 @@ interface Ev {
   precision: Precision;
   title?: string;
   project?: string;
+  noTtft?: boolean;
+  toolMs?: number;
 }
 
 function rng(seed: number) {
@@ -103,7 +105,7 @@ function rawEvents(): Ev[] {
       const model = client.models[Math.floor(rand() * client.models.length)]!;
       const turns = 1 + Math.floor(rand() * rand() * 22);
       const streams: { session: string; sub: boolean }[] = [{ session: root, sub: false }];
-      if (client.id === "claude" && rand() < 0.3) {
+      if ((client.id === "claude" || client.id === "dsh") && rand() < 0.3) {
         for (let k = 0; k < 1 + Math.floor(rand() * 3); k++) streams.push({ session: `${root}-agent-${k}`, sub: true });
       }
       for (let t = 0; t < turns; t++) {
@@ -116,7 +118,7 @@ function rawEvents(): Ev[] {
           const cw = rand() < 0.4 ? Math.floor(rand() * 9_000) : 0;
           const input = Math.floor(80 + rand() * 2_500);
           const output = Math.floor(150 + rand() * 3_200);
-          const reasoning = client.id === "codex" ? Math.floor(rand() * 1_800) : 0;
+          const reasoning = client.id === "codex" || (client.id === "dsh" && rand() < 0.4) ? Math.floor(rand() * 1_800) : 0;
           const tokens = input + output + cr + cw + reasoning;
           out.push({
             ts, device: device.id, client: client.id, model, session: stream.session, root, sub: stream.sub,
@@ -135,14 +137,14 @@ function rawEvents(): Ev[] {
   if (params.has("usage-insights")) {
     const root = "sess-usage-insights";
     out.push(...[
-      { ago: 4, cr: 8192, cw: 1024, cost: 0.031, sub: false },
-      { ago: 3, cr: 4096, cw: 2048, cost: 0.021, sub: true },
-      { ago: 2, cr: 4096, cw: 2048, cost: 0.032, sub: false },
-    ].map(({ ago, cr, cw, cost, sub }, index): Ev => ({
+      { ago: 4, cr: 8192, cw: 1024, cost: 0.031, sub: false, toolMs: 2_800 },
+      { ago: 3, cr: 4096, cw: 2048, cost: 0.021, sub: true, toolMs: 1_500 },
+      { ago: 2, cr: 4096, cw: 2048, cost: 0.032, sub: false, toolMs: 1_900 },
+    ].map(({ ago, cr, cw, cost, sub, toolMs }, index): Ev => ({
       ts: now - ago * 60_000,
       device: "dev_mock_mbp",
-      client: "claude",
-      model: "claude-sonnet-4-5-20250929",
+      client: "dsh",
+      model: "deepseek-v3.2",
       session: sub ? `${root}-worker` : root,
       root,
       sub,
@@ -156,6 +158,7 @@ function rawEvents(): Ev[] {
       credits: null,
       precision: "measured",
       title: index === 0 ? (englishFixture ? "Usage insights demo" : "用量洞察示例") : undefined,
+      toolMs,
     })));
   }
   if (params.has("tps-fixture")) {
@@ -163,8 +166,8 @@ function rawEvents(): Ev[] {
       {
         ts: now - 3 * 60_000,
         device: "dev_mock_mbp",
-        client: "claude",
-        model: "anthropic/claude-opus-4-5-extended-thinking-preview-long-variant",
+        client: "dsh",
+        model: "deepseek/deepseek-r1-extended-thinking-preview-long-variant",
         session: "sess-tps-long-model",
         root: "sess-tps-long-model",
         sub: false,
@@ -173,17 +176,18 @@ function rawEvents(): Ev[] {
         output: 1_800,
         cr: 55_000_000,
         cw: 0,
-        reasoning: 0,
+        reasoning: 400,
         cost: 16.5,
         credits: null,
         precision: "measured",
         title: englishFixture ? "Long model name speed fixture" : "超长模型名速度示例",
+        toolMs: 3_200,
       },
       {
         ts: now - 2 * 60_000,
         device: "dev_mock_mbp",
-        client: "claude",
-        model: "claude-zero-output-probe",
+        client: "dsh",
+        model: "deepseek-zero-output-probe",
         session: "sess-tps-zero",
         root: "sess-tps-zero",
         sub: false,
@@ -197,6 +201,27 @@ function rawEvents(): Ev[] {
         credits: null,
         precision: "measured",
         title: englishFixture ? "Zero output speed fixture" : "零输出实测示例",
+      },
+      {
+        ts: now - 1 * 60_000,
+        device: "dev_mock_mbp",
+        client: "dsh",
+        model: "deepseek-v3.2",
+        session: "sess-tps-no-ttft",
+        root: "sess-tps-no-ttft",
+        sub: false,
+        turnStart: true,
+        input: 1_200,
+        output: 900,
+        cr: 24_000,
+        cw: 0,
+        reasoning: 0,
+        cost: 0.04,
+        credits: null,
+        precision: "measured",
+        title: englishFixture ? "Missing TTFT speed fixture" : "缺首段计时示例",
+        noTtft: true,
+        toolMs: 2_600,
       },
     );
   }
@@ -504,8 +529,15 @@ function sessions(q: Q): SessionPage {
   const wholeGroups = sessionGroups(events());
   const page = rows.slice(offset, offset + limit).map((row) => {
     const whole = wholeGroups.get(row.sessionKey);
-    const outputTps = whole ? mockSessionOutputTps(buildSessionTurns(turnsByStream(whole))) : undefined;
-    return outputTps === undefined ? row : { ...row, outputTps };
+    if (!whole) return row;
+    const turns = buildSessionTurns(turnsByStream(whole));
+    const decodeTps = mockSessionDecodeTps(turns);
+    const legacyTps = mockLegacySessionOutputTps(whole);
+    return {
+      ...row,
+      ...(decodeTps !== undefined ? { decodeTps } : {}),
+      ...(legacyTps !== undefined ? { outputTps: legacyTps } : {}),
+    };
   });
   return {
     range,
@@ -516,13 +548,44 @@ function sessions(q: Q): SessionPage {
   };
 }
 
-function syntheticTurnDuration(items: Ev[]): number {
-  let totalMs = 0;
-  for (const e of items) {
-    const rate = 24 + ((Math.floor(e.ts / 1000) + e.output * 7) % 55);
-    totalMs += Math.max(1_200, Math.round((e.output * 1000) / rate));
+interface EventTiming {
+  durationMs: number;
+  decodeMs?: number;
+  decodeTokens?: number;
+  ttftMs?: number;
+  toolMs?: number;
+}
+
+function syntheticEventTiming(e: Ev, speedScenario: string | null, legacyInsights: boolean): EventTiming {
+  if (e.client === "dsh" && e.precision === "measured") {
+    const ttftMs = 420 + ((Math.floor(e.ts / 1000) * 31 + e.input * 3) % 1_780);
+    const decodeTokens = e.output + e.reasoning;
+    const rate = 38 + ((Math.floor(e.ts / 1000) + e.output * 7 + (e.sub ? 29 : 0)) % 48);
+    const decodeMs = decodeTokens === 0 ? 2_400 : Math.max(900, Math.round((decodeTokens * 1000) / rate));
+    const durationMs = ttftMs + decodeMs;
+    const toolMs = e.toolMs !== undefined
+      ? e.toolMs
+      : ((Math.floor(e.ts / 1000) + e.output) % 3 !== 0 ? 1_200 + ((Math.floor(e.ts / 1000) * 17 + e.output) % 6_800) : undefined);
+    if (legacyInsights || speedScenario === "legacy") {
+      return { durationMs };
+    }
+    if (e.noTtft || speedScenario === "no-ttft") {
+      return { durationMs, ...(toolMs !== undefined ? { toolMs } : {}) };
+    }
+    return {
+      durationMs,
+      decodeMs,
+      decodeTokens,
+      ttftMs,
+      ...(toolMs !== undefined ? { toolMs } : {}),
+    };
   }
-  return totalMs;
+  const rate = 24 + ((Math.floor(e.ts / 1000) + e.output * 7) % 55);
+  return { durationMs: Math.max(1_200, Math.round((e.output * 1000) / rate)) };
+}
+
+function isLegacySpeedServer(): boolean {
+  return params.has("legacy-insights") || params.get("session-speed") === "legacy";
 }
 
 function turnsByStream(group: Ev[]): Map<string, Ev[][]> {
@@ -540,30 +603,76 @@ function hasPartialSyntheticDuration(mainIndex: number): boolean {
   return mainIndex > 0 && mainIndex % 6 === 5;
 }
 
-function mockModelOutputTps(items: Ev[]): Map<string, number> {
-  const accum = new Map<string, { output: number; duration: number }>();
-  if (params.has("legacy-insights")) return new Map();
+function timedEventsForTurn(turnEvents: Ev[], partial: boolean): Ev[] {
+  if (!partial) return turnEvents;
+  return turnEvents.length > 1 ? turnEvents.slice(0, -1) : [];
+}
+
+function mockModelDecodeTps(items: Ev[]): Map<string, number> {
+  const speedScenario = params.get("session-speed");
+  const legacyInsights = params.has("legacy-insights");
+  if (legacyInsights || speedScenario === "legacy" || speedScenario === "no-ttft") return new Map();
+  const accum = new Map<string, { tokens: number; decodeMs: number }>();
   for (const group of sessionGroups(items).values()) {
-    for (const stream of turnsByStream(group).values()) {
-      stream.forEach((turn, index) => {
-        const { model, sub } = turn[0]!;
-        if ((!sub && hasPartialSyntheticDuration(index)) || turn.some((e) => e.precision !== "measured")) return;
-        const slot = accum.get(model) ?? { output: 0, duration: 0 };
-        slot.output += turn.reduce((sum, e) => sum + e.output, 0);
-        slot.duration += syntheticTurnDuration(turn);
-        accum.set(model, slot);
-      });
+    const streams = turnsByStream(group);
+    const all: { events: Ev[]; sub: boolean }[] = [];
+    for (const list of streams.values()) for (const t of list) all.push({ events: t, sub: t[0]!.sub });
+    all.sort((a, b) => a.events[0]!.ts - b.events[0]!.ts);
+    let mainIndex = 0;
+    for (const t of all) {
+      const currentMainIndex = t.sub ? -1 : mainIndex++;
+      const partial = speedScenario === null && !t.sub && hasPartialSyntheticDuration(currentMainIndex);
+      for (const e of timedEventsForTurn(t.events, partial)) {
+        const timing = syntheticEventTiming(e, speedScenario, legacyInsights);
+        if (timing.decodeMs === undefined || timing.decodeTokens === undefined) continue;
+        const slot = accum.get(e.model) ?? { tokens: 0, decodeMs: 0 };
+        slot.tokens += timing.decodeTokens;
+        slot.decodeMs += timing.decodeMs;
+        accum.set(e.model, slot);
+      }
     }
   }
   return new Map(
     [...accum]
-      .filter(([, { duration }]) => duration > 0)
-      .map(([model, { output, duration }]) => [model, (output * 1000) / duration]),
+      .filter(([, { decodeMs }]) => decodeMs > 0)
+      .map(([model, { tokens, decodeMs }]) => [model, (tokens * 1000) / decodeMs]),
   );
+}
+
+/** Legacy pre-decode outputTps emitted only when simulating old servers, to prove the UI ignores it. */
+function mockLegacyModelOutputTps(items: Ev[]): Map<string, number> {
+  if (!isLegacySpeedServer()) return new Map();
+  const accum = new Map<string, { output: number; durationMs: number }>();
+  for (const e of items) {
+    if (e.precision !== "measured") continue;
+    const timing = syntheticEventTiming(e, "legacy", true);
+    const slot = accum.get(e.model) ?? { output: 0, durationMs: 0 };
+    slot.output += e.output;
+    slot.durationMs += timing.durationMs;
+    accum.set(e.model, slot);
+  }
+  return new Map(
+    [...accum]
+      .filter(([, { durationMs }]) => durationMs > 0)
+      .map(([model, { output, durationMs }]) => [model, (output * 1000) / durationMs]),
+  );
+}
+
+function mockLegacySessionOutputTps(group: Ev[]): number | undefined {
+  if (!isLegacySpeedServer()) return undefined;
+  let output = 0;
+  let durationMs = 0;
+  for (const e of group) {
+    if (e.sub || e.precision !== "measured") continue;
+    output += e.output;
+    durationMs += syntheticEventTiming(e, "legacy", true).durationMs;
+  }
+  return durationMs > 0 ? (output * 1000) / durationMs : undefined;
 }
 
 function buildSessionTurns(streams: Map<string, Ev[][]>): SessionTurn[] {
   const speedScenario = params.get("session-speed");
+  const legacyInsights = params.has("legacy-insights");
   const turns: SessionTurn[] = [];
   const all: { events: Ev[]; sub: boolean; session: string }[] = [];
   for (const [session, list] of streams) for (const t of list) all.push({ events: t, sub: t[0]!.sub, session });
@@ -573,24 +682,49 @@ function buildSessionTurns(streams: Map<string, Ev[][]>): SessionTurn[] {
     const first = t.events[0]!.ts;
     const last = t.events[t.events.length - 1]!.ts;
     const m = measures(t.events);
-    const loggedMs = syntheticTurnDuration(t.events);
     const currentMainIndex = t.sub ? -1 : mainIndex++;
-    const partialDefault = speedScenario === null && hasPartialSyntheticDuration(currentMainIndex);
+    const partialDefault = speedScenario === null && !t.sub && hasPartialSyntheticDuration(currentMainIndex);
     const durationComplete =
       speedScenario === "legacy"
         ? undefined
         : speedScenario === "incomplete"
           ? false
           : !partialDefault;
-    const durationMs = partialDefault
-      ? (t.events.length > 1 ? Math.max(1_000, Math.round(loggedMs * 0.6)) : undefined)
-      : loggedMs;
+    const timedEvents = timedEventsForTurn(t.events, partialDefault);
+    let durationMs = 0;
+    let decodeMs = 0;
+    let decodeTokens = 0;
+    let hasDecode = false;
+    let ttftMs = 0;
+    let ttftSteps = 0;
+    let toolMs = 0;
+    let hasTool = false;
+    for (const e of timedEvents) {
+      const timing = syntheticEventTiming(e, speedScenario, legacyInsights);
+      durationMs += timing.durationMs;
+      if (timing.decodeMs !== undefined && timing.decodeTokens !== undefined) {
+        decodeMs += timing.decodeMs;
+        decodeTokens += timing.decodeTokens;
+        hasDecode = true;
+      }
+      if (timing.ttftMs !== undefined) {
+        ttftMs += timing.ttftMs;
+        ttftSteps += 1;
+      }
+      if (timing.toolMs !== undefined) {
+        toolMs += timing.toolMs;
+        hasTool = true;
+      }
+    }
     turns.push({
       index: index + 1,
       startedAt: iso(first),
       endedAt: iso(last),
-      durationMs,
+      ...(durationMs > 0 ? { durationMs } : {}),
       ...(durationComplete !== undefined ? { durationComplete } : {}),
+      ...(hasDecode ? { decodeMs, decodeTokens } : {}),
+      ...(ttftSteps > 0 ? { ttftMs, ttftSteps } : {}),
+      ...(hasTool ? { toolMs } : {}),
       models: [...new Set(t.events.map((e) => e.model))],
       isSubagent: t.sub,
       subagentSessionId: t.sub ? t.session : undefined,
@@ -600,8 +734,8 @@ function buildSessionTurns(streams: Map<string, Ev[][]>): SessionTurn[] {
   return turns;
 }
 
-function mockSessionOutputTps(turns: SessionTurn[]): number | undefined {
-  if (params.has("legacy-insights")) return undefined;
+function mockSessionDecodeTps(turns: SessionTurn[]): number | undefined {
+  if (isLegacySpeedServer()) return undefined;
   const truncated = params.get("session-speed") === "truncated";
   return summarizeSessionSpeed({ turns, truncated }).outputTps ?? undefined;
 }
@@ -626,8 +760,13 @@ function sessionDetail(key: string): SessionDetail {
       };
     });
   const baseSession = summarize(key, group);
-  const outputTps = mockSessionOutputTps(turns);
-  const session = outputTps === undefined ? baseSession : { ...baseSession, outputTps };
+  const decodeTps = mockSessionDecodeTps(turns);
+  const legacyTps = mockLegacySessionOutputTps(group);
+  const session: SessionSummary = {
+    ...baseSession,
+    ...(decodeTps !== undefined ? { decodeTps } : {}),
+    ...(legacyTps !== undefined ? { outputTps: legacyTps } : {}),
+  };
   const truncated = speedScenario === "truncated";
   const cost = session.costUsd;
   const subagentCostShare = !truncated && !params.has("legacy-insights") && cost !== null && cost > 0
@@ -747,7 +886,7 @@ function filters(): FilterOptions {
 function health(): Health {
   const all = events();
   return {
-    status: "ok", serverVersion: "0.1.0", schemaVersion: 14,
+    status: "ok", serverVersion: "0.1.0", schemaVersion: 18,
     eventCount: all.length, deviceCount: deviceStatuses().length, lastIngestAt: iso(Date.now() - 90_000),
     timeZone: TZ, minCollectorVersion: "0.1.0", minAppVersion: "0.1.0", generatedAt: iso(Date.now()),
   };
@@ -759,7 +898,8 @@ function dashboard(path: string, q: Q): unknown {
     case "summary": {
       const { items, range } = filtered(q);
       const sessionsCount = sessionGroups(items).size;
-      const modelTps = mockModelOutputTps(items);
+      const modelDecodeTps = mockModelDecodeTps(items);
+      const legacyModelTps = mockLegacyModelOutputTps(items);
       return {
         range,
         ...measures(items),
@@ -768,8 +908,13 @@ function dashboard(path: string, q: Q): unknown {
         activeDays: new Set(items.map((e) => localDate(e.ts))).size,
         byClient: slices(items, "client"),
         byModel: slices(items, "model").map((row) => {
-          const outputTps = modelTps.get(row.key);
-          return outputTps === undefined ? row : { ...row, outputTps };
+          const decodeTps = modelDecodeTps.get(row.key);
+          const outputTps = legacyModelTps.get(row.key);
+          return {
+            ...row,
+            ...(decodeTps !== undefined ? { decodeTps } : {}),
+            ...(outputTps !== undefined ? { outputTps } : {}),
+          };
         }),
         byDevice: slices(items, "device"),
         byProject: slices(items, "project"),
@@ -849,21 +994,103 @@ export function mockUpdateStatus(scenario: string | null): UpdateStatus {
 const updateState = mockUpdateStatus(params.get("update"));
 const boardAliases = new Map<string, string>();
 const boardProfiles = new Map<string, LeaderboardProfile>();
+const boardShareTools = new Map<string, boolean>();
 const boardIds = new Map<string, string>();
 let aliasNumber = 0;
 let previewExpiredOnce = false;
 
+const LEADERBOARD_TOOL_KEYS: readonly LeaderboardToolKey[] = [
+  "claude", "codex", "antigravity", "dsh", "zcode", "qoder", "opencode", "cursor", "other",
+];
+
+function emptyToolTokens(): LeaderboardToolTokens {
+  return { claude: 0, codex: 0, antigravity: 0, dsh: 0, zcode: 0, qoder: 0, opencode: 0, cursor: 0, other: 0 };
+}
+
+function clientToLeaderboardTool(clientId: string): LeaderboardToolKey {
+  switch (clientId) {
+    case "claude":
+      return "claude";
+    case "codex":
+      return "codex";
+    case "antigravity":
+    case "antigravity-cli":
+    case "antigravity-extension":
+      return "antigravity";
+    case "dsh":
+      return "dsh";
+    case "zcode":
+      return "zcode";
+    case "qoder":
+    case "qoder-intl":
+    case "qoder-cn":
+    case "qoder-cn-ide":
+      return "qoder";
+    case "opencode":
+      return "opencode";
+    case "cursor":
+      return "cursor";
+    default:
+      return "other";
+  }
+}
+
+function splitToolTokens(totalTokens: number, weights: Partial<Record<LeaderboardToolKey, number>>): LeaderboardToolTokens {
+  const out = emptyToolTokens();
+  const entries = LEADERBOARD_TOOL_KEYS
+    .map((key) => [key, weights[key] ?? 0] as const)
+    .filter(([, weight]) => weight > 0);
+  const weightSum = entries.reduce((sum, [, weight]) => sum + weight, 0);
+  if (totalTokens <= 0 || weightSum <= 0) return out;
+  let assigned = 0;
+  let largestKey = entries[0]![0];
+  let largestWeight = -1;
+  for (const [key, weight] of entries) {
+    const share = Math.floor((totalTokens * weight) / weightSum);
+    out[key] = share;
+    assigned += share;
+    if (weight > largestWeight) {
+      largestWeight = weight;
+      largestKey = key;
+    }
+  }
+  out[largestKey] += totalTokens - assigned;
+  return out;
+}
+
+function summaryToolTokens(byClient: Slice[]): LeaderboardToolTokens {
+  const out = emptyToolTokens();
+  for (const slice of byClient) {
+    out[clientToLeaderboardTool(slice.key)] += Math.round(slice.totalTokens);
+  }
+  return out;
+}
+
+function sameProfile(a: LeaderboardProfile | undefined, b: LeaderboardProfile | null | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.publicId === b.publicId && a.provider === b.provider && a.displayName === b.displayName && (a.avatar ?? null) === (b.avatar ?? null);
+}
+
 function mockPreview(email: string): LeaderboardProfile {
   const existing = boardProfiles.get(email);
-  if (existing) return { ...existing };
-  if (!boardIds.has(email)) boardIds.set(email, "TLID-D7W0M3QJ" + String(boardIds.size + 1).padStart(4, "0"));
+  if (!boardIds.has(email)) {
+    boardIds.set(email, existing?.publicId ?? ("TLID-D7W0M3QJ" + String(boardIds.size + 1).padStart(4, "0")));
+  }
   const publicId = boardIds.get(email)!;
   if (params.has("email-board") || !state.accountProvider) {
+    if (existing?.provider === "custom") return { ...existing };
     return { provider: "custom", displayName: "", publicId, avatar: null };
   }
   const google = params.has("google-board") || state.accountProvider === "google";
-  return { provider: google ? "google" : "github", displayName: google ? "G User" : "octocat",
-    publicId, avatar: state.accountAvatarUrl };
+  const provider = google ? "google" : "github";
+  if (existing?.provider === provider) return { ...existing };
+  return {
+    provider,
+    displayName: google ? "G User" : "octocat",
+    publicId,
+    avatar: state.accountAvatarUrl,
+  };
 }
 
 function mockLeaderboard(email: string, period: LeaderboardPeriod): Leaderboard {
@@ -871,27 +1098,80 @@ function mockLeaderboard(email: string, period: LeaderboardPeriod): Leaderboard 
   const from = period === "today" ? to : period === "week" ? weekStart(to) : to.slice(0, 8) + "01";
   const alias = boardAliases.get(email) ?? null;
   const supportsProfiles = !params.has("anonymous-only");
+  const supportsToolUsage = supportsProfiles && !params.has("no-tool-usage");
   const profile = boardProfiles.get(email) ?? null;
+  const shareTools = Boolean(alias && boardShareTools.get(email));
   const examples: LeaderboardProfile[] = supportsProfiles ? [
     { publicId: "TLID-QM53KJ7E4X2D", provider: "github", displayName: "river-lab", avatar: null },
     { publicId: "TLID-F7EX42BN9M5T", provider: "google", displayName: "Mia Chen", avatar: null },
     { publicId: "TLID-QT3HM69B14KY", provider: "custom", displayName: "Kite", avatar: null },
   ] : [];
+  const toolProfiles: (Partial<Record<LeaderboardToolKey, number>> | null)[] = [
+    { claude: 42, codex: 26, antigravity: 15, opencode: 6, cursor: 8, other: 3 },
+    { claude: 22, codex: 34, dsh: 16, zcode: 11, qoder: 9, cursor: 8 },
+    null,
+    { claude: 24, antigravity: 38, qoder: 14, opencode: 18, other: 6 },
+    null,
+    { codex: 18, dsh: 26, zcode: 21, qoder: 17, cursor: 12, other: 6 },
+    null,
+    { claude: 56, cursor: 31, other: 13 },
+  ];
   const factor = { today: 1, week: 4, month: 17 }[period];
-  const rows = params.has("empty-board") ? [] : [
-    ["E09A71KJ71", 15_209_481], ["32BD504EWA", 12_382_672], ["7F121C85Y2", 9_569_312],
-    ["635CBAP3GQ", 6_382_800], ["96B24DWA2F", 5_201_090], ["BDF132S37B", 5_201_090],
-    ["F24A10EV06", 2_034_640], ["190FE2RH89", 807_088],
-  ].map(([key, score], i) => ({ alias: "TL-" + key, totalTokens: Number(score) * factor, isMe: false,
-    profile: examples[i] ?? null }));
-  if (alias && !params.has("empty-board")) {
-    const { totalTokens } = dashboard("summary", { from, to }) as { totalTokens: number };
-    if (totalTokens > 0) rows.push({ alias, totalTokens, isMe: true, profile });
+  const meSummary = alias && !params.has("empty-board")
+    ? (dashboard("summary", { from, to }) as { totalTokens: number; byClient: Slice[] })
+    : null;
+  const rows: {
+    alias: string;
+    totalTokens: number;
+    isMe: boolean;
+    profile: LeaderboardProfile | null;
+    toolTokens?: LeaderboardToolTokens;
+  }[] = params.has("empty-board")
+    ? []
+    : params.has("outside-top")
+      ? Array.from({ length: 55 }, (_, i) => {
+          const floor = Math.max(meSummary?.totalTokens ?? 0, 10_000_000 * factor) + 1_000_000;
+          const totalTokens = floor + (55 - i) * 500_000;
+          const weights = supportsToolUsage ? toolProfiles[i % toolProfiles.length] ?? null : null;
+          return {
+            alias: "TL-TOP" + String(i + 1).padStart(6, "0"),
+            totalTokens,
+            isMe: false,
+            profile: examples[i] ?? null,
+            ...(weights ? { toolTokens: splitToolTokens(totalTokens, weights) } : {}),
+          };
+        })
+      : [
+          ["E09A71KJ71", 15_209_481], ["32BD504EWA", 12_382_672], ["7F121C85Y2", 9_569_312],
+          ["635CBAP3GQ", 6_382_800], ["96B24DWA2F", 5_201_090], ["BDF132S37B", 5_201_090],
+          ["F24A10EV06", 2_034_640], ["190FE2RH89", 807_088],
+        ].map(([key, score], i) => {
+          const totalTokens = Number(score) * factor;
+          const weights = supportsToolUsage ? toolProfiles[i] ?? null : null;
+          return {
+            alias: "TL-" + key,
+            totalTokens,
+            isMe: false,
+            profile: examples[i] ?? null,
+            ...(weights ? { toolTokens: splitToolTokens(totalTokens, weights) } : {}),
+          };
+        });
+  if (alias && meSummary && meSummary.totalTokens > 0) {
+    rows.push({
+      alias,
+      totalTokens: meSummary.totalTokens,
+      isMe: true,
+      profile,
+      ...(supportsToolUsage ? { toolTokens: summaryToolTokens(meSummary.byClient) } : {}),
+    });
   }
   rows.sort((a, b) => b.totalTokens - a.totalTokens);
-  const entries = rows.map(row => ({ ...row, rank: 1 + rows.findIndex(r => r.totalTokens === row.totalTokens) }));
-  return { period, from, to, timeZone: TZ, joined: Boolean(alias), alias, supportsProfiles, profile,
-    participantCount: entries.length, entries, me: entries.find(r => r.isMe) ?? null };
+  const ranked = rows.map(row => ({ ...row, rank: 1 + rows.findIndex(r => r.totalTokens === row.totalTokens) }));
+  return {
+    period, from, to, timeZone: TZ, joined: Boolean(alias), alias, supportsProfiles, profile,
+    ...(supportsToolUsage ? { supportsToolUsage: true, shareTools } : {}),
+    participantCount: ranked.length, entries: ranked.slice(0, 50), me: ranked.find(r => r.isMe) ?? null,
+  };
 }
 
 const startsLocal = !params.has("server") && !params.has("offline");
@@ -906,6 +1186,7 @@ const state: AppStatus = {
   accountDisplayName: params.has("server") || params.has("signed") ? "octocat" : null,
   accountAvatarUrl: null,
   accountSpace: params.has("server") || params.has("signed") ? "我的空间" : null,
+  accountExpired: startsLocal && params.has("expired-account"),
   appVersion: "0.4.0",
   collector: {
     running: true, paused: false, lastScanAt: Date.now() - 40_000, lastUploadAt: Date.now() - 95_000,
@@ -1089,6 +1370,38 @@ let petSettingsState: PetSettings = readMockPetSettings();
 let pollCount = 0;
 let googlePollCount = 0;
 let googleOpenCount = 0;
+let accountSessionExpired = !startsLocal && params.has("expired-account");
+let boardExpirePending = !startsLocal && params.has("expire-on-board");
+let expireAfterCalls: number | null = (() => {
+  const raw = params.get("expire-after");
+  if (raw === null) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+})();
+let refreshAccountCalls = 0;
+
+function clearExpiredFlags(): void {
+  state.accountExpired = false;
+  accountSessionExpired = false;
+  boardExpirePending = false;
+  expireAfterCalls = null;
+}
+
+/** Mirrors Rust handle_account_refresh on 401: forgets cloud pairing and marks expiry. */
+function expireAccountToLocal(): void {
+  state.paired = true;
+  state.mode = "local";
+  state.server = null;
+  state.accountEmail = null;
+  state.accountProvider = null;
+  state.accountDisplayName = null;
+  state.accountAvatarUrl = null;
+  state.accountSpace = null;
+  state.accountExpired = true;
+  accountSessionExpired = false;
+  boardExpirePending = false;
+  expireAfterCalls = null;
+}
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1175,12 +1488,14 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.mode = "server";
       state.server = String(args.server);
       state.autostart = Boolean(args.autostart);
+      clearExpiredFlags();
       return { ...state, collector: { ...state.collector } };
     case "use_local_mode":
       state.paired = true;
       state.mode = "local";
       state.server = null;
       state.autostart = Boolean(args.autostart);
+      clearExpiredFlags();
       return { ...state, collector: { ...state.collector } };
     case "unpair_device":
       state.paired = true;
@@ -1191,6 +1506,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.accountDisplayName = null;
       state.accountAvatarUrl = null;
       state.accountSpace = null;
+      clearExpiredFlags();
       return { ...state, collector: { ...state.collector } };
     case "remove_local_device":
       if (state.server) throw new ApiError("bad_request", 400);
@@ -1198,6 +1514,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.mode = null;
       state.collector.running = false;
       state.collector.paused = true;
+      clearExpiredFlags();
       revoked.add("dev_mock_mbp");
       return { ...state, collector: { ...state.collector } };
     case "set_paused":
@@ -1245,6 +1562,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.server = "https://tokenlens.online";
       state.mode = "server";
       state.paired = true;
+      clearExpiredFlags();
       return { status: "ok", app: { ...state, collector: { ...state.collector } } };
     }
     case "open_github_profile":
@@ -1266,6 +1584,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.server = "https://tokenlens.online";
       state.mode = "server";
       state.paired = true;
+      clearExpiredFlags();
       return { status: "ok", app: { ...state, collector: { ...state.collector } } };
     }
     case "open_google_auth_page": {
@@ -1290,16 +1609,37 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.server = String(args.server);
       state.mode = "server";
       state.paired = true;
+      clearExpiredFlags();
       return { ...state, collector: { ...state.collector } };
     }
-    case "refresh_account":
+    case "refresh_account": {
+      if (params.has("offline") || params.has("refresh-account-offline")) {
+        if (params.has("refresh-account-reject")) throw new ApiError("network");
+        return state.accountEmail;
+      }
+      if (state.accountEmail && accountSessionExpired) {
+        expireAccountToLocal();
+        return null;
+      }
+      if (state.accountEmail && expireAfterCalls !== null) {
+        if (refreshAccountCalls >= expireAfterCalls) {
+          expireAccountToLocal();
+          return null;
+        }
+        refreshAccountCalls += 1;
+      }
       return state.accountEmail;
+    }
     case "leaderboard":
     case "leaderboard_preview":
     case "set_leaderboard_joined": {
       if (!state.accountEmail || state.mode !== "server") throw new ApiError("not_signed_in");
       const source = args.source as LeaderboardSource;
       if (source.email !== state.accountEmail || source.server !== state.server) throw new ApiError("account_mismatch");
+      if (boardExpirePending || accountSessionExpired) {
+        expireAccountToLocal();
+        throw new ApiError("unauthorized", 401);
+      }
       if (params.has("expired-board")) throw new ApiError("unauthorized", 401);
       if (params.has("old-board")) throw new ApiError("not_found", 404);
       if (name === "leaderboard") return mockLeaderboard(state.accountEmail, args.period as LeaderboardPeriod);
@@ -1311,27 +1651,65 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       }
       if (params.has("board-write-error")) throw new ApiError("network");
       const email = state.accountEmail;
-      const identity = args.identity as { profile: LeaderboardProfile | null; expectedAlias?: string } | null;
+      const supportsProfiles = !params.has("anonymous-only");
+      const supportsToolUsage = supportsProfiles && !params.has("no-tool-usage");
+      const identity = args.identity as {
+        profile?: LeaderboardProfile | null;
+        expectedAlias?: string;
+        shareTools?: boolean;
+      } | null | undefined;
+      const hasProfileField = Boolean(
+        identity && Object.prototype.hasOwnProperty.call(identity, "profile") && identity.profile !== undefined,
+      );
+      if (!args.joined && identity != null) {
+        throw new ApiError("bad_request", 400);
+      }
+      if (!supportsProfiles && hasProfileField) {
+        throw new ApiError("bad_request", 400);
+      }
+      const shareTools = identity?.shareTools;
+      if (shareTools !== undefined && (!supportsToolUsage || typeof shareTools !== "boolean")) {
+        throw new ApiError("bad_request", 400);
+      }
+      if (identity && !hasProfileField && (shareTools === undefined || identity.expectedAlias === undefined)) {
+        throw new ApiError("bad_request", 400);
+      }
       if (identity?.expectedAlias !== undefined && params.has("left-elsewhere")) {
         boardAliases.delete(email);
         boardProfiles.delete(email);
+        boardShareTools.delete(email);
       }
-      if (identity?.expectedAlias !== undefined && boardAliases.get(email) !== identity.expectedAlias) {
+      if ((identity?.expectedAlias !== undefined || shareTools !== undefined) &&
+          boardAliases.get(email) !== identity?.expectedAlias) {
         throw new ApiError("server", 412);
       }
-      if (identity?.profile && params.has("expired-preview") && !previewExpiredOnce) {
+      if (
+        hasProfileField &&
+        identity?.profile &&
+        !sameProfile(boardProfiles.get(email), identity.profile) &&
+        params.has("expired-preview") &&
+        !previewExpiredOnce
+      ) {
         previewExpiredOnce = true;
         throw new ApiError("server", 409);
       }
       if (!args.joined) {
         boardAliases.delete(email);
         boardProfiles.delete(email);
+        boardShareTools.delete(email);
       } else {
-        if (!boardAliases.has(email) || (identity && Boolean(identity.profile) !== boardProfiles.has(email))) {
+        const aliasChanged =
+          !boardAliases.has(email) ||
+          (shareTools !== undefined && shareTools !== (boardShareTools.get(email) ?? false)) ||
+          (hasProfileField && Boolean(identity?.profile) !== boardProfiles.has(email));
+        if (aliasChanged) {
           boardAliases.set(email, "TL-C7D6WA3" + String(++aliasNumber).padStart(3, "0"));
         }
-        if (identity?.profile) boardProfiles.set(email, { ...identity.profile });
-        else if (identity) boardProfiles.delete(email);
+        if (hasProfileField) {
+          if (identity?.profile) boardProfiles.set(email, { ...identity.profile });
+          else boardProfiles.delete(email);
+        }
+        if (shareTools !== undefined) boardShareTools.set(email, shareTools);
       }
       if (params.has("board-lost-reply")) throw new ApiError("network");
       return { joined: Boolean(args.joined) };
@@ -1349,6 +1727,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       state.accountSpace = null;
       state.mode = "local";
       state.server = null;
+      clearExpiredFlags();
       return { ...state, collector: { ...state.collector } };
     case "create_pair_code":
       if (!state.server) throw new ApiError("bad_request", 400);
@@ -1376,6 +1755,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
         state.accountDisplayName = null;
         state.accountAvatarUrl = null;
         state.accountSpace = null;
+        clearExpiredFlags();
       }
       revoked.add(String(args.deviceId));
       return { ...state, collector: { ...state.collector } };

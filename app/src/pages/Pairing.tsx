@@ -1,7 +1,7 @@
 import { useNotice } from "../i18n/react";
 import { pairingText } from "../i18n/zh-CN/pairing";
 import { Check, ChevronDown, Copy, Mail, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button, Dialog, Field, Segmented, cn, inputClass } from "@/components/ui";
 import { app, errorMessage } from "@/lib/api";
 import { AppMark } from "@/components/AppMark";
@@ -100,14 +100,31 @@ export function Pairing() {
   );
 }
 
-/** Connecting adds server sync; it never cancels local collection or deletes local data. */
-export function ConnectServer({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+type ConnectRequest = { onClose?: () => void };
+const ConnectContext = createContext<((request: ConnectRequest) => void) | null>(null);
+
+export function useConnectServer(onClose?: () => void) {
+  const open = useContext(ConnectContext);
+  if (!open) throw new Error("ConnectServerProvider missing");
+  return () => open({ onClose });
+}
+
+/** Keep the login form and its polling outside the source-keyed dashboard.
+ * Closing still unmounts the form and discards any emailed code. */
+export function ConnectServerProvider({ children }: { children: ReactNode }) {
+  const [request, setRequest] = useState<ConnectRequest | null>(null);
   const [busy, setBusy] = useState(false);
-  // Unmount the form on close so an emailed code is never retained in a hidden form.
+  const close = () => {
+    setRequest(null);
+    request?.onClose?.();
+  };
   return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)} title={pairingText().signIn} brand={<><AppMark className="h-8 w-8" /><span className="display text-xl text-ink">TokenLens</span></>}>
-      {open && <ConnectForm onClose={() => onOpenChange(false)} onBusy={setBusy} />}
-    </Dialog>
+    <ConnectContext.Provider value={setRequest}>
+      {children}
+      <Dialog open={request !== null} onOpenChange={(next) => !next && !busy && close()} title={pairingText().signIn} brand={<><AppMark className="h-8 w-8" /><span className="display text-xl text-ink">TokenLens</span></>}>
+        {request && <ConnectForm onClose={close} onBusy={setBusy} />}
+      </Dialog>
+    </ConnectContext.Provider>
   );
 }
 

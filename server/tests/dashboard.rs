@@ -324,17 +324,17 @@ async fn filters_narrow_every_figure() {
             .await;
     assert_eq!(s["totalTokens"], 500);
     assert_eq!(s["precision"], "estimated");
-    assert!(s["byModel"][0].get("outputTps").is_none());
+    assert!(s["byModel"][0].get("decodeTps").is_none());
     assert_eq!(s["costUsd"], Value::Null);
     let path = format!("/api/dashboard/summary?devices={}", w.b.id);
     let (_, s) = w.h.get(&path, Some(&w.a.read)).await;
     assert_eq!(s["totalTokens"], 1000);
     assert_eq!(s["precision"], "measured");
-    assert_eq!(model(&s, "m1")["outputTps"], 0.0);
+    assert!(model(&s, "m1").get("decodeTps").is_none());
     let (_, s) =
         w.h.get("/api/dashboard/summary?deviceScope=other", Some(&w.b.read))
             .await;
-    assert_eq!(model(&s, "m1")["outputTps"], 5.5);
+    assert!(model(&s, "m1").get("decodeTps").is_none());
     let (_, s) =
         w.h.get(
             "/api/dashboard/summary?models=m1,m2&clients=codex",
@@ -544,17 +544,14 @@ async fn sessions_group_subagents_sort_and_page() {
     assert_eq!(page["total"], 4);
     assert_eq!(page["nextCursor"], "2");
     let first = &page["sessions"][0];
-    assert_eq!(first["outputTps"], 0.0, "a measured zero is a real speed");
+    assert!(first.get("decodeTps").is_none());
     assert_eq!(
         (first["deviceId"].as_str(), first["totalTokens"].as_i64()),
         (Some(w.b.id.as_str()), Some(1000))
     );
     let parent = &page["sessions"][1];
     assert_eq!(parent["sessionId"], "s1");
-    assert_eq!(
-        parent["outputTps"], 7.5,
-        "exclude the child and the other device's s1"
-    );
+    assert!(parent.get("decodeTps").is_none());
     assert_eq!(parent["totalTokens"], 576);
     assert_eq!(parent["subagentCount"], 1);
     assert_eq!(parent["turnCount"], 1);
@@ -573,7 +570,7 @@ async fn sessions_group_subagents_sort_and_page() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|s| s.get("outputTps").is_none())
+            .all(|s| s.get("decodeTps").is_none())
     );
     assert_eq!(rest["nextCursor"], Value::Null);
 
@@ -827,10 +824,10 @@ async fn session_detail_tracks_duration_completeness_per_turn_and_stream() {
     let (status, summary) = h.get("/api/dashboard/summary", Some(&device.read)).await;
     assert_eq!(status, StatusCode::OK);
     // Child: 4 / 0.3s plus root: 2 / 0.5s. Overflow and negative durations excluded.
-    assert_eq!(model(&summary, "m1")["outputTps"], 7.5);
+    assert!(model(&summary, "m1").get("decodeTps").is_none());
     let (_, page) = h.get("/api/dashboard/sessions", Some(&device.read)).await;
-    assert_eq!(page["sessions"][0]["outputTps"], 4.0);
-    assert_eq!(detail["session"]["outputTps"], 4.0);
+    assert!(page["sessions"][0].get("decodeTps").is_none());
+    assert!(detail["session"].get("decodeTps").is_none());
     let turns = detail["turns"].as_array().unwrap();
     let expected = [
         (None, Some(900), false),
@@ -864,116 +861,136 @@ fn model<'a>(summary: &'a Value, key: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn model_speed_uses_measured_whole_turns_but_only_selected_model_events() {
+async fn model_decode_speed_uses_measured_calls_and_selected_filters() {
     let h = Harness::start().await;
     let a = h.pair().await;
     let project = "a".repeat(64);
-    // The first turn crosses Shanghai midnight. The unselected second event
-    // must disqualify its first event, even when only the first day is shown.
+    // (session, is_turn_start, model, output, reasoning, decode_ms, ttft_ms, precision)
     let samples = [
-        ("root", true, "m1", 900, Some(1000), "measured"),
-        ("root", false, "m2", 901, None, "measured"),
-        ("root", true, "m1", 100, Some(2000), "measured"),
-        ("child", true, "m1", 120, Some(2000), "measured"),
-        ("root", false, "m2", 20, Some(4000), "measured"),
-        ("root", true, "m1", 200, Some(8000), "measured"),
-        ("root", true, "m1", 700, Some(1000), "measured"),
-        ("root", false, "m2", 50, Some(500), "unknown"),
-        ("child", true, "m2", 500, Some(0), "measured"),
-        ("root", true, "zero", 0, Some(100), "measured"),
-        ("root", true, "unknown", 120, Some(100), "unknown"),
+        ("root", true, "m1", 100, 20, 1000, 300, "measured"),
+        ("root", false, "m2", 80, 20, 2000, 100, "measured"),
+        ("root", true, "m1", 200, 20, 2000, 700, "measured"),
+        ("child", true, "m1", 120, 20, 1000, 200, "measured"),
+        ("root", false, "m2", 20, 20, 800, 0, "measured"),
+        ("root", true, "m1", 200, 20, 2000, 500, "measured"),
+        ("root", true, "m1", 700, 20, 1100, 100, "measured"),
+        ("root", false, "m2", 50, 0, 500, 0, "unknown"),
+        ("root", true, "zero", 0, 0, 100, 50, "measured"),
+        ("root", true, "unknown", 120, 0, 100, 50, "unknown"),
     ];
     let events = samples
         .into_iter()
         .enumerate()
-        .map(|(i, (sid, start, id, output, ms, precision))| {
-            let mut e = event(
-                &format!("speed-{i}"),
-                "codex",
-                sid,
-                (sid == "child").then_some("root"),
-                id,
-                "2027-01-14T15:59:00Z",
-                [1000, output, 10_000],
-                Some(0.25),
-                precision,
-                start,
-            );
-            e["ts"] = json!(utc("2027-01-14T15:59:00Z") + i as i64 * 60_000);
-            e["reasoning"] = json!(20);
-            if id == "m1" && sid == "root" {
-                e["projectHash"] = json!(project);
-                e["projectLabel"] = json!("Example");
-            }
-            if let Some(ms) = ms {
-                e["durationMs"] = json!(ms)
-            } else {
-                e.as_object_mut().unwrap().remove("durationMs");
-            }
-            e
-        })
+        .map(
+            |(i, (sid, start, id, output, reasoning, ms, ttft, precision))| {
+                let mut e = event(
+                    &format!("speed-{i}"),
+                    "dsh",
+                    sid,
+                    (sid == "child").then_some("root"),
+                    id,
+                    "2027-01-14T15:59:00Z",
+                    [1000, output, 10_000],
+                    Some(0.25),
+                    precision,
+                    start,
+                );
+                e["ts"] = json!(utc("2027-01-14T15:59:00Z") + i as i64 * 60_000);
+                e["reasoning"] = json!(reasoning);
+                if precision == "measured" {
+                    e["decodeMs"] = json!(ms);
+                    e["decodeTokens"] = json!(output + reasoning);
+                    e["ttftMs"] = json!(ttft);
+                }
+                if i == 6 {
+                    e["toolMs"] = json!(250);
+                }
+                if id == "m1" && sid == "root" {
+                    e["projectHash"] = json!(project);
+                    e["projectLabel"] = json!("Example");
+                }
+                e
+            },
+        )
         .collect();
     let (status, body) = h
         .ingest(&a.ingest, &envelope(&a.id, "speed", "g1", events))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    for query in [
-        "",
-        "?clients=codex&deviceScope=current",
-        "?from=2027-01-15",
-        "?models=m1,m2",
-    ] {
-        let (status, s) = h
-            .get(&format!("/api/dashboard/summary{query}"), Some(&a.read))
-            .await;
-        assert_eq!(status, StatusCode::OK, "{s}");
-        assert_eq!(model(&s, "m1")["outputTps"], 35.0, "{query}"); // (100 + 200 + 120) / (2 + 8 + 2)
-        assert_eq!(model(&s, "m2")["outputTps"], 5.0, "{query}");
-        assert!(s["byClient"][0].get("outputTps").is_none());
-        if query.is_empty() {
-            assert_eq!(model(&s, "m1")["outputTokens"], 2020);
-            assert_eq!(model(&s, "zero")["outputTps"], 0.0);
-            assert!(model(&s, "unknown").get("outputTps").is_none());
-        }
-    }
+
+    let close = |actual: &Value, expected: f64| {
+        let value = actual.as_f64().expect("number");
+        assert!((value - expected).abs() < 1e-9, "{value} != {expected}");
+    };
+    let (_, s) = h.get("/api/dashboard/summary", Some(&a.read)).await;
+    // m1: (120 + 220 + 140 + 220 + 720) / 7.1 s; m2: (100 + 40) / 2.8 s.
+    close(&model(&s, "m1")["decodeTps"], 200.0);
+    close(&model(&s, "m2")["decodeTps"], 50.0);
+    assert!(s["byClient"][0].get("decodeTps").is_none());
+    assert_eq!(model(&s, "zero")["decodeTps"], 0.0);
+    assert!(model(&s, "unknown").get("decodeTps").is_none());
+
+    // Filters change both the numerator and denominator with the selected events.
     let (_, s) = h
         .get(
-            "/api/dashboard/summary?to=2027-01-14&models=m1",
+            "/api/dashboard/summary?from=2027-01-15&models=m1",
             Some(&a.read),
         )
         .await;
-    assert_eq!(model(&s, "m1")["outputTokens"], 900);
-    assert!(model(&s, "m1").get("outputTps").is_none());
+    close(&model(&s, "m1")["decodeTps"], 1300.0 * 1000.0 / 6100.0);
+    let (_, s) = h
+        .get("/api/dashboard/summary?to=2027-01-14", Some(&a.read))
+        .await;
+    assert_eq!(model(&s, "m1")["outputTokens"], 100);
+    close(&model(&s, "m1")["decodeTps"], 120.0);
     let (_, s) = h
         .get(
             &format!("/api/dashboard/summary?projects={project}&models=m1&from=2027-01-15"),
             Some(&a.read),
         )
         .await;
-    assert_eq!(model(&s, "m1")["outputTps"], 30.0);
+    close(&model(&s, "m1")["decodeTps"], 1160.0 * 1000.0 / 5100.0);
     let (_, s) = h
         .get(
             "/api/dashboard/summary?projects=__none__&models=m2",
             Some(&a.read),
         )
         .await;
-    assert_eq!(model(&s, "m2")["outputTps"], 5.0);
+    close(&model(&s, "m2")["decodeTps"], 50.0);
 
-    // The list's speed follows the full drawer, even for filters matching
-    // only one event, or a search matching only the interleaved child.
-    let key = tokenlens_server::dashboard::session_key(&a.id, "codex", "root");
+    // The list and drawer use the main session only: (120 + 100 + 220 + 40 + 220 + 720 + 0) / 9 s.
+    let key = tokenlens_server::dashboard::session_key(&a.id, "dsh", "root");
     let (_, detail) = h
         .get(&format!("/api/dashboard/sessions/{key}"), Some(&a.read))
         .await;
-    let tps = 320_000.0 / 14_100.0; // 120 / 6s, 200 / 8s, 0 / 0.1s.
-    assert_eq!(detail["session"]["outputTps"], tps);
-    for query in ["", "?to=2027-01-14&models=m1", "?q=child&models=m2"] {
+    let main_tps = 1420.0 * 1000.0 / 9000.0;
+    close(&detail["session"]["decodeTps"], main_tps);
+    for query in ["", "?to=2027-01-14&models=m1", "?q=child&models=m1"] {
         let (status, page) = h
             .get(&format!("/api/dashboard/sessions{query}"), Some(&a.read))
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(page["sessions"][0]["outputTps"], tps, "{query}");
+        close(&page["sessions"][0]["decodeTps"], main_tps);
     }
+    let turns = detail["turns"].as_array().unwrap();
+    let turn = turns
+        .iter()
+        .find(|t| t["decodeTokens"] == json!(720))
+        .expect("720-token turn");
+    assert_eq!(turn["decodeMs"], 1100);
+    assert_eq!(turn["ttftMs"], 100);
+    assert_eq!(turn["ttftSteps"], 1);
+    assert_eq!(turn["toolMs"], 250);
+    let zero_turn = turns
+        .iter()
+        .find(|t| t["decodeTokens"] == json!(0))
+        .expect("zero-token turn");
+    assert_eq!(zero_turn["decodeMs"], 100);
+    assert!(
+        turns
+            .iter()
+            .any(|t| t.get("decodeTokens").is_none() && t["models"] == json!(["unknown"]))
+    );
 }
 
 #[tokio::test]
@@ -1058,9 +1075,9 @@ async fn subagent_share_needs_a_positive_fully_priced_session_before_rounding() 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(d["truncated"], true);
     assert!(d.get("subagentCostShare").is_none());
-    assert!(d["session"].get("outputTps").is_none());
+    assert!(d["session"].get("decodeTps").is_none());
     let (_, page) = h.get("/api/dashboard/sessions", Some(&a.read)).await;
-    assert!(page["sessions"][0].get("outputTps").is_none());
+    assert!(page["sessions"][0].get("decodeTps").is_none());
 }
 
 #[tokio::test]
@@ -1074,11 +1091,13 @@ async fn session_speed_counts_implicit_turns_and_child_events_toward_detail_limi
         "WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < ?1)
          INSERT INTO usage_events (tenant_id, device_id, event_key, client, session_id, parent_session_id,
            model_id, ts, input, output, cache_read, cache_write, reasoning, cost_source, precision,
-           collector_version, tokscale_rev, scan_generation, ingested_at, updated_at, is_turn_start, duration_ms)
-         SELECT 'tenant_personal', ?2, printf('%064x',i), 'codex',
+           collector_version, tokscale_rev, scan_generation, ingested_at, updated_at, is_turn_start, duration_ms,
+           decode_ms, decode_tokens)
+         SELECT 'tenant_personal', ?2, printf('%064x',i), 'dsh',
            CASE WHEN i=1 THEN 'root' ELSE 'child' END, CASE WHEN i>1 THEN 'root' END,
            'm', ?3+i, 10, CASE WHEN i=1 THEN 8 ELSE 40 END, 0, 0, 0, 'synthetic', 'measured',
-           '1', 'rev', 'g1', ?3, ?3, i>2 AND i<=?4, 1000 FROM ids",
+           '1', 'rev', 'g1', ?3, ?3, i>2 AND i<=?4, 1000,
+           1000, CASE WHEN i=1 THEN 8 ELSE 40 END FROM ids",
         rusqlite::params![MAX_SESSION_EVENTS + 1, device.id, utc("2027-01-14T12:00:00Z"), MAX_TURNS],
     ).unwrap();
     for (count, turns, expected) in [
@@ -1097,7 +1116,7 @@ async fn session_speed_counts_implicit_turns_and_child_events_toward_detail_limi
         assert_eq!(page["total"], 1);
         assert_eq!(
             page["sessions"][0]
-                .get("outputTps")
+                .get("decodeTps")
                 .map(|v| v.as_f64().unwrap()),
             expected
         );
@@ -1402,7 +1421,7 @@ async fn a_re_paired_computer_counts_each_event_once() {
     assert_eq!(s["totalTokens"], 2098 + 7);
     // Two root models, an m1 child, and two zero-output m1 turns. The old
     // device's re-uploaded m1 turn contributes no additional time.
-    assert_eq!(model(&s, "m1")["outputTps"], 11.0 / 4.0);
+    assert!(model(&s, "m1").get("decodeTps").is_none());
     assert_eq!(s["messageCount"], 7);
     assert_eq!(
         by_device(&s),
@@ -1422,7 +1441,7 @@ async fn a_re_paired_computer_counts_each_event_once() {
     assert_eq!(s["totalTokens"], 2098 + 7);
     // Two root models, an m1 child, and two zero-output m1 turns. The old
     // device's re-uploaded m1 turn contributes no additional time.
-    assert_eq!(model(&s, "m1")["outputTps"], 11.0 / 4.0);
+    assert!(model(&s, "m1").get("decodeTps").is_none());
     assert_eq!(
         by_device(&s),
         [(w.a.id.clone(), 1105), (c.id.clone(), 1000)]
@@ -1443,7 +1462,10 @@ async fn health_and_filter_options() {
     let (_, health) = w.h.get("/api/dashboard/health", Some(&w.a.read)).await;
     assert_eq!(health["eventCount"], 6);
     assert_eq!(health["deviceCount"], 2);
-    assert_eq!(health["schemaVersion"], 16);
+    assert_eq!(
+        health["schemaVersion"],
+        tokenlens_server::db::MIGRATIONS.last().unwrap().version
+    );
     assert_eq!(health["timeZone"], "Asia/Shanghai");
     assert!(
         health.get("databaseBytes").is_none(),

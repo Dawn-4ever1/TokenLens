@@ -17,7 +17,7 @@ import { useStatus } from "@/lib/status";
 import { updateInProgress, useUpdates } from "@/lib/updates";
 import type { AppStatus, Devices, Health } from "@/lib/types";
 import { usePetSettings } from "@/lib/petSettings";
-import { ConnectServer } from "./Pairing";
+import { useConnectServer } from "./Pairing";
 
 const THEMES: { key: ThemeMode; label: ReactNode }[] = [
   { key: "light", get label() { return <span className="inline-flex items-center gap-1.5"><Sun className="h-3.5 w-3.5" aria-hidden />{settingsText().light}</span>; } },
@@ -349,7 +349,7 @@ function Connection() {
   const health = useDashboard<Health>("health");
   const devices = useDashboard<Devices>(local ? null : "devices", query());
   const [confirm, setConfirm] = useState(false);
-  const [connecting, setConnecting] = useState(false);
+  const connect = useConnectServer();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useNotice(null);
   if (!status) return null;
@@ -394,11 +394,10 @@ function Connection() {
         </Row>
       ) : (
         <Row title={settingsText().connect} hint={settingsText().connectHint}>
-          <Button size="sm" onClick={() => setConnecting(true)}>{settingsText().connect}</Button>
+          <Button size="sm" onClick={connect}>{settingsText().connect}</Button>
         </Row>
       )}
       {error && !confirm && <p role="alert" className="pb-2 text-xs text-bad">{error}</p>}
-      <ConnectServer open={connecting} onOpenChange={setConnecting} />
       <Dialog open={confirm} onOpenChange={(next) => { if (!busy) setConfirm(next); }} title={settingsText().confirmDisconnect}>
         <p className="text-[13px] leading-6 text-ink-2">{settingsText().disconnectConsequences}</p>
         {error && <p role="alert" className="mt-3 text-xs text-bad">{error}</p>}

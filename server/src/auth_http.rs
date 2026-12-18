@@ -306,8 +306,35 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, body: Body
     }
 }
 
-pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match authorized_account(&state, &headers).await {
+pub async fn me(
+    State(state): State<AppState>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Response {
+    // Reject unknown, revoked and expired bearers on a reader, not the
+    // shared writer. The refresh transaction rechecks both time and identity
+    // after acquiring its write lock; this preflight alone never renews.
+    let account = match authorized_account(&state, &headers).await {
+        Ok(account) => account,
+        Err(error) => return error.into_response(),
+    };
+    // Ambient cookies, HEAD, avatar and device reads stay read-only.
+    let result = if method == axum::http::Method::GET
+        && let Some(token) = http::bearer(&headers)
+    {
+        let token = token.to_owned();
+        let clock = state.clone();
+        run_db(&state, move |conn, _| {
+            accounts::refresh_session(conn, &token, || clock.now_ms())
+                .map_err(|_| ApiError::Internal)?
+                .ok_or(ApiError::Unauthorized)
+        })
+        .await
+        .flatten()
+    } else {
+        Ok(account)
+    };
+    match result {
         Ok(account) => account_reply(&state, account).await,
         Err(error) => error.into_response(),
     }

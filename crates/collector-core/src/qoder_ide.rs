@@ -298,6 +298,10 @@ fn event_from_values(
         // row is a root turn; multiple messages in a request do not merge.
         is_turn_start: true,
         duration_ms: None,
+        decode_ms: None,
+        decode_tokens: None,
+        ttft_ms: None,
+        tool_ms: None,
         pricing_model_id: None,
         billing_provider: None,
         service_tier: None,

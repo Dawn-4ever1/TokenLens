@@ -99,6 +99,9 @@ pub fn token_precision(message: &UnifiedMessage) -> Precision {
         "codex" => Precision::Measured,
         // sessions/dsh.rs:485-518, 595-609: token values come from usage chunks.
         "dsh" => Precision::Measured,
+        // sessions/opencode.rs:80-127 and opencode_schema.rs: the assistant
+        // message carries provider-reported token counters; no estimate path.
+        "opencode" => Precision::Measured,
         // sessions/openclaw.rs:357-430 and utils.rs:776-827: usage fields only.
         // openclaw.rs:1908-1909 estimates cost later, not token counts.
         "openclaw" => Precision::Measured,
@@ -196,6 +199,10 @@ pub fn map_message_with_salt(
         message_count: i64::from(message.message_count),
         is_turn_start: message.is_turn_start,
         duration_ms: message.duration_ms,
+        decode_ms: None,
+        decode_tokens: None,
+        ttft_ms: None,
+        tool_ms: None,
         pricing_model_id: metadata_text(
             message
                 .pricing_model_id

@@ -40,7 +40,7 @@ const SMALL_BODY_BYTES: usize = 16 * 1024;
 const HEARTBEAT_BODY_BYTES: usize = 256 * 1024;
 const MAX_HEARTBEAT_CLIENTS: usize = 256;
 /// JavaScript numbers are exact up to 2^53 - 1; the dashboard reads them there.
-pub(crate) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+pub(crate) const MAX_SAFE_INTEGER: u64 = usage_event::MAX_SAFE_TOKENS;
 const MAX_TEXT_BYTES: usize = 512;
 const READ_TOKEN_TOUCH_INTERVAL_MS: i64 = 5 * 60 * 1_000;
 const MAX_READ_TOKEN_TOUCH_CACHE: usize = 2_048;
@@ -849,7 +849,7 @@ fn collector_is_valid(collector: &envelope::CollectorInfo) -> bool {
 const MIN_EVENT_TS_MS: i64 = 946_684_800_000; // 2000-01-01T00:00:00Z
 const MAX_EVENT_TS_MS: i64 = 4_102_444_800_000; // 2100-01-01T00:00:00Z
 const MAX_MESSAGE_COUNT: i64 = 1_000_000;
-const MAX_DURATION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const MAX_DURATION_MS: i64 = usage_event::MAX_TIMING_MS;
 
 fn event_is_storable(event: &UsageEvent) -> bool {
     let key_ok = event.event_key.len() == 64
@@ -1178,6 +1178,7 @@ async fn ingest_heartbeat(
         .await?;
     tracing::info!(device = %caller.device_id, "heartbeat stored");
     Ok(axum::Json(HeartbeatResponse {
+        supports_decode: true,
         min_collector_version: MIN_COLLECTOR_VERSION.to_owned(),
         min_app_version: MIN_APP_VERSION.to_owned(),
         store_id: Some(store_id),

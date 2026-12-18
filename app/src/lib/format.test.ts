@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { compact, credits, dayLabel, duration, exact, percent, relativeTime, shortDayLabel, shortId, tokensPerSecond, tpsNumber, usd, weekdayLabel } from "./format";
+import { afterEach, describe, expect, it } from "vitest";
+import { setLocale } from "../i18n/locale";
+import { compact, credits, dayLabel, duration, exact, latency, percent, relativeTime, shortDayLabel, shortId, tokensPerSecond, tpsNumber, usd, weekdayLabel } from "./format";
+
+afterEach(() => setLocale("zh-CN"));
 
 describe("compact", () => {
   it("keeps small numbers exact", () => {
@@ -56,6 +59,23 @@ describe("other formatters", () => {
     expect(duration(15 * 60_000 + 3_000)).toBe("15 分 3 秒");
     expect(duration(72 * 3_600_000)).toBe("72 小时");
     expect(duration(90 * 60_000)).toBe("1 小时 30 分");
+  });
+
+  it("latency formats sub-second ms, tenths under 10s, and delegates longer values", () => {
+    expect(latency(null)).toBe("—");
+    expect(latency(undefined)).toBe("—");
+    expect(latency(Number.NaN)).toBe("—");
+    expect(latency(-5)).toBe("—");
+    expect(latency(0)).toBe("0 毫秒");
+    expect(latency(420)).toBe("420 毫秒");
+    expect(latency(999.6)).toBe("1 秒");
+    expect(latency(1_240)).toBe("1.2 秒");
+    expect(latency(9_950)).toBe("10 秒");
+    expect(latency(65_000)).toBe("1 分 5 秒");
+    setLocale("en");
+    expect(latency(420)).toBe("420 ms");
+    expect(latency(1_450)).toBe("1.5 s");
+    expect(latency(65_000)).toBe("1 min 5 s");
   });
 
   it("relativeTime", () => {

@@ -1,6 +1,8 @@
 export const en = {
   navigation: "Main navigation",
   signIn: "Sign in to TokenLens",
+  accountExpired: "Sign-in expired. Cloud sync is paused.",
+  signInAgain: "Sign in again",
   googleAccount: ({ name }: { name: string | null | undefined }) => `Google account ${name}`,
   githubAccount: ({ name }: { name: string | null | undefined }) => `GitHub account ${name}`,
   account: ({ name }: { name: string | null | undefined }) => `Account ${name}`,

@@ -64,7 +64,12 @@ export interface Summary extends Measures {
   turnCount: number;
   activeDays: number;
   byClient: Slice[];
-  byModel: (Slice & { outputTps?: number })[];
+  byModel: (Slice & {
+    /** Weighted decode speed (output tokens/s) across valid decode samples, including subagents; omitted when unavailable. */
+    decodeTps?: number;
+    /** @deprecated Legacy pre-decode output TPS; ignored by the UI and never mixed with `decodeTps`. */
+    outputTps?: number;
+  })[];
   byDevice: Slice[];
   byProject: Slice[];
   caveats: Caveat[];
@@ -82,6 +87,17 @@ export interface PricingInfo {
 export type Bucket = "hour" | "day" | "week" | "month";
 export interface LeaderboardSource { server: string; email: string }
 export type LeaderboardPeriod = "today" | "week" | "month";
+export type LeaderboardToolKey =
+  | "claude"
+  | "codex"
+  | "antigravity"
+  | "dsh"
+  | "zcode"
+  | "qoder"
+  | "opencode"
+  | "cursor"
+  | "other";
+export type LeaderboardToolTokens = Record<LeaderboardToolKey, number>;
 export interface LeaderboardProfile {
   publicId: string;
   provider: "github" | "google" | "custom";
@@ -95,10 +111,14 @@ export interface LeaderboardEntry {
   alias: string;
   totalTokens: number;
   isMe: boolean;
+  /** Present when the server supports tool breakdowns and this row's breakdown is visible. */
+  toolTokens?: LeaderboardToolTokens | null;
 }
 export interface Leaderboard extends RangeOut {
   supportsProfiles?: boolean;
+  supportsToolUsage?: boolean;
   profile?: LeaderboardProfile | null;
+  shareTools?: boolean;
   period: LeaderboardPeriod;
   joined: boolean;
   alias: string | null;
@@ -160,7 +180,9 @@ export interface SessionSummary extends Measures {
   lastUsedAt: string;
   turnCount: number;
   subagentCount: number;
-  /** Weighted whole main-session output tokens per second across fully timed measured turns; omitted when unavailable or on older servers. */
+  /** Weighted whole main-session decode speed (output tokens/s) across valid decode samples; omitted when unavailable or on older servers. */
+  decodeTps?: number;
+  /** @deprecated Legacy pre-decode output TPS; ignored by the UI and never mixed with `decodeTps`. */
   outputTps?: number;
 }
 
@@ -178,9 +200,20 @@ export interface SessionTurn extends Measures {
   index: number;
   startedAt: string;
   endedAt: string;
+  /** Cumulative model step duration in milliseconds (not decode-only time). */
   durationMs?: number;
   /** True when every event in the turn recorded a valid duration (added in newer servers). */
   durationComplete?: boolean;
+  /** Sum of valid paired decode durations (ms) from first content/reasoning/tool-arg token to completion. */
+  decodeMs?: number;
+  /** Sum of provider-measured output tokens for the same valid paired decode samples (already includes any provider-counted reasoning). */
+  decodeTokens?: number;
+  /** Sum of time-to-first-token waits (ms) across steps with reliable TTFT. */
+  ttftMs?: number;
+  /** Number of steps contributing to `ttftMs`. */
+  ttftSteps?: number;
+  /** Cumulative tool execution duration (ms) for this turn. */
+  toolMs?: number;
   models: string[];
   isSubagent: boolean;
   subagentSessionId?: string;
@@ -322,6 +355,8 @@ export interface AppStatus {
   accountAvatarUrl: string | null;
   /** Name of the signed-in space. */
   accountSpace: string | null;
+  /** True when the account session expired or was revoked and the app fell back to local mode; cleared on re-login or sign-out. */
+  accountExpired?: boolean;
   /** Minimum app version required by the connected server, if enforced. */
   minAppVersion?: string | null;
   /** True when the connected server rejected uploads because this app is too old. */

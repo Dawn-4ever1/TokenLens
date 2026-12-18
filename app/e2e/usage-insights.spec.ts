@@ -38,13 +38,20 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
       await expect(models.getByTestId("model-output-tps").filter({ hasText: BARE_TPS }).first()).toBeVisible();
       await expect(models.getByTestId("model-output-tps").filter({ hasText: /tok\/s/ })).toHaveCount(0);
 
-      // Zero-output measured model renders "0" rather than "—".
-      const zeroRow = models.locator("tbody tr").filter({ hasText: "claude-zero-output-probe" });
+      // Zero-output measured DSH model renders "0" rather than "—".
+      const zeroRow = models.locator("tbody tr").filter({ hasText: "deepseek-zero-output-probe" });
       await expect(zeroRow.getByTestId("model-output-tps")).toHaveText("0");
 
       // Long model name truncates inside the card without overflowing.
-      const longRow = models.locator("tbody tr").filter({ hasText: "claude-opus-4-5-extended-thinking-preview-long-variant" });
+      const longRow = models.locator("tbody tr").filter({ hasText: "deepseek-r1-extended-thinking-preview-long-variant" });
       await expect(longRow).toHaveCount(1);
+      await expect(longRow.getByTestId("model-output-tps")).toHaveText(BARE_TPS);
+
+      // Unsupported sources (Claude Code, Codex) show "—" in the model TPS column.
+      const claudeRow = models.locator("tbody tr").filter({ hasText: "claude-sonnet-4-5" }).first();
+      if (await claudeRow.count()) {
+        await expect(claudeRow.getByTestId("model-output-tps")).toHaveText("—");
+      }
 
       const geometry = await models.evaluate((card) => {
         const rows = [...card.querySelectorAll<HTMLTableRowElement>("tbody tr")];
@@ -93,6 +100,7 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
         const tpsTrigger = models.getByRole("columnheader", { name: "TPS", exact: true }).locator("[tabindex='0']");
         await focusTooltipTrigger(page, tpsTrigger);
         await expect(page.getByRole("tooltip")).toContainText("tok/s");
+        await expect(page.getByRole("tooltip")).toContainText("含子代理");
         await tpsTrigger.blur();
       }
       if (captureDir && (width === 1440 || width === 1200 || width === 900)) {
@@ -120,8 +128,16 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
       const zeroRow = table.locator("tbody tr").filter({ hasText: "零输出实测示例" });
       await expect(zeroRow.getByTestId("session-output-tps")).toHaveText("0");
 
+      const noTtftRow = table.locator("tbody tr").filter({ hasText: "缺首段计时示例" });
+      await expect(noTtftRow.getByTestId("session-output-tps")).toHaveText("—");
+
       const qoderRow = table.locator("tbody tr").filter({ hasText: "Qoder" }).first();
       await expect(qoderRow.getByTestId("session-output-tps")).toHaveText("—");
+
+      const claudeRow = table.locator("tbody tr").filter({ hasText: "claude 示例会话" }).first();
+      if (await claudeRow.count()) {
+        await expect(claudeRow.getByTestId("session-output-tps")).toHaveText("—");
+      }
 
       await expect(table.getByTestId("session-output-tps").filter({ hasText: /tok\/s/ })).toHaveCount(0);
 
@@ -140,13 +156,18 @@ for (const direction of ["editorial", "graphite", "paper"] as const) {
         await expect(page.getByRole("tooltip")).toContainText("不含子代理");
         await tpsTrigger.blur();
 
-        // Session list TPS matches main-session TPS inside the detail drawer (excluding subagents).
+        // Session list decode TPS matches main-session decode TPS inside the detail drawer (excluding subagents).
         const insightsRow = table.locator("tbody tr").filter({ hasText: "用量洞察示例" });
         const listTps = (await insightsRow.getByTestId("session-output-tps").textContent())?.trim() ?? "";
         expect(listTps).toMatch(BARE_TPS);
         await insightsRow.click();
         const drawer = page.getByRole("dialog");
         await expect(drawer.getByTestId("speed-output-tps")).toContainText(`${listTps} tok/s`);
+        await expect(drawer.getByTestId("speed-avg-ttft")).not.toContainText("—");
+        await expect(drawer.getByTestId("speed-model-duration")).not.toContainText("—");
+        await expect(drawer.getByTestId("speed-tool-duration")).toContainText("5 秒");
+        await expect(drawer.getByTestId("speed-countable-turns")).toContainText("2/2");
+        if (captureDir) await capture(page, `drawer-dsh-${direction}`);
         await page.keyboard.press("Escape");
       }
 
@@ -217,6 +238,51 @@ test("English copy and missing cost or TPS fields use safe fallbacks", async ({ 
   await expect(drawer.getByTestId("subagent-token-share")).toHaveText("29.0%");
   await expect(drawer.getByTestId("subagent-cost-share")).toHaveText("—");
   await expect(drawer.getByTestId("turn-cache-shift")).toHaveText("Cache reads ↓ · writes ↑");
+  // Legacy server emitted old outputTps, which must be ignored completely.
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-model-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("Older server does not report");
+  if (captureDir) await capture(page, "drawer-legacy-en-900");
+});
+
+test("DSH drawer shows decode TPS, TTFT, separated model/tool durations, and missing-TTFT / English views", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 1000 });
+  await open(page, "sessions", "usage-insights&tps-fixture");
+  await page.getByText("缺首段计时示例", { exact: true }).click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-model-duration")).not.toContainText("—");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("3 秒");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("缺少可靠首段或生成计时");
+  if (captureDir) await capture(page, "drawer-no-ttft-zh");
+  await page.keyboard.press("Escape");
+
+  // English DSH drawer with full decode timing, TTFT, and separated model/tool durations.
+  await page.setViewportSize({ width: 1200, height: 1000 });
+  await open(page, "sessions", "usage-insights&tps-fixture&english-fixture", "editorial", "en");
+  await page.getByText("Usage insights demo", { exact: true }).click();
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("Decode TPS");
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText(/tok\/s$/);
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("Avg TTFT");
+  await expect(drawer.getByTestId("speed-avg-ttft")).not.toContainText("—");
+  await expect(drawer.getByTestId("speed-model-duration")).toContainText("Model time");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("5 s");
+  await expect(drawer.getByTestId("turn-duration").first()).toContainText("Model");
+  await expect(drawer.getByTestId("turn-tool-duration").first()).toContainText("Tools");
+  if (captureDir) await capture(page, "drawer-dsh-en");
+  await page.keyboard.press("Escape");
+
+  // Narrow 420px viewport wraps cleanly without horizontal overflow in DSH drawer.
+  await page.setViewportSize({ width: 420, height: 900 });
+  await open(page, "sessions", "usage-insights&tps-fixture", "editorial", "zh-CN");
+  await page.getByText("用量洞察示例", { exact: true }).click();
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText(/tok\/s$/);
+  const summaryOverflow = await drawer.getByTestId("session-speed-summary").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(summaryOverflow).toBeLessThanOrEqual(1);
+  if (captureDir) await capture(page, "drawer-dsh-narrow-420");
 });
 
 test("partial pricing leaves token share available, and truncated details hide both shares", async ({ page }) => {

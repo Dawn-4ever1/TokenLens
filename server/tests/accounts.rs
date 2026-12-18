@@ -7,6 +7,7 @@ mod common;
 use common::{Harness, envelope};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use tokenlens_server::accounts::SESSION_TTL_MS;
 use tokenlens_server::secrets;
 
 fn utc(text: &str) -> i64 {
@@ -553,6 +554,145 @@ async fn the_avatar_endpoint_needs_a_login_and_an_identity() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _) = h.get("/api/account/avatar", Some(&session)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn only_the_active_desktop_session_rolls_forward_until_exactly_30_idle_days() {
+    let h = Harness::start().await;
+    let (idle, _, _) = h.login("active@example.com").await;
+    let (session, _, _) = h.login("active@example.com").await;
+    let device = h.add_device_with_session(&session).await;
+    let me = "/api/auth/me";
+    let expiry = |token: &str| -> i64 {
+        h.side_db()
+            .query_row(
+                "SELECT expires_at FROM account_sessions WHERE token_hash = ?1",
+                [secrets::sha256_hex(token)],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let original = expiry(&session);
+    let idle_deadline = expiry(&idle);
+    h.clock.advance_ms(SESSION_TTL_MS / 2);
+    assert_eq!(
+        h.get(summary_path(), Some(&device.read)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        h.ingest(
+            &device.ingest,
+            &envelope(&device.id, "b1", "g1", vec![event("active", 5)])
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let heartbeat = serde_json::to_vec(&common::heartbeat(&device.id)).unwrap();
+    assert_eq!(
+        h.post(
+            "/api/ingest/heartbeat",
+            Some(&device.ingest),
+            heartbeat,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    for token in [&device.read, &device.ingest] {
+        assert_eq!(h.get(me, Some(token)).await.0, StatusCode::UNAUTHORIZED);
+    }
+    let uri = format!("{}{me}", h.base);
+    assert!(
+        h.http
+            .head(&uri)
+            .bearer_auth(&session)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(
+        h.http
+            .get(&uri)
+            .header("cookie", format!("tokenlens_session={session}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert_eq!(expiry(&session), original);
+
+    h.clock.advance_ms(SESSION_TTL_MS / 2 - 1);
+    let (left, right) = tokio::join!(h.get(me, Some(&session)), h.get(me, Some(&session)));
+    assert_eq!((left.0, right.0), (StatusCode::OK, StatusCode::OK));
+    let renewed = original + SESSION_TTL_MS - 1;
+    assert_eq!(expiry(&session), renewed);
+    assert_eq!(expiry(&idle), idle_deadline);
+    assert_eq!(h.get(me, Some(&idle)).await.0, StatusCode::UNAUTHORIZED);
+    h.clock.advance_ms(-1000);
+    assert_eq!(h.get(me, Some(&session)).await.0, StatusCode::OK);
+    assert_eq!(expiry(&session), renewed);
+    h.clock.advance_ms(1000 + SESSION_TTL_MS);
+    assert_eq!(
+        h.get(me, Some(&session)).await,
+        (StatusCode::UNAUTHORIZED, json!({"error":"unauthorized"}))
+    );
+    assert_eq!(expiry(&session), renewed);
+}
+
+#[tokio::test]
+async fn invalid_me_bearers_do_not_require_a_writer() {
+    let h = Harness::start().await;
+    let (expired, _, _) = h.login("expired@example.test").await;
+    h.clock.advance_ms(SESSION_TTL_MS);
+    let (revoked, _, _) = h.login("revoked@example.test").await;
+    let (status, _) = h
+        .post("/api/auth/logout", Some(&revoked), b"{}".to_vec(), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Make any attempt to start a second write transaction fail immediately.
+    // A WAL reader can still see the previously committed rows.
+    h.state
+        .db_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    let db = h.side_db();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for token in ["tls_unknown", &expired, &revoked, &"tls_".repeat(40)] {
+        assert_eq!(
+            h.get("/api/auth/me", Some(token)).await,
+            (StatusCode::UNAUTHORIZED, json!({"error":"unauthorized"}))
+        );
+    }
+    db.execute_batch("ROLLBACK").unwrap();
+}
+
+#[tokio::test]
+async fn a_refresh_racing_logout_cannot_reactivate_the_session() {
+    let h = Harness::start().await;
+    let (session, _, _) = h.login("retire@example.com").await;
+    h.clock.advance_ms(SESSION_TTL_MS - 1);
+    let (_, logout) = tokio::join!(
+        h.get("/api/auth/me", Some(&session)),
+        h.post("/api/auth/logout", Some(&session), b"{}".to_vec(), None)
+    );
+    assert_eq!(logout.0, StatusCode::OK);
+    assert_eq!(
+        h.get("/api/auth/me", Some(&session)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        h.count("SELECT COUNT(*) FROM account_sessions WHERE revoked_at IS NOT NULL"),
+        1
+    );
 }
 
 #[tokio::test]

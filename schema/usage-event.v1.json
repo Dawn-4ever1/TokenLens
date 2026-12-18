@@ -30,6 +30,10 @@
     "messageCount": { "type": "integer" },
     "isTurnStart": { "type": "boolean" },
     "durationMs": { "type": ["integer", "null"] },
+    "decodeMs": { "type": ["integer", "null"], "minimum": 1, "maximum": 2592000000 },
+    "decodeTokens": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+    "ttftMs": { "type": ["integer", "null"], "minimum": 0, "maximum": 2592000000 },
+    "toolMs": { "type": ["integer", "null"], "minimum": 0, "maximum": 2592000000 },
     "pricingModelId": { "type": ["string", "null"], "minLength": 1 },
     "billingProvider": { "type": ["string", "null"], "minLength": 1 },
     "serviceTier": { "type": ["string", "null"], "minLength": 1 }
@@ -52,6 +56,22 @@
     "isTurnStart"
   ],
   "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          { "required": ["decodeMs"], "properties": { "decodeMs": { "type": "integer" } } },
+          { "required": ["decodeTokens"], "properties": { "decodeTokens": { "type": "integer" } } },
+          { "required": ["ttftMs"], "properties": { "ttftMs": { "type": "integer" } } },
+          { "required": ["toolMs"], "properties": { "toolMs": { "type": "integer" } } }
+        ]
+      },
+      "then": { "properties": { "client": { "const": "dsh" }, "precision": { "const": "measured" } } }
+    },
+    {
+      "if": { "required": ["decodeMs"], "properties": { "decodeMs": { "type": "integer" } } },
+      "then": { "required": ["decodeTokens"], "properties": { "decodeTokens": { "type": "integer" } } },
+      "else": { "properties": { "decodeTokens": { "type": "null" } } }
+    },
     {
       "if": {
         "properties": { "precision": { "const": "estimated" } },

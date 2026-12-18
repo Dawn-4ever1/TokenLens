@@ -861,7 +861,7 @@ async fn upgrading_puts_existing_data_in_the_personal_tenant() {
     assert_eq!(summary["totalTokens"], 345);
     assert_eq!(
         read(&h, "/api/dashboard/health", read_token.expose()).await["schemaVersion"],
-        16
+        db::MIGRATIONS.last().unwrap().version
     );
     let old_pc = Device {
         id: device.clone(),
@@ -945,19 +945,21 @@ async fn backups_restore_every_tenant_apart() {
 #[tokio::test]
 async fn same_model_and_session_do_not_share_speed_between_tenants() {
     let t = tenants().await;
-    let mut extra = event("speed-extra", "codex", "s1", "2027-01-15T03:00:00Z", 5);
+    let mut extra = event("speed-extra", "dsh", "s1", "2027-01-15T03:00:00Z", 5);
     extra["output"] = json!(90);
+    extra["decodeTokens"] = json!(90);
+    extra["decodeMs"] = json!(3000);
     upload(&t.h, &t.a, "speed", vec![extra]).await;
-    for (query, expected) in [("", 30.0), ("?models=m1&from=2027-01-15", 45.0)] {
+    for query in ["", "?models=m1&from=2027-01-15"] {
         let path = format!("/api/dashboard/summary{query}");
         let a = read(&t.h, &path, &t.a.read).await;
         let b = read(&t.h, &path, &t.b.read).await;
-        assert_eq!(a["byModel"][0]["outputTps"], expected);
-        assert_eq!(b["byModel"][0]["outputTps"], 0.0);
+        assert_eq!(a["byModel"][0]["decodeTps"], 30.0);
+        assert!(b["byModel"][0].get("decodeTps").is_none());
         let list = format!("/api/dashboard/sessions{query}");
         let a = read(&t.h, &list, &t.a.read).await;
         let b = read(&t.h, &list, &t.b.read).await;
-        assert_eq!(a["sessions"][0]["outputTps"], 30.0);
-        assert_eq!(b["sessions"][0]["outputTps"], 0.0);
+        assert_eq!(a["sessions"][0]["decodeTps"], 30.0);
+        assert!(b["sessions"][0].get("decodeTps").is_none());
     }
 }

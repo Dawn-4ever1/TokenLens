@@ -375,6 +375,35 @@ pub fn authenticate(
         .optional()?)
 }
 
+/// Only a foreground account refresh uses the writer. Check the clock after
+/// acquiring it, so a queued refresh cannot revive an expired/retired session.
+pub(crate) fn refresh_session(
+    conn: &mut Connection,
+    session: &str,
+    now_ms: impl FnOnce() -> i64,
+) -> Result<Option<Account>, AccountError> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let now = now_ms();
+    let Some(account) = authenticate(&tx, session, now)? else {
+        return Ok(None);
+    };
+    // Never shorten a deadline on clock rollback or overlapping refreshes.
+    tx.execute(
+        "UPDATE account_sessions SET expires_at = ?1
+         WHERE token_hash = ?2 AND account_id = ?3 AND tenant_id = ?4
+           AND revoked_at IS NULL AND expires_at > ?5 AND expires_at < ?1",
+        params![
+            now + SESSION_TTL_MS,
+            sha256_hex(session),
+            account.id,
+            account.tenant_id,
+            now
+        ],
+    )?;
+    tx.commit()?;
+    Ok(Some(account))
+}
+
 pub fn logout(conn: &Connection, session: &str, now: i64) -> Result<(), AccountError> {
     conn.execute(
         "UPDATE account_sessions SET revoked_at = ?2 WHERE token_hash = ?1 AND revoked_at IS NULL",

@@ -101,6 +101,14 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 16,
         sql: include_str!("../migrations/0016_leaderboard_profiles.sql"),
     },
+    Migration {
+        version: 17,
+        sql: include_str!("../migrations/0017_decode_timing.sql"),
+    },
+    Migration {
+        version: 18,
+        sql: include_str!("../migrations/0018_leaderboard_tool_usage.sql"),
+    },
 ];
 
 /// How many events carry a `counted` flag that disagrees with the D029 rule
@@ -1049,7 +1057,7 @@ const EVENT_VALUE_COLUMNS: &str = "client, session_id, parent_session_id, model_
      ts, input, output, cache_read, cache_write, cache_write_1h, reasoning, cost_usd, \
      cost_source, precision, credits, rate_version, project_hash, project_label, \
      message_count, is_turn_start, duration_ms, pricing_model_id, billing_provider, \
-     service_tier, session_title, scan_generation";
+     service_tier, session_title, scan_generation, decode_ms, decode_tokens, ttft_ms, tool_ms";
 
 fn precision_from_db(text: &str) -> Precision {
     match text {
@@ -1100,6 +1108,10 @@ fn stored_event(
         billing_provider: row.get(23)?,
         service_tier: row.get(24)?,
         session_title: row.get(25)?,
+        decode_ms: row.get(27)?,
+        decode_tokens: row.get(28)?,
+        ttft_ms: row.get(29)?,
+        tool_ms: row.get(30)?,
     };
     Ok((event, row.get(26)?))
 }
@@ -1145,8 +1157,8 @@ pub fn write_batch_priced(
                collector_version, tokscale_rev, ingested_at, updated_at,
                est_cost_usd, price_status, price_version)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-               ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
-               ?32, ?33, ?33, ?34, ?35, ?36)"
+               ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?37, ?38, ?39, ?40,
+               ?31, ?32, ?33, ?33, ?34, ?35, ?36)"
         ))?;
         let mut update = tx.prepare_cached(
             "UPDATE usage_events SET client = ?3, session_id = ?4, parent_session_id = ?5,
@@ -1158,7 +1170,8 @@ pub fn write_batch_priced(
                scan_generation = ?25, collector_version = ?26, tokscale_rev = ?27,
                updated_at = ?28, pricing_model_id = ?30, billing_provider = ?31,
                service_tier = ?32, session_title = ?33,
-               est_cost_usd = ?34, price_status = ?35, price_version = ?36
+               est_cost_usd = ?34, price_status = ?35, price_version = ?36,
+               decode_ms = ?37, decode_tokens = ?38, ttft_ms = ?39, tool_ms = ?40
              WHERE device_id = ?1 AND event_key = ?2 AND tenant_id = ?29",
         )?;
         for (idx, event) in events.iter().enumerate() {
@@ -1218,6 +1231,10 @@ pub fn write_batch_priced(
                     est_cost_usd,
                     price_status,
                     price_version,
+                    event.decode_ms,
+                    event.decode_tokens,
+                    event.ttft_ms,
+                    event.tool_ms,
                 ];
                 update.execute(update_values)?;
                 counts.updated += 1;
@@ -1259,6 +1276,10 @@ pub fn write_batch_priced(
                     est_cost_usd,
                     price_status,
                     price_version,
+                    event.decode_ms,
+                    event.decode_tokens,
+                    event.ttft_ms,
+                    event.tool_ms,
                 ];
                 insert.execute(insert_values)?;
                 counts.accepted += 1;

@@ -8,7 +8,7 @@ pub mod envelope;
 pub const SCHEMA_JSON: &str = include_str!("../../../schema/usage-event.v1.json");
 
 /// Every property permitted by architecture section 6.2.
-pub const UPLOAD_FIELDS: [&str; 27] = [
+pub const UPLOAD_FIELDS: [&str; 31] = [
     "eventKey",
     "client",
     "sessionId",
@@ -32,6 +32,10 @@ pub const UPLOAD_FIELDS: [&str; 27] = [
     "messageCount",
     "isTurnStart",
     "durationMs",
+    "decodeMs",
+    "decodeTokens",
+    "ttftMs",
+    "toolMs",
     "pricingModelId",
     "billingProvider",
     "serviceTier",
@@ -113,6 +117,18 @@ pub struct UsageEvent {
     pub is_turn_start: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// Measured first output delta to assembly, paired with the provider's
+    /// completion count. Never add these tokens to the five billing buckets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_tokens: Option<u64>,
+    /// Time to the first output delta of this step, including an in-step retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<i64>,
+    /// Sum of separately paired tool call/result intervals, not generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_ms: Option<i64>,
     /// Pricing context only (D042): the upstream model name before display
     /// normalization, sent when it differs from `model_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +187,8 @@ pub enum ValidationError {
 }
 
 const MAX_TEXT_BYTES: usize = 512;
+pub const MAX_TIMING_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+pub const MAX_SAFE_TOKENS: u64 = (1 << 53) - 1;
 
 fn is_hex_64(value: &str) -> bool {
     value.len() == 64
@@ -222,6 +240,33 @@ impl UsageEvent {
             }
             if value < 0.0 {
                 return Err(ValidationError::NegativeNumber);
+            }
+        }
+        // A retry can re-anchor upstream duration_ms. Do not compare it
+        // to the DSH step clock or infer a missing measurement from it.
+        if self.decode_ms.is_some()
+            || self.decode_tokens.is_some()
+            || self.ttft_ms.is_some()
+            || self.tool_ms.is_some()
+        {
+            let paired = match (self.decode_ms, self.decode_tokens) {
+                (None, None) => true,
+                (Some(ms), Some(tokens)) => {
+                    (1..=MAX_TIMING_MS).contains(&ms)
+                        && tokens <= MAX_SAFE_TOKENS
+                        && self.output.checked_add(self.reasoning) == Some(tokens)
+                }
+                _ => false,
+            };
+            if !matches!(self.client.as_str(), "dsh" | "zcode" | "opencode")
+                || self.precision != Precision::Measured
+                || !paired
+                || [self.ttft_ms, self.tool_ms]
+                    .into_iter()
+                    .flatten()
+                    .any(|ms| !(0..=MAX_TIMING_MS).contains(&ms))
+            {
+                return Err(ValidationError::InvalidField);
             }
         }
         let invalid_credit_fields = (self.precision == Precision::Estimated
@@ -329,6 +374,10 @@ mod tests {
             message_count: 1,
             is_turn_start: true,
             duration_ms: None,
+            decode_ms: None,
+            decode_tokens: None,
+            ttft_ms: None,
+            tool_ms: None,
             pricing_model_id: None,
             billing_provider: None,
             service_tier: None,

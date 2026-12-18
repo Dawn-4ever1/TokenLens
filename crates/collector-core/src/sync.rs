@@ -196,9 +196,11 @@ fn is_client_id(client: &str) -> bool {
         })
 }
 
+const TIMING_FIELDS: [&str; 4] = ["decodeMs", "decodeTokens", "ttftMs", "toolMs"];
+
 enum Step {
     Sent(SyncLine),
-    Shrunk,
+    Retry,
     Stop(SyncLine),
 }
 
@@ -216,6 +218,7 @@ pub struct Uploader {
     failures: u32,
     retry_at: Option<Instant>,
     batch_limit: usize,
+    legacy_decode: bool,
     resync: Arc<AtomicBool>,
 }
 
@@ -233,6 +236,7 @@ impl Uploader {
         timing: SyncTiming,
     ) -> Self {
         let persisted_state = state.meta(meta::UPLOAD_STATE).ok().flatten();
+        let legacy_decode = state.meta(meta::LEGACY_DECODE).ok().flatten().is_some();
         Self {
             state,
             transport,
@@ -245,6 +249,7 @@ impl Uploader {
             failures: 0,
             retry_at: None,
             batch_limit: envelope::MAX_EVENTS_PER_BATCH,
+            legacy_decode,
             resync: Arc::default(),
         }
     }
@@ -359,7 +364,7 @@ impl Uploader {
             };
             match self.send(&batch, &mut clock) {
                 Step::Sent(line) => lines.push(line),
-                Step::Shrunk => {}
+                Step::Retry => {}
                 Step::Stop(line) => {
                     lines.push(line);
                     break;
@@ -372,7 +377,7 @@ impl Uploader {
     fn shrink(&mut self, sent: usize) -> Option<Step> {
         (sent > 1).then(|| {
             self.batch_limit = (sent / 2).max(1);
-            Step::Shrunk
+            Step::Retry
         })
     }
 
@@ -382,7 +387,19 @@ impl Uploader {
             .rows
             .iter()
             // A corrupt row is sent as-is; the server rejects it and it is acked.
-            .map(|row| serde_json::from_str(&row.payload).unwrap_or(serde_json::Value::Null))
+            .map(|row| {
+                let mut event =
+                    serde_json::from_str(&row.payload).unwrap_or(serde_json::Value::Null);
+                if self.legacy_decode
+                    && event["client"] == "dsh"
+                    && let Some(fields) = event.as_object_mut()
+                {
+                    for name in TIMING_FIELDS {
+                        fields.remove(name);
+                    }
+                }
+                event
+            })
             .collect();
         let body = IngestEnvelope {
             schema_version: envelope::SCHEMA_VERSION,
@@ -433,6 +450,25 @@ impl Uploader {
                 {
                     return self.backoff("bad_response", after);
                 }
+                // A pre-v17 server returns HTTP 200 but rejects each extended
+                // event as unknown_field. Retry the idempotent batch once in
+                // legacy form *before* acknowledging; never edit the outbox.
+                if !self.legacy_decode
+                    && reply.rejected.iter().any(|item| {
+                        let event = &body.events[item.index];
+                        item.reason == envelope::RejectReason::UnknownField
+                            && event["client"] == "dsh"
+                            && TIMING_FIELDS.iter().any(|name| event.get(*name).is_some())
+                            && serde_json::from_value::<usage_event::UsageEvent>(event.clone())
+                                .is_ok_and(|event| event.validate().is_ok())
+                    })
+                {
+                    if self.state.set_meta(meta::LEGACY_DECODE, "1").is_err() {
+                        return self.backoff("state_write_failed", after);
+                    }
+                    self.legacy_decode = true;
+                    return Step::Retry;
+                }
                 if self.state.ack(&batch.rows).is_err() {
                     let mut line = self.line("upload", false);
                     line.error = Some("state_write_failed".to_owned());
@@ -464,7 +500,8 @@ impl Uploader {
                 line.backlog = Some(self.backlog());
                 Step::Sent(line)
             }
-            401 => {
+            // A proxy can also return 401. Only TokenLens rejection can retire the pairing.
+            401 if transport::credential_rejected(&response.body) => {
                 self.set_state(UploadState::PairingRequired);
                 Step::Stop(self.line("upload", false))
             }
@@ -568,6 +605,14 @@ impl Uploader {
                 if let Ok(reply) = serde_json::from_slice::<HeartbeatResponse>(&response.body) {
                     self.check_version(&reply.min_collector_version);
                     resync = self.observe_store(reply.store_id.as_deref());
+                    if self.legacy_decode
+                        && reply.supports_decode
+                        && self.state.resume_decode().is_ok()
+                    {
+                        self.legacy_decode = false;
+                        self.resync.store(true, Ordering::SeqCst);
+                        resync = Some(true);
+                    }
                     min_app_version =
                         (!reply.min_app_version.is_empty()).then_some(reply.min_app_version);
                 }
@@ -579,7 +624,9 @@ impl Uploader {
                 line.min_app_version = min_app_version;
                 line
             }
-            Ok(response) if response.status == 401 => {
+            Ok(response)
+                if response.status == 401 && transport::credential_rejected(&response.body) =>
+            {
                 self.set_state(UploadState::PairingRequired);
                 self.line("heartbeat", false)
             }
@@ -1119,6 +1166,68 @@ mod tests {
     }
 
     #[test]
+    fn old_strict_server_retries_without_timings_then_backfills_only_dsh_after_upgrade() {
+        let mut setup = setup(1);
+        let mut timed = event(2);
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/usage-events.json")).unwrap();
+        let original = fixture[0].clone();
+        timed.client = "dsh".to_owned();
+        timed.key = original["eventKey"].as_str().unwrap().to_owned();
+        timed.payload = Some(original.to_string());
+        setup
+            .uploader
+            .state
+            .record_changes(crate::PARSER_GENERATION, &[timed.clone()], 2)
+            .unwrap();
+        let mut legacy = ok_reply(1, &[1], "0.1.0");
+        legacy["rejected"][0]["reason"] = json!("unknown_field");
+        setup.fake.push(200, legacy);
+        setup.fake.push(503, json!({}));
+        let now = Instant::now();
+        let first = setup.uploader.upload_round(now);
+        assert!(!first[0].ok);
+        assert_eq!(setup.uploader.backlog(), 2);
+        let sent = setup.fake.sent();
+        assert_eq!(gunzip(&sent[0].body)["events"][1], original);
+        let mut stripped = original.clone();
+        for field in TIMING_FIELDS {
+            stripped.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(gunzip(&sent[1].body)["events"][1], stripped);
+        setup.fake.push(200, ok_reply(2, &[], "0.1.0"));
+        let lines = setup.uploader.upload_round(now + Duration::from_secs(3600));
+        assert_eq!(lines[0].rejected, Some(0));
+        assert_eq!(setup.uploader.backlog(), 0);
+        assert_eq!(known(&setup.uploader), 2);
+        setup.fake.push(
+            200,
+            json!({"minAppVersion":"0.1.0","minCollectorVersion":"0.1.0","supportsDecode":true}),
+        );
+        assert_eq!(setup.uploader.heartbeat().resync, Some(true));
+        assert_eq!(known(&setup.uploader), 1);
+        assert!(
+            setup
+                .uploader
+                .state
+                .known_hash(&timed.key)
+                .unwrap()
+                .is_none()
+        );
+        setup
+            .uploader
+            .state
+            .record_changes(crate::PARSER_GENERATION, &[timed], 3)
+            .unwrap();
+        setup.fake.push(200, ok_reply(1, &[], "0.1.0"));
+        assert!(setup.uploader.upload_round(now)[0].ok);
+        assert_eq!(
+            gunzip(&setup.fake.sent().last().unwrap().body)["events"][0],
+            original
+        );
+    }
+
+    #[test]
     fn mismatched_counts_and_server_errors_back_off_and_keep_rows() {
         let mut setup = setup(2);
         setup.fake.push(200, ok_reply(1, &[], "0.1.0"));
@@ -1195,6 +1304,45 @@ mod tests {
             *single.uploader.upload_state(),
             UploadState::Blocked("http_413".into())
         );
+    }
+
+    #[test]
+    fn proxy_auth_challenge_does_not_disconnect_upload_or_heartbeat() {
+        let mut setup = setup(1);
+        setup
+            .fake
+            .push(401, json!({"error": "proxy_auth_required"}));
+        setup.uploader.upload_round(Instant::now());
+        assert!(matches!(
+            setup.uploader.upload_state(),
+            UploadState::Backoff(_)
+        ));
+        assert_eq!(setup.uploader.backlog(), 1);
+        setup.fake.push(401, json!({}));
+        assert!(!setup.uploader.heartbeat().ok);
+        assert!(setup.uploader.upload_state().heartbeats_allowed());
+        setup.fake.push(401, json!({"error": "unauthorized"}));
+        assert!(!setup.uploader.heartbeat().ok);
+        assert_eq!(*setup.uploader.upload_state(), UploadState::PairingRequired);
+    }
+
+    #[test]
+    fn proxy_401_with_extra_fields_keeps_both_operations_retryable() {
+        let mut setup = setup(1);
+        let proxy = json!({"error": "unauthorized", "message": "proxy login required"});
+        setup.fake.push(401, proxy.clone());
+        assert!(!setup.uploader.heartbeat().ok);
+        assert!(setup.uploader.upload_state().heartbeats_allowed());
+        setup.fake.push(401, proxy);
+        setup.uploader.upload_round(Instant::now());
+        assert_eq!(setup.uploader.backlog(), 1);
+        assert!(setup.uploader.upload_state().uploads_allowed());
+        assert!(setup.uploader.upload_state().heartbeats_allowed());
+        setup.fake.push(200, ok_reply(1, &[], "0.1.0"));
+        setup
+            .uploader
+            .upload_round(setup.uploader.retry_at().unwrap());
+        assert_eq!(setup.uploader.backlog(), 0);
     }
 
     #[test]

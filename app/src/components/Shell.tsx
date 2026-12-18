@@ -1,7 +1,7 @@
 import { useNotice } from "../i18n/react";
 import { nativeError } from "../i18n/zh-CN/nativeErrors";
 import { shellText } from "../i18n/zh-CN/shell";
-import { Cloud as CloudIcon, Gauge, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, Trophy, UserRound, type LucideIcon } from "lucide-react";
+import { AlertCircle, Cloud as CloudIcon, Gauge, LayoutDashboard, LogOut, MessagesSquare, MonitorSmartphone, PawPrint, Settings as SettingsIcon, TrendingUp, Trophy, UserRound, type LucideIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { relativeTime } from "@/lib/format";
 import { PAGES, useNav, type Page } from "@/lib/nav";
@@ -14,7 +14,7 @@ import { SessionDrawer } from "./SessionDrawer";
 import { UpdateDialog, UpdateNotice } from "./UpdateNotice";
 import { Button, Dialog, Popover, PopoverContent, PopoverTrigger, StatusDot, Tip, cn } from "./ui";
 import { Overview } from "@/pages/Overview";
-import { ConnectServer } from "@/pages/Pairing";
+import { useConnectServer } from "@/pages/Pairing";
 
 const Trends = lazy(() => import("@/pages/Trends").then((m) => ({ default: m.Trends })));
 const Sessions = lazy(() => import("@/pages/Sessions").then((m) => ({ default: m.Sessions })));
@@ -43,11 +43,15 @@ const FILTERED: Page[] = ["overview", "trends", "sessions", "devices"];
 export function Shell() {
   const { page, sessionKey, openSession } = useNav();
   const { status } = useStatus();
+  const connect = useConnectServer();
   const mac = status?.platform === "macos";
-  const title = PAGES.find((item) => item.key === page)?.label ?? "";
+  const activePage = PAGES.find((item) => item.key === page);
+  const title = activePage?.title ?? activePage?.label ?? "";
+  const signedIn = Boolean(status?.accountEmail || status?.accountDisplayName);
+  const showAccountExpired = Boolean(status?.accountExpired && !signedIn && status?.mode === "local");
   return (
     <div className="flex h-full">
-      <Sidebar mac={mac} status={status} />
+      <Sidebar mac={mac} status={status} onSignIn={connect} />
       <div className="flex min-w-0 flex-1 flex-col">
         <header
           data-tauri-drag-region
@@ -65,6 +69,7 @@ export function Shell() {
             </div>
           )}
         </header>
+        {showAccountExpired && <AccountExpiredBanner onSignIn={connect} />}
         <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
           <div className="mx-auto max-w-[1440px] px-[var(--page-px)] pb-10 pt-5">
             <Suspense fallback={null}>
@@ -75,6 +80,35 @@ export function Shell() {
       </div>
       <SessionDrawer sessionKey={sessionKey} onClose={() => openSession(null)} />
       <UpdateDialog />
+    </div>
+  );
+}
+
+function AccountExpiredBanner({ onSignIn }: { onSignIn: () => void }) {
+  const t = shellText();
+  return (
+    <div
+      role="status"
+      data-testid="account-expired-banner"
+      className="shrink-0 border-b border-warn/30 bg-warn/10 px-[var(--page-px)] py-2"
+    >
+      <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <div className="flex min-w-0 items-center gap-2 text-[13px] leading-5 text-ink">
+          <AlertCircle
+            className="h-4 w-4 shrink-0 text-[color-mix(in_oklch,var(--warn)_68%,var(--ink))]"
+            aria-hidden
+          />
+          <span className="min-w-0 break-words font-medium">{t.accountExpired}</span>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onSignIn}
+          className="shrink-0 border-warn/40 bg-surface text-ink hover:bg-surface-2"
+        >
+          {t.signInAgain}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -102,13 +136,16 @@ function PageView({ page }: { page: Page }): ReactNode {
   }
 }
 
-function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
+function Sidebar({ mac, status, onSignIn }: { mac: boolean; status: AppStatus | null; onSignIn: () => void }) {
   const { page, go } = useNav();
   const { set } = useStatus();
-  const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useNotice(null);
   const signedIn = Boolean(status?.accountEmail || status?.accountDisplayName);
+  const openSignIn = () => {
+    setError(null);
+    onSignIn();
+  };
   const brand = (
     <>
       <span data-sidebar-brand-mark className="flex h-5 w-5 shrink-0 items-center justify-center">
@@ -133,7 +170,7 @@ function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
             <button
               type="button"
               aria-label={shellText().signIn}
-              onClick={() => { setError(null); setConnecting(true); }}
+              onClick={openSignIn}
               className="flex min-h-8 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-surface/70"
             >
               {brand}
@@ -151,12 +188,11 @@ function Sidebar({ mac, status }: { mac: boolean; status: AppStatus | null }) {
             <li key={item.key} className={cn(index === PAGES.length - 1 && "mt-auto")}>
               {item.key === "settings" && (
                 <div className="mb-2">
-                  <AccountEntry status={status} busy={busy} error={error} onSignIn={() => { setError(null); setConnecting(true); }} onSignOut={async () => {
+                  <AccountEntry status={status} busy={busy} error={error} onSignIn={openSignIn} onSignOut={async () => {
                     setBusy(true);
                     setError(null);
                     try { set(await app.logoutAccount()); } catch (next) { setError(() => errorMessage(next)); } finally { setBusy(false); }
                   }} />
-                  <ConnectServer open={connecting} onOpenChange={setConnecting} />
                 </div>
               )}
               <Tip content={item.label} side="right">

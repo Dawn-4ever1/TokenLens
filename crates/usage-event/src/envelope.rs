@@ -103,6 +103,9 @@ pub struct Heartbeat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeartbeatResponse {
+    /// Old strict v1 servers reject the entire event for an unknown field.
+    #[serde(default)]
+    pub supports_decode: bool,
     pub min_collector_version: String,
     pub min_app_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

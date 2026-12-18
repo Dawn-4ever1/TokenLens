@@ -551,7 +551,7 @@ pub struct Point {
 pub struct Slice {
     /// Only on summary.byModel, and only with usable measured samples.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_tps: Option<f64>,
+    pub decode_tps: Option<f64>,
     pub key: String,
     pub label: String,
     #[serde(flatten)]
@@ -596,6 +596,14 @@ impl Dimension {
     }
 }
 
+// Eligibility belongs to a single event, never to a whole turn. Keep the
+// exact same numerator/denominator predicate in all three read paths. Old
+// rows have NULLs; duration_ms is deliberately not a fallback.
+const DECODE_PAIR: &str = "client IN ('dsh', 'zcode', 'opencode') AND precision = 'measured'
+    AND decode_ms BETWEEN 1 AND 2592000000
+    AND decode_tokens BETWEEN 0 AND 9007199254740991
+    AND decode_tokens = output + reasoning";
+
 fn slices(
     conn: &Connection,
     scope: &Scope,
@@ -608,8 +616,18 @@ fn slices(
     } else {
         ""
     };
+    // The same scoped, counted events as the token columns, including children.
+    // TOTAL accumulates in floating point and does not overflow on long ranges.
+    let speed = if matches!(dimension, Dimension::Model) {
+        format!(
+            "TOTAL(decode_tokens) FILTER (WHERE {DECODE_PAIR}) * 1000.0 /
+             NULLIF(TOTAL(decode_ms) FILTER (WHERE {DECODE_PAIR}), 0)"
+        )
+    } else {
+        "NULL".to_owned()
+    };
     let mut statement = conn.prepare(&format!(
-        "SELECT {key}, MAX(project_label), {TOTALS_SQL} FROM counted_events {}{extra} GROUP BY 1",
+        "SELECT {key}, MAX(project_label), {TOTALS_SQL}, {speed} FROM counted_events {}{extra} GROUP BY 1",
         scope.clause
     ))?;
     let mut rows = statement
@@ -618,14 +636,15 @@ fn slices(
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
                 Totals::read(row, 2)?,
+                row.get::<_, Option<f64>>(2 + TOTALS_WIDTH)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.sort_by(|a, b| b.2.total().cmp(&a.2.total()).then_with(|| a.0.cmp(&b.0)));
     Ok(rows
         .into_iter()
-        .map(|(key, label, totals)| Slice {
-            output_tps: None,
+        .map(|(key, label, totals, decode_tps)| Slice {
+            decode_tps,
             label: match dimension {
                 Dimension::Device => names.get(&key).cloned().unwrap_or_else(|| key.clone()),
                 Dimension::Project => project_label(&key, label),
@@ -850,132 +869,25 @@ pub struct Summary {
     pub generated_at: String,
 }
 
-/// One stream at a time, in the same order as session_detail. Validate the
-/// entire turn before attributing just the selected events to their models.
 #[derive(Default)]
-struct SpeedTurn {
-    timing: TurnTiming,
-    invalid: bool,
-    selected: HashMap<String, SpeedSample>,
+struct Decode {
+    tokens: i128,
+    millis: i64,
 }
 
-#[derive(Default)]
-struct SpeedSample {
-    output: i128,
-    millis: i128,
-}
+impl Decode {
+    // Both session paths are bounded by MAX_SESSION_EVENTS. Even their
+    // largest possible sum of validated milliseconds fits in i64.
+    fn add(&mut self, sample: Option<(i64, i64)>) {
+        if let Some((ms, tokens)) = sample {
+            self.millis += ms;
+            self.tokens += i128::from(tokens);
+        }
+    }
 
-impl SpeedSample {
-    fn output_tps(&self) -> Option<f64> {
-        (self.millis > 0).then(|| self.output as f64 * 1000.0 / self.millis as f64)
+    fn tps(&self) -> Option<f64> {
+        (self.millis > 0).then(|| self.tokens as f64 * 1000.0 / self.millis as f64)
     }
-
-    fn add_main_turn(&mut self, timing: &TurnTiming, measured: bool, output: i64) {
-        if measured
-            && output >= 0
-            && !timing.incomplete
-            && let Some(ms) = timing.duration
-        {
-            self.output += i128::from(output);
-            self.millis += i128::from(ms);
-        }
-    }
-}
-
-impl SpeedTurn {
-    fn finish(&mut self, speeds: &mut HashMap<String, SpeedSample>) {
-        if !self.invalid && !self.timing.incomplete {
-            for (model, sample) in self.selected.drain() {
-                let total = speeds.entry(model).or_default();
-                total.output += sample.output;
-                total.millis += sample.millis;
-            }
-        } else {
-            self.selected.clear();
-        }
-        self.timing = TurnTiming::default();
-        self.invalid = false;
-    }
-}
-
-fn model_speeds(
-    conn: &Connection,
-    scope: &Scope,
-    filters: &Filters,
-    tenant_id: &str,
-    models: &mut [Slice],
-) -> QueryResult<()> {
-    if models.is_empty() {
-        return Ok(());
-    }
-    // Device and client filters keep streams intact. The other filters may
-    // hide a missing timing or a turn start, even across a midnight boundary.
-    // Resolve only streams with a hit, using the device/client/session index.
-    let whole_streams = filters.from.is_none()
-        && filters.to.is_none()
-        && filters.models.is_empty()
-        && filters.projects.is_empty();
-    let columns = "device_id, client, session_id, parent_session_id, is_turn_start,
-                   precision = 'measured', duration_ms, model_id, output";
-    let order = "ORDER BY device_id, client, session_id, parent_session_id, ts, event_key";
-    let mut params = scope.values.clone();
-    let sql = if whole_streams {
-        format!(
-            "SELECT {columns}, 1 FROM counted_events {} {order}",
-            scope.clause
-        )
-    } else {
-        let selected = scope.clause.trim_start_matches("WHERE ");
-        params.extend_from_slice(&scope.values);
-        params.push(SqlValue::Text(tenant_id.to_owned()));
-        format!(
-            "WITH streams(dev, tool, sid) AS (
-               SELECT DISTINCT device_id, client, session_id FROM counted_events {}
-             )
-             SELECT {columns}, ({selected})
-             FROM streams CROSS JOIN counted_events
-             WHERE tenant_id = ? AND device_id = dev AND client = tool AND session_id = sid
-             {order}",
-            scope.clause
-        )
-    };
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(&params))?;
-    let mut speeds = HashMap::new();
-    let mut previous = None;
-    let mut turn = SpeedTurn::default();
-    while let Some(row) = rows.next()? {
-        let stream = (
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, Option<String>>(3)?,
-        );
-        if previous.as_ref() != Some(&stream) || row.get::<_, bool>(4)? {
-            turn.finish(&mut speeds);
-            previous = Some(stream);
-        }
-        let duration = row.get::<_, Option<i64>>(6)?;
-        turn.timing.add(duration);
-        let output = row.get::<_, i64>(8)?;
-        turn.invalid |= !row.get::<_, bool>(5)? || output < 0;
-        if let Some(ms) = duration
-            && !turn.invalid
-            && !turn.timing.incomplete
-            && row.get::<_, Option<bool>>(9)? == Some(true)
-        {
-            let sample = turn.selected.entry(row.get(7)?).or_default();
-            sample.output += i128::from(output);
-            sample.millis += i128::from(ms);
-        }
-    }
-    turn.finish(&mut speeds);
-    for model in models {
-        if let Some(sample) = speeds.get(&model.key) {
-            model.output_tps = sample.output_tps();
-        }
-    }
-    Ok(())
 }
 
 pub fn summary(
@@ -1016,10 +928,6 @@ pub fn summary(
         })
         .collect::<Vec<_>>();
     caveats.extend(device_caveats(&devices));
-    let mut by_model = slices(conn, &scope, Dimension::Model, &names)?;
-    if overall.measured > 0 {
-        model_speeds(conn, &scope, filters, tenant_id, &mut by_model)?;
-    }
     Ok(Summary {
         range: scope.out(tz),
         measures: overall.measures(),
@@ -1027,7 +935,7 @@ pub fn summary(
         turn_count,
         active_days,
         by_client: slices(conn, &scope, Dimension::Client, &names)?,
-        by_model,
+        by_model: slices(conn, &scope, Dimension::Model, &names)?,
         by_device: slices(conn, &scope, Dimension::Device, &names)?,
         by_project: slices(conn, &scope, Dimension::Project, &names)?,
         caveats,
@@ -1458,7 +1366,7 @@ pub struct SessionSummary {
     pub subagent_count: i64,
     /// Full-session main-turn speed, even when filters select only part of the session.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_tps: Option<f64>,
+    pub decode_tps: Option<f64>,
     #[serde(flatten)]
     pub measures: Measures,
 }
@@ -1590,7 +1498,7 @@ pub fn sessions(
                 last_used_at: iso(row.get(base + 1)?).unwrap_or_default(),
                 turn_count: row.get(base + 2)?,
                 subagent_count: row.get(base + 3)?,
-                output_tps: None,
+                decode_tps: None,
                 measures: totals.measures(),
             })
         })?
@@ -1639,34 +1547,19 @@ pub fn sessions(
 }
 
 #[derive(Default)]
-struct MainTurn {
-    timing: TurnTiming,
-    unmeasured: bool,
-    output: i64,
-}
-
-#[derive(Default)]
 struct SessionSpeed {
     turns: usize,
     children: HashSet<String>,
-    main: Option<MainTurn>,
-    total: SpeedSample,
+    main_seen: bool,
+    total: Decode,
 }
 
 impl SessionSpeed {
-    fn finish_turn(&mut self) {
-        if let Some(turn) = self.main.take() {
-            self.total
-                .add_main_turn(&turn.timing, !turn.unmeasured, turn.output);
-        }
-    }
-
-    fn finish(mut self) -> Option<f64> {
+    fn finish(self) -> Option<f64> {
         if self.turns > MAX_TURNS {
             return None;
         }
-        self.finish_turn();
-        self.total.output_tps()
+        self.total.tps()
     }
 
     fn add(&mut self, row: &Row<'_>) -> rusqlite::Result<()> {
@@ -1681,14 +1574,12 @@ impl SessionSpeed {
             }
             return Ok(());
         }
-        if self.main.is_none() || start {
-            self.finish_turn();
+        if !self.main_seen || start {
+            self.main_seen = true;
             self.turns += 1;
         }
-        let turn = self.main.get_or_insert_default();
-        turn.unmeasured |= !row.get::<_, bool>(3)?;
-        turn.timing.add(row.get(4)?);
-        turn.output = turn.output.saturating_add(row.get(5)?);
+        self.total
+            .add(row.get::<_, Option<i64>>(3)?.zip(row.get(4)?));
         Ok(())
     }
 }
@@ -1700,6 +1591,12 @@ fn session_speeds(
     tenant_id: &str,
     sessions: &mut [SessionSummary],
 ) -> QueryResult<()> {
+    if sessions
+        .iter()
+        .all(|s| !matches!(s.client.as_str(), "dsh" | "zcode" | "opencode"))
+    {
+        return Ok(());
+    }
     let keys = (0..sessions.len())
         .map(|i| format!("({i}, ?, ?, ?)"))
         .collect::<Vec<_>>()
@@ -1729,12 +1626,13 @@ fn session_speeds(
                 LIMIT 1 OFFSET {MAX_SESSION_EVENTS}
             )
          )
-         SELECT pos, NULL AS child, is_turn_start, precision = 'measured', duration_ms, output, ts, event_key
+         SELECT pos, NULL AS child, is_turn_start,
+                CASE WHEN {DECODE_PAIR} THEN decode_ms END, decode_tokens, ts, event_key
          FROM page CROSS JOIN counted_events
          WHERE tenant_id = :tenant AND device_id = dev AND client = tool
            AND session_id = root AND parent_session_id IS NULL
          UNION ALL
-         SELECT pos, session_id, is_turn_start, NULL, NULL, NULL, ts, event_key
+         SELECT pos, session_id, is_turn_start, NULL, NULL, ts, event_key
          FROM page CROSS JOIN counted_events
          WHERE tenant_id = :tenant AND device_id = dev AND client = tool AND parent_session_id = root
          ORDER BY pos, ts, event_key"
@@ -1745,13 +1643,13 @@ fn session_speeds(
     while let Some(row) = rows.next()? {
         let next = row.get::<_, usize>(0)?;
         if next != pos {
-            sessions[pos].output_tps = speed.finish();
+            sessions[pos].decode_tps = speed.finish();
             speed = SessionSpeed::default();
             pos = next;
         }
         speed.add(row)?;
     }
-    sessions[pos].output_tps = speed.finish();
+    sessions[pos].decode_tps = speed.finish();
     Ok(())
 }
 
@@ -1766,6 +1664,17 @@ pub struct SessionTurn {
     pub duration_ms: Option<i64>,
     /// Every event has a positive duration and their sum fits in `i64`.
     pub duration_complete: bool,
+    /// Matched measured steps only; decode_tokens includes reasoning once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decode_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decode_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_steps: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_ms: Option<i64>,
     pub models: Vec<String>,
     pub is_subagent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1808,6 +1717,9 @@ struct DetailEvent {
     totals: Totals,
     is_turn_start: bool,
     duration_ms: Option<i64>,
+    decode: Option<(i64, i64)>,
+    ttft_ms: Option<i64>,
+    tool_ms: Option<i64>,
     project_label: Option<String>,
     title: Option<String>,
 }
@@ -1870,6 +1782,10 @@ struct TurnAcc {
     started: i64,
     ended: i64,
     timing: TurnTiming,
+    decode: Decode,
+    ttft_ms: i64,
+    ttft_steps: usize,
+    tool_ms: Option<i64>,
     models: BTreeSet<String>,
     subagent: Option<String>,
     totals: Totals,
@@ -1886,16 +1802,17 @@ pub fn session_detail(
     let Some((device_id, client, root)) = parse_session_key(key) else {
         return Ok(None);
     };
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "SELECT session_id, parent_session_id, model_id, ts, input, output, cache_read,
            cache_write, reasoning, COALESCE(cost_usd, est_cost_usd), precision, credits,
            message_count, is_turn_start, duration_ms, project_label, price_status,
-           session_title
+           session_title, CASE WHEN {DECODE_PAIR} THEN decode_ms END, decode_tokens,
+           ttft_ms, tool_ms
          FROM counted_events
           WHERE tenant_id = ?1 AND device_id = ?2 AND client = ?3
             AND ((session_id = ?4 AND parent_session_id IS NULL) OR parent_session_id = ?4)
-          ORDER BY ts, event_key LIMIT ?5",
-    )?;
+          ORDER BY ts, event_key LIMIT ?5"
+    ))?;
     let mut events = statement
         .query_map(
             params![
@@ -1906,12 +1823,21 @@ pub fn session_detail(
                 i64::try_from(MAX_SESSION_EVENTS + 1).unwrap_or(i64::MAX)
             ],
             |row| {
+                let totals = event_totals(row)?;
+                let timing = |ms: &i64| {
+                    matches!(client.as_str(), "dsh" | "zcode" | "opencode")
+                        && totals.measured == 1
+                        && (0..=usage_event::MAX_TIMING_MS).contains(ms)
+                };
                 Ok(DetailEvent {
                     session_id: row.get(0)?,
                     parent: row.get(1)?,
                     model: row.get(2)?,
                     ts: row.get(3)?,
-                    totals: event_totals(row)?,
+                    totals,
+                    decode: row.get::<_, Option<i64>>(18)?.zip(row.get(19)?),
+                    ttft_ms: row.get::<_, Option<i64>>(20)?.filter(timing),
+                    tool_ms: row.get::<_, Option<i64>>(21)?.filter(timing),
                     is_turn_start: row.get(13)?,
                     duration_ms: row.get(14)?,
                     project_label: row.get(15)?,
@@ -1934,6 +1860,7 @@ pub fn session_detail(
     let mut open = HashMap::<Option<String>, usize>::new();
     let mut subagents = BTreeMap::<String, (i64, i64, BTreeSet<String>, usize, Totals)>::new();
     let mut root_turns = 0_i64;
+    let mut speed = Decode::default();
     for event in &events {
         overall.add(&event.totals);
         models.insert(event.model.clone());
@@ -1955,6 +1882,10 @@ pub fn session_detail(
                     started: event.ts,
                     ended: event.ts,
                     timing: TurnTiming::default(),
+                    decode: Decode::default(),
+                    ttft_ms: 0,
+                    ttft_steps: 0,
+                    tool_ms: None,
                     models: BTreeSet::new(),
                     subagent: stream.clone(),
                     totals: Totals::default(),
@@ -1979,6 +1910,17 @@ pub fn session_detail(
             turn.models.insert(event.model.clone());
             turn.totals.add(&event.totals);
             turn.timing.add(event.duration_ms);
+            turn.decode.add(event.decode);
+            if event.parent.is_none() {
+                speed.add(event.decode);
+            }
+            if let Some(ms) = event.ttft_ms {
+                turn.ttft_ms += ms;
+                turn.ttft_steps += 1;
+            }
+            if let Some(ms) = event.tool_ms {
+                *turn.tool_ms.get_or_insert(0) += ms;
+            }
         }
         if let Some(id) = &stream {
             let entry = subagents
@@ -1992,16 +1934,6 @@ pub fn session_detail(
     let first = events.first().map_or(0, |event| event.ts);
     let last = events.last().map_or(0, |event| event.ts);
     let names = device_names(conn, tenant_id)?;
-    let mut speed = SpeedSample::default();
-    if !truncated {
-        for turn in turns.iter().filter(|turn| turn.subagent.is_none()) {
-            speed.add_main_turn(
-                &turn.timing,
-                turn.totals.precision() == "measured",
-                turn.totals.output,
-            );
-        }
-    }
     let session = SessionSummary {
         session_key: key.to_owned(),
         session_id: root,
@@ -2018,7 +1950,7 @@ pub fn session_detail(
         last_used_at: iso(last).unwrap_or_default(),
         turn_count: root_turns,
         subagent_count: i64::try_from(subagents.len()).unwrap_or(i64::MAX),
-        output_tps: speed.output_tps(),
+        decode_tps: if truncated { None } else { speed.tps() },
         measures: overall.measures(),
     };
     // A partial price may still carry a dollar amount. Credits do not
@@ -2043,16 +1975,27 @@ pub fn session_detail(
         turns: turns
             .into_iter()
             .enumerate()
-            .map(|(position, turn)| SessionTurn {
-                index: position + 1,
-                started_at: iso(turn.started).unwrap_or_default(),
-                ended_at: iso(turn.ended).unwrap_or_default(),
-                duration_ms: turn.timing.duration,
-                duration_complete: !turn.timing.incomplete,
-                models: turn.models.into_iter().collect(),
-                is_subagent: turn.subagent.is_some(),
-                subagent_session_id: turn.subagent,
-                measures: turn.totals.measures(),
+            .map(|(position, turn)| {
+                let timed = !truncated && turn.ttft_steps > 0;
+                let decoded = !truncated
+                    && turn.decode.millis > 0
+                    && turn.decode.tokens <= i128::from(usage_event::MAX_SAFE_TOKENS);
+                SessionTurn {
+                    index: position + 1,
+                    started_at: iso(turn.started).unwrap_or_default(),
+                    ended_at: iso(turn.ended).unwrap_or_default(),
+                    duration_ms: turn.timing.duration,
+                    duration_complete: !turn.timing.incomplete,
+                    decode_ms: decoded.then_some(turn.decode.millis),
+                    decode_tokens: decoded.then_some(turn.decode.tokens as u64),
+                    ttft_ms: timed.then_some(turn.ttft_ms),
+                    ttft_steps: timed.then_some(turn.ttft_steps),
+                    tool_ms: turn.tool_ms.filter(|_| !truncated),
+                    models: turn.models.into_iter().collect(),
+                    is_subagent: turn.subagent.is_some(),
+                    subagent_session_id: turn.subagent,
+                    measures: turn.totals.measures(),
+                }
             })
             .collect(),
         subagents: subagents
@@ -2312,7 +2255,7 @@ pub fn devices(
                 by_client: by_client
                     .into_iter()
                     .map(|(client, totals)| Slice {
-                        output_tps: None,
+                        decode_tps: None,
                         label: client.clone(),
                         key: client,
                         measures: totals.measures(),

@@ -454,3 +454,68 @@
     flex-direction: column;
   }
 }
+
+/* Sticky first-three columns on the leaderboard table stay opaque across all directions and themes. */
+.lb-table {
+  --lb-rank-w: 72px;
+  --lb-user-w: 214px;
+  --lb-sticky-bg: var(--surface);
+  --lb-sticky-hover-bg: color-mix(in oklab, var(--surface-2) 60%, var(--surface));
+  --lb-sticky-me-bg: color-mix(in oklab, var(--primary-soft) 50%, var(--surface));
+  --lb-sticky-me-hover-bg: color-mix(in oklab, var(--primary-soft) 65%, var(--surface));
+}
+@media (min-width: 1040px) {
+  .lb-table {
+    --lb-user-w: 224px;
+  }
+}
+[data-direction="paper"] .lb-table {
+  --lb-sticky-bg: var(--bg);
+  --lb-sticky-hover-bg: color-mix(in oklab, var(--surface-2) 60%, var(--bg));
+  --lb-sticky-me-bg: color-mix(in oklab, var(--primary-soft) 50%, var(--bg));
+  --lb-sticky-me-hover-bg: color-mix(in oklab, var(--primary-soft) 65%, var(--bg));
+}
+.lb-table .lb-sticky {
+  background: var(--lb-sticky-bg);
+}
+.lb-table tbody tr:hover .lb-sticky,
+.lb-table tfoot tr:hover .lb-sticky {
+  background: var(--lb-sticky-hover-bg);
+}
+.lb-table tbody tr[data-me="true"] .lb-sticky,
+.lb-table tfoot tr[data-me="true"] .lb-sticky {
+  background: var(--lb-sticky-me-bg);
+}
+.lb-table tbody tr[data-me="true"]:hover .lb-sticky,
+.lb-table tfoot tr[data-me="true"]:hover .lb-sticky {
+  background: var(--lb-sticky-me-hover-bg);
+}
+.lb-table .lb-sticky-edge[data-scrolled="true"] {
+  box-shadow: 6px 0 12px -6px oklch(0.2 0.01 70 / 0.16);
+}
+.dark .lb-table .lb-sticky-edge[data-scrolled="true"] {
+  box-shadow: 8px 0 14px -6px oklch(0 0 0 / 0.55);
+}
+.lb-scroll-fade-right {
+  background: linear-gradient(to left, var(--surface), transparent);
+}
+[data-direction="paper"] .lb-scroll-fade-right {
+  background: linear-gradient(to left, var(--bg), transparent);
+}
+.lb-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--ink-3) 45%, transparent) transparent;
+}
+.lb-scroll::-webkit-scrollbar {
+  height: 7px;
+}
+.lb-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.lb-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--ink-3) 35%, transparent);
+}
+.lb-scroll:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--ink-3) 55%, transparent);
+}

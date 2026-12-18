@@ -51,8 +51,8 @@ function makeSession(overrides: Partial<SessionSummary> = {}): SessionSummary {
     title: "Test session",
     deviceId: "dev-1",
     deviceName: "MacBook Pro",
-    client: "claude",
-    models: ["claude-sonnet-4-5-20250929"],
+    client: "dsh",
+    models: ["deepseek-v3.2"],
     startedAt: "2026-12-10T10:00:00Z",
     lastUsedAt: "2026-12-10T10:15:00Z",
     turnCount: 4,
@@ -101,7 +101,10 @@ function makeSummary(byModel: Summary["byModel"]): Summary {
   };
 }
 
-function makeModelRow(key: string, outputTps?: number): Summary["byModel"][number] {
+function makeModelRow(
+  key: string,
+  tps: { decodeTps?: number; outputTps?: number } = {},
+): Summary["byModel"][number] {
   return {
     key,
     label: key,
@@ -117,7 +120,8 @@ function makeModelRow(key: string, outputTps?: number): Summary["byModel"][numbe
     messageCount: 3,
     cacheHitRate: 0.833,
     precision: "measured",
-    ...(outputTps !== undefined ? { outputTps } : {}),
+    ...(tps.decodeTps !== undefined ? { decodeTps: tps.decodeTps } : {}),
+    ...(tps.outputTps !== undefined ? { outputTps: tps.outputTps } : {}),
   };
 }
 
@@ -129,16 +133,18 @@ afterEach(() => {
   setLocale("zh-CN");
 });
 
-describe("Overview ModelCard TPS column", () => {
-  it("renders an independent TPS column without tok/s suffixes and handles zero, missing, and invalid values", () => {
+describe("Overview ModelCard decode TPS column", () => {
+  it("reads decodeTps strictly, ignores legacy outputTps even when present, and handles zero/missing/invalid values", () => {
     state.summary = makeSummary([
-      makeModelRow("claude-sonnet-4-5-20250929", 42.34),
-      makeModelRow("gpt-5-codex", 124.6),
-      makeModelRow("claude-zero-output-probe", 0),
-      makeModelRow("qoder-auto", undefined),
-      makeModelRow("bad-nan-model", Number.NaN),
-      makeModelRow("bad-neg-model", -3),
-      makeModelRow("bad-inf-model", Number.POSITIVE_INFINITY),
+      makeModelRow("deepseek-v3.2", { decodeTps: 42.34, outputTps: 99.9 }),
+      makeModelRow("deepseek-r1", { decodeTps: 124.6 }),
+      makeModelRow("deepseek-zero-output-probe", { decodeTps: 0 }),
+      // Legacy-only outputTps must NEVER be read or mixed with decodeTps
+      makeModelRow("claude-sonnet-4-5-20250929", { outputTps: 55.2 }),
+      makeModelRow("qoder-auto", {}),
+      makeModelRow("bad-nan-model", { decodeTps: Number.NaN, outputTps: 40 }),
+      makeModelRow("bad-neg-model", { decodeTps: -3, outputTps: 40 }),
+      makeModelRow("bad-inf-model", { decodeTps: Number.POSITIVE_INFINITY, outputTps: 40 }),
     ]);
 
     render(
@@ -154,18 +160,19 @@ describe("Overview ModelCard TPS column", () => {
     expect(headers).toEqual(["模型", "Tokens", "TPS", "成本", "缓存命中"]);
 
     const tpsCells = within(card).getAllByTestId("model-output-tps").map((el) => el.textContent);
-    expect(tpsCells).toEqual(["42.3", "125", "0", "—", "—", "—", "—"]);
+    expect(tpsCells).toEqual(["42.3", "125", "0", "—", "—", "—", "—", "—"]);
 
     const tpsTrigger = within(within(card).getByRole("columnheader", { name: "TPS" })).getByText("TPS");
     expect(tpsTrigger.getAttribute("tabindex")).toBe("0");
     fireEvent.focus(tpsTrigger);
     expect(screen.getByRole("tooltip").textContent).toContain("tok/s");
     expect(screen.getByRole("tooltip").textContent).toContain("含子代理");
+    expect(screen.getByRole("tooltip").textContent).toContain("首段等待和工具执行不计入速度");
   });
 
-  it("shows English TPS header tooltip on keyboard focus", () => {
+  it("shows English decode TPS header tooltip on keyboard focus", () => {
     setLocale("en");
-    state.summary = makeSummary([makeModelRow("claude-sonnet-4-5-20250929", 0.04)]);
+    state.summary = makeSummary([makeModelRow("deepseek-v3.2", { decodeTps: 0.04, outputTps: 80 })]);
 
     render(
       <SettingsProvider>
@@ -181,22 +188,24 @@ describe("Overview ModelCard TPS column", () => {
     fireEvent.focus(tpsTrigger);
     expect(screen.getByRole("tooltip").textContent).toContain("tok/s");
     expect(screen.getByRole("tooltip").textContent).toContain("including subagents");
+    expect(screen.getByRole("tooltip").textContent).toContain("excludes first-token wait and tool execution");
   });
 });
 
-describe("Sessions table TPS column", () => {
-  it("places TPS between Output and Cost, reads SessionSummary.outputTps without per-row detail calls, and handles edge values", () => {
+describe("Sessions table decode TPS column", () => {
+  it("places TPS between Output and Cost, reads decodeTps strictly, ignores legacy outputTps, and makes no per-row detail calls", () => {
     state.sessions = {
       range: { from: "2026-12-01", to: "2026-12-14", timeZone: "UTC" },
-      total: 6,
+      total: 7,
       generatedAt: "2026-12-14T10:00:00Z",
       sessions: [
-        makeSession({ sessionKey: "k-1", outputTps: 63.44 }),
-        makeSession({ sessionKey: "k-2", outputTps: 0 }),
-        makeSession({ sessionKey: "k-3", outputTps: undefined }),
-        makeSession({ sessionKey: "k-4", outputTps: Number.NaN }),
-        makeSession({ sessionKey: "k-5", outputTps: -2 }),
-        makeSession({ sessionKey: "k-6", outputTps: Number.POSITIVE_INFINITY }),
+        makeSession({ sessionKey: "k-1", decodeTps: 63.44, outputTps: 18.2 }),
+        makeSession({ sessionKey: "k-2", decodeTps: 0 }),
+        makeSession({ sessionKey: "k-3", client: "claude", decodeTps: undefined, outputTps: 52.1 }),
+        makeSession({ sessionKey: "k-4", decodeTps: undefined }),
+        makeSession({ sessionKey: "k-5", decodeTps: Number.NaN, outputTps: 45 }),
+        makeSession({ sessionKey: "k-6", decodeTps: -2, outputTps: 45 }),
+        makeSession({ sessionKey: "k-7", decodeTps: Number.POSITIVE_INFINITY, outputTps: 45 }),
       ],
     };
 
@@ -217,7 +226,7 @@ describe("Sessions table TPS column", () => {
     expect(costIndex).toBe(tpsIndex + 1);
 
     const values = screen.getAllByTestId("session-output-tps").map((el) => el.textContent);
-    expect(values).toEqual(["63.4", "0", "—", "—", "—", "—"]);
+    expect(values).toEqual(["63.4", "0", "—", "—", "—", "—", "—"]);
 
     // Never fetches sessions/<key> detail endpoints for list rows.
     expect(state.paths.filter((p) => p.startsWith("sessions/"))).toEqual([]);
@@ -227,6 +236,7 @@ describe("Sessions table TPS column", () => {
     fireEvent.focus(tpsTrigger);
     expect(screen.getByRole("tooltip").textContent).toContain("tok/s");
     expect(screen.getByRole("tooltip").textContent).toContain("不含子代理");
+    expect(screen.getByRole("tooltip").textContent).toContain("不含首段等待与工具执行");
   });
 
   it("places TPS between Output and Cost in English with accessible tooltip", () => {
@@ -235,7 +245,7 @@ describe("Sessions table TPS column", () => {
       range: { from: "2026-12-01", to: "2026-12-14", timeZone: "UTC" },
       total: 1,
       generatedAt: "2026-12-14T10:00:00Z",
-      sessions: [makeSession({ sessionKey: "k-en", outputTps: 10_200 })],
+      sessions: [makeSession({ sessionKey: "k-en", decodeTps: 10_200 })],
     };
 
     render(
@@ -255,5 +265,6 @@ describe("Sessions table TPS column", () => {
     fireEvent.focus(tpsTrigger);
     expect(screen.getByRole("tooltip").textContent).toContain("tok/s");
     expect(screen.getByRole("tooltip").textContent).toContain("excluding subagents");
+    expect(screen.getByRole("tooltip").textContent).toContain("excluding first-token wait and tool execution");
   });
 });

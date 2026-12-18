@@ -1,4 +1,4 @@
-//! End-to-end participation: only approved totals may leave the personal space.
+//! End-to-end participation: tool totals are private without separate consent.
 mod common;
 use common::{Harness, START_MS, envelope};
 use reqwest::StatusCode;
@@ -45,7 +45,9 @@ async fn leaderboard_consent_is_per_account_and_does_not_expose_identity() {
     assert!(!alias.is_empty() && !alias.contains("alice"));
     assert_eq!(
         own["me"],
-        json!({"rank":1,"alias":alias,"totalTokens":200,"isMe":true})
+        json!({"rank":1,"alias":alias,"totalTokens":200,"isMe":true,
+            "toolTokens":{"claude":0,"codex":200,"antigravity":0,"dsh":0,"zcode":0,
+                          "qoder":0,"opencode":0,"cursor":0,"other":0}})
     );
     set_joined(&h, &alice, true).await;
     let other = board(&h, &bob).await;
@@ -58,7 +60,9 @@ async fn leaderboard_consent_is_per_account_and_does_not_expose_identity() {
     assert_eq!(other["alias"], Value::Null);
     assert_eq!(other["participantCount"], 1);
     assert_eq!(other["supportsProfiles"], true);
-    assert_eq!(other.as_object().unwrap().len(), 10);
+    assert_eq!(other["supportsToolUsage"], true);
+    assert_eq!(other["shareTools"], false);
+    assert_eq!(other.as_object().unwrap().len(), 12);
     set_joined(&h, &alice, false).await;
     assert_eq!(board(&h, &bob).await["entries"], json!([]));
     set_joined(&h, &alice, true).await;

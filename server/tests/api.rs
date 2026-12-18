@@ -315,7 +315,7 @@ async fn ingest_requires_a_live_ingest_token() {
             .post("/api/ingest/events", Some(token), body.clone(), None)
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body["error"], "unauthorized");
+        assert_eq!(body, json!({"error": "unauthorized"}));
     }
 
     let (status, _) = h
@@ -415,6 +415,7 @@ async fn replays_are_duplicates_and_changes_are_updates() {
     );
 
     let mut changed = events.clone();
+    changed[0]["decodeTokens"] = json!(31);
     changed[0]["output"] = json!(changed[0]["output"].as_u64().expect("output") + 7);
     let (_, body) = h
         .ingest(&device.ingest, &envelope(&device.id, "b2", "g1", changed))
@@ -662,6 +663,7 @@ async fn heartbeats_record_device_and_client_status() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["minAppVersion"], "0.1.0");
+    assert_eq!(body["supportsDecode"], true);
     assert_eq!(
         h.count("SELECT backfill_complete FROM devices"),
         1,

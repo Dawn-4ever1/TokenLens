@@ -2,7 +2,7 @@ import { useNotice } from "../i18n/react";
 import { leaderboardText } from "../i18n/zh-CN/leaderboard";
 import { ArrowUpRight, Check, Info, RefreshCw, Trash2, Upload, UserRound } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { Badge, Button, Dialog, Field, Segmented, Skeleton, Tip, cn, inputClass } from "@/components/ui";
+import { Badge, Button, Dialog, Field, Segmented, Skeleton, Switch, Tip, cn, inputClass } from "@/components/ui";
 import { app, errorMessage } from "@/lib/api";
 import { ApiError, type LeaderboardProfile, type LeaderboardSource } from "@/lib/types";
 import {
@@ -16,13 +16,14 @@ import {
   validateCustomDisplayName,
 } from "./leaderboardProfile";
 
-export type LeaderboardDialogAction = "join" | "identity" | "leave";
+export type LeaderboardDialogAction = "join" | "identity" | "sharing" | "leave";
 
 export type MembershipSubmitPayload =
-  | { kind: "join-anonymous" }
-  | { kind: "join-public"; profile: LeaderboardProfile }
+  | { kind: "join-anonymous"; shareTools?: boolean }
+  | { kind: "join-public"; profile: LeaderboardProfile; shareTools?: boolean }
   | { kind: "edit-anonymous" }
   | { kind: "edit-public"; profile: LeaderboardProfile }
+  | { kind: "edit-share-tools"; shareTools: boolean }
   | { kind: "leave" };
 
 type IdentityMode = "anonymous" | "public";
@@ -226,8 +227,10 @@ export function LeaderboardActionDialog({
   action,
   source,
   supportsProfiles,
+  supportsToolUsage,
   currentAlias,
   currentProfile,
+  currentShareTools,
   busy,
   error,
   onClose,
@@ -238,8 +241,10 @@ export function LeaderboardActionDialog({
   action: LeaderboardDialogAction | null;
   source: LeaderboardSource;
   supportsProfiles: boolean;
+  supportsToolUsage: boolean;
   currentAlias: string | null;
   currentProfile: LeaderboardProfile | null;
+  currentShareTools: boolean;
   busy: boolean;
   error: string | null;
   onClose: () => void;
@@ -251,9 +256,11 @@ export function LeaderboardActionDialog({
   const title =
     action === "leave"
       ? t.leaveDialogTitle
-      : action === "identity"
-        ? t.identityDialogTitle
-        : t.joinDialogTitle;
+      : action === "sharing"
+        ? t.toolUsageSettings
+        : action === "identity"
+          ? t.identityDialogTitle
+          : t.joinDialogTitle;
 
   return (
     <Dialog
@@ -269,8 +276,10 @@ export function LeaderboardActionDialog({
           action={action}
           source={source}
           supportsProfiles={supportsProfiles}
+          supportsToolUsage={supportsToolUsage}
           currentAlias={currentAlias}
           currentProfile={currentProfile}
+          currentShareTools={currentShareTools}
           busy={busy}
           error={error}
           onClose={onClose}
@@ -287,8 +296,10 @@ function LeaderboardActionDialogBody({
   action,
   source,
   supportsProfiles,
+  supportsToolUsage,
   currentAlias,
   currentProfile,
+  currentShareTools,
   busy,
   error,
   onClose,
@@ -299,8 +310,10 @@ function LeaderboardActionDialogBody({
   action: LeaderboardDialogAction;
   source: LeaderboardSource;
   supportsProfiles: boolean;
+  supportsToolUsage: boolean;
   currentAlias: string | null;
   currentProfile: LeaderboardProfile | null;
+  currentShareTools: boolean;
   busy: boolean;
   error: string | null;
   onClose: () => void;
@@ -317,9 +330,12 @@ function LeaderboardActionDialogBody({
   const onRequireAuthRef = useRef(onRequireAuth);
   onRequireAuthRef.current = onRequireAuth;
 
-  const canConfigurePublic = action === "identity" || (action === "join" && supportsProfiles);
+  const canConfigurePublic = supportsProfiles && (action === "join" || action === "identity");
   const [mode, setMode] = useState<IdentityMode>(() =>
-    action === "identity" && currentProfile ? "public" : "anonymous",
+    action === "identity" && supportsProfiles && currentProfile ? "public" : "anonymous",
+  );
+  const [shareTools, setShareTools] = useState<boolean>(() =>
+    action === "sharing" ? currentShareTools : false,
   );
   const [preview, setPreview] = useState<LeaderboardProfile | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -403,6 +419,61 @@ function LeaderboardActionDialogBody({
     );
   }
 
+  if (action === "sharing") {
+    const shareToolsChanged = shareTools !== currentShareTools;
+    return (
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && shareToolsChanged) {
+            void onConfirm({ kind: "edit-share-tools", shareTools });
+          }
+        }}
+        className="space-y-3"
+      >
+        <div className="space-y-2.5">
+          <div
+            data-testid="leaderboard-share-tools-control"
+            className="rounded-[var(--radius-control)] border border-line/70 bg-surface p-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-[13px] font-medium text-ink">{t.shareToolsLabel}</div>
+                <p className="text-xs leading-5 text-ink-2">
+                  {shareTools ? t.shareToolsOnHint : t.shareToolsEditOffHint}
+                </p>
+              </div>
+              <div className="pt-0.5">
+                <Switch
+                  checked={shareTools}
+                  onChange={(next) => {
+                    setShareTools(next);
+                    onClearError();
+                  }}
+                  label={t.shareToolsLabel}
+                  disabled={busy}
+                />
+              </div>
+            </div>
+          </div>
+          <p className="text-xs leading-5 text-ink-3">
+            {currentProfile ? t.shareToolsKeepPublicNote : t.shareToolsAnonymousNote}
+          </p>
+          {!shareToolsChanged && (
+            <p className="text-xs leading-5 text-ink-3">{t.sharingUpToDate}</p>
+          )}
+        </div>
+        {error && <p role="alert" className="text-xs leading-5 text-bad">{error}</p>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button disabled={busy} onClick={onClose}>{t.cancel}</Button>
+          <Button type="submit" variant="primary" disabled={busy || !shareToolsChanged}>
+            {busy ? t.saving : t.save}
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
   const isJoin = action === "join";
   const isCustomPreview = preview?.provider === "custom";
   const nameValidation = validateCustomDisplayName(customName);
@@ -435,6 +506,8 @@ function LeaderboardActionDialogBody({
     if (!preview.displayName.trim()) return null;
     return preview;
   })();
+
+  const submitShareTools = isJoin && supportsToolUsage ? shareTools : undefined;
 
   const identityUnchanged =
     action === "identity" &&
@@ -496,20 +569,25 @@ function LeaderboardActionDialogBody({
     if (!canSubmit) return;
     if (isJoin) {
       if (!supportsProfiles || mode === "anonymous") {
-        onConfirm({ kind: "join-anonymous" });
+        await onConfirm({ kind: "join-anonymous", shareTools: submitShareTools });
       } else if (candidateProfile) {
-        if (await onConfirm({ kind: "join-public", profile: candidateProfile }) === "expired") setExpired(true);
+        if (await onConfirm({ kind: "join-public", profile: candidateProfile, shareTools: submitShareTools }) === "expired") setExpired(true);
       }
       return;
     }
     if (mode === "anonymous") {
-      onConfirm({ kind: "edit-anonymous" });
+      await onConfirm({ kind: "edit-anonymous" });
     } else if (candidateProfile) {
       if (await onConfirm({ kind: "edit-public", profile: candidateProfile }) === "expired") setExpired(true);
     }
   }
 
-  const scopePoints = isJoin ? t.joinPublicPoints : t.editPublicPoints;
+  const sharingToolsActive = supportsToolUsage && (isJoin ? shareTools : currentShareTools);
+  const scopePoints = isJoin
+    ? sharingToolsActive ? t.joinPublicPointsWithTools : t.joinPublicPoints
+    : sharingToolsActive ? t.editPublicPointsWithTools : t.editPublicPoints;
+  const previewProviderChanged =
+    !isJoin && currentProfile !== null && preview !== null && preview.provider !== currentProfile.provider;
   const providerSourceNote =
     preview?.provider === "github"
       ? t.previewSourceGitHub
@@ -560,13 +638,13 @@ function LeaderboardActionDialogBody({
                 <Info className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
                 <span>{t.switchToAnonymousTitle}</span>
               </p>
-              <p className="text-xs leading-5 text-ink-2">{t.switchToAnonymousBody}</p>
+              <p className="text-xs leading-5 text-ink-2">
+                {supportsToolUsage && currentShareTools ? t.switchToAnonymousBodyWithTools : t.switchToAnonymousBody}
+              </p>
             </div>
           ) : (
             <p className="rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3 text-xs leading-5 text-ink-2">
-              {currentAlias
-                ? t.identityCurrentAnonymous({ alias: currentAlias })
-                : t.identityCurrentAnonymousFallback}
+              {currentAlias ? t.identityCurrentAnonymous({ alias: currentAlias }) : t.identityCurrentAnonymousFallback}
             </p>
           )
         ) : (
@@ -608,6 +686,9 @@ function LeaderboardActionDialogBody({
                   />
                   {providerSourceNote && (
                     <p className="text-[11px] leading-4 text-ink-3">{providerSourceNote}</p>
+                  )}
+                  {previewProviderChanged && (
+                    <p className="text-[11px] leading-4 text-ink-2">{t.previewReplaceProviderNote}</p>
                   )}
                 </div>
               ) : null}
@@ -705,11 +786,38 @@ function LeaderboardActionDialogBody({
                 </li>
               ))}
             </ul>
-
-            {identityUnchanged && (
-              <p className="text-xs leading-5 text-ink-3">{t.identityUpToDate}</p>
-            )}
           </div>
+        )}
+
+        {isJoin && supportsToolUsage && (
+          <div
+            data-testid="leaderboard-share-tools-control"
+            className="rounded-[var(--radius-control)] border border-line/70 bg-surface p-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 space-y-1">
+                <div className="text-[13px] font-medium text-ink">{t.shareToolsLabel}</div>
+                <p className="text-xs leading-5 text-ink-2">
+                  {shareTools ? t.shareToolsOnHint : t.shareToolsJoinOffHint}
+                </p>
+              </div>
+              <div className="pt-0.5">
+                <Switch
+                  checked={shareTools}
+                  onChange={(next) => {
+                    setShareTools(next);
+                    onClearError();
+                  }}
+                  label={t.shareToolsLabel}
+                  disabled={busy}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {mode === "public" && identityUnchanged && (
+          <p className="text-xs leading-5 text-ink-3">{t.identityUpToDate}</p>
         )}
       </div>
 

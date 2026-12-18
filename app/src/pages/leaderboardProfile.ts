@@ -1,4 +1,33 @@
-import type { Leaderboard, LeaderboardProfile } from "@/lib/types";
+import { leaderboardText } from "../i18n/zh-CN/leaderboard";
+import type { IdentityIconName } from "@/lib/labels";
+import type { Leaderboard, LeaderboardProfile, LeaderboardToolKey, LeaderboardToolTokens } from "@/lib/types";
+
+export interface LeaderboardToolColumn {
+  key: LeaderboardToolKey;
+  label: string;
+  icon: IdentityIconName;
+  color: string;
+  width: number;
+  exactWidth: number;
+}
+
+export const LEADERBOARD_TOOLS: readonly LeaderboardToolColumn[] = [
+  { key: "claude", label: "Claude Code", icon: "claude", color: "#D97757", width: 124, exactWidth: 138 },
+  { key: "codex", label: "Codex", icon: "openai", color: "#4F6BED", width: 104, exactWidth: 122 },
+  { key: "antigravity", label: "Antigravity", icon: "antigravity", color: "#CA8A04", width: 118, exactWidth: 132 },
+  { key: "dsh", label: "DSH", icon: "deepseek", color: "#8B5CF6", width: 98, exactWidth: 118 },
+  { key: "zcode", label: "ZCode", icon: "zcode", color: "#2F9BD8", width: 102, exactWidth: 120 },
+  { key: "qoder", label: "Qoder", icon: "qoder", color: "#14A38B", width: 102, exactWidth: 120 },
+  { key: "opencode", label: "OpenCode", icon: "opencode", color: "#4D7C0F", width: 116, exactWidth: 130 },
+  { key: "cursor", label: "Cursor", icon: "cursor", color: "#5E6B7A", width: 102, exactWidth: 120 },
+  { key: "other", get label() { return leaderboardText().toolOther; }, icon: "circle", color: "#9CA3AF", width: 108, exactWidth: 126 },
+];
+
+export function sumToolTokens(tokens: LeaderboardToolTokens): number {
+  let sum = 0;
+  for (const tool of LEADERBOARD_TOOLS) sum += tokens[tool.key];
+  return sum;
+}
 
 export const MAX_DISPLAY_NAME_LENGTH = 24;
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -32,8 +61,9 @@ export class AvatarProcessError extends Error {
 
 export type PendingMembershipTarget =
   | { joined: false }
-  | { joined: true; mode: "anonymous" }
-  | { joined: true; mode: "public"; profile: LeaderboardProfile };
+  | { joined: true; mode: "keep"; profile: LeaderboardProfile | null; shareTools: boolean }
+  | { joined: true; mode: "anonymous"; shareTools?: boolean }
+  | { joined: true; mode: "public"; profile: LeaderboardProfile; shareTools?: boolean };
 
 export function countUnicodeChars(value: string): number {
   return Array.from(value).length;
@@ -212,7 +242,11 @@ export function profilesEqual(
 export function pendingChangeNotice(board: Leaderboard, target: PendingMembershipTarget): "notApplied" | "checkAvatar" | null {
   if (!target.joined) return board.joined ? "notApplied" : null;
   if (!board.joined) return "notApplied";
+  if (target.shareTools !== undefined && Boolean(board.shareTools) !== target.shareTools) {
+    return "notApplied";
+  }
   const actual = boardProfileOf(board);
+  if (target.mode === "keep") return profilesEqual(actual, target.profile) ? null : "notApplied";
   if (target.mode === "anonymous") return actual === null ? null : "notApplied";
   if (profilesEqual(actual, target.profile)) return null;
   // The server re-encodes custom JPEGs. A different byte string alone does

@@ -58,6 +58,11 @@ export function dashboardGet<T>(path: string, query: Query = {}): Promise<T> {
   return call<T>("dashboard_get", { path, query: clean(query) });
 }
 
+// Share-only writes must target an existing membership; null explicitly requests anonymity.
+export type LeaderboardIdentityChange =
+  | { profile: LeaderboardProfile | null; expectedAlias?: string; shareTools?: boolean }
+  | { profile?: never; expectedAlias: string; shareTools: boolean };
+
 export const app = {
   status: () => call<AppStatus>("app_status"),
   pair: (input: { server: string; code: string; formFactor: "laptop" | "desktop"; name: string; autostart: boolean }) =>
@@ -80,11 +85,26 @@ export const app = {
   accountPairCode: (rotate: boolean) => call<SpaceCode>("account_pair_code", { rotate }),
   leaderboard: (source: LeaderboardSource, period: LeaderboardPeriod) => call<Leaderboard>("leaderboard", { source, period }),
   leaderboardPreview: (source: LeaderboardSource) => call<LeaderboardProfile>("leaderboard_preview", { source }),
-  // Omitted means membership only. Explicit null requests a new anonymous identity.
-  setLeaderboardJoined: (source: LeaderboardSource, joined: boolean, profile?: LeaderboardProfile | null, expectedAlias?: string) =>
-    call<{ joined: boolean }>("set_leaderboard_joined", {
-      source, joined, identity: profile === undefined ? null : { profile, expectedAlias },
-    }),
+  // Omitted `identity` means membership only. Inside `identity`, omitting `profile`
+  // keeps the published identity unchanged while explicit `null` requests anonymous.
+  // `shareTools` is only sent when the server supports per-tool leaderboard columns.
+  setLeaderboardJoined: (
+    source: LeaderboardSource,
+    joined: boolean,
+    identity?: LeaderboardIdentityChange | null,
+  ) => {
+    const patch: Record<string, unknown> = {};
+    if (identity) {
+      if (identity.profile !== undefined) patch.profile = identity.profile;
+      if (identity.expectedAlias !== undefined) patch.expectedAlias = identity.expectedAlias;
+      if (identity.shareTools !== undefined) patch.shareTools = identity.shareTools;
+    }
+    return call<{ joined: boolean }>("set_leaderboard_joined", {
+      source,
+      joined,
+      identity: Object.keys(patch).length > 0 ? patch : null,
+    });
+  },
   openGitHubProfile: (login: string) => call<void>("open_github_profile", { login }),
   logoutAccount: () => call<AppStatus>("logout_account"),
   startGitHubLogin: (server: string) =>

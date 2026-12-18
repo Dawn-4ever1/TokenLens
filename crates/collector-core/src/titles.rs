@@ -1,8 +1,8 @@
-//! Read stored title metadata (and explicit Antigravity subagent parent
-//! links) already saved by coding agents, never conversation text.
+//! Read stored titles and explicit Antigravity subagent parent links. DSH
+//! shares this bounded file pass with its numeric step timing projection.
 //!
-//! tokscale-core owns usage parsing. This adapter only fills title or parent
-//! metadata that its locked revision does not expose; it never changes keys,
+//! tokscale-core owns usage parsing. This adapter only fills metadata
+//! that its locked revision does not expose; it never changes keys,
 //! tokens, costs, models or attribution. No prompt, preview, or assistant
 //! content is used as a title.
 
@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::dsh;
 use serde_json::Value;
 use tokscale_core::UnifiedMessage;
 use walkdir::WalkDir;
@@ -94,6 +95,17 @@ fn visit_matching_json_lines_until(
     needles: &[&[u8]],
     mut on_value: impl FnMut(Value) -> bool,
 ) {
+    visit_records_until(path, |record| {
+        if matches_any(record, needles)
+            && let Some(value) = parse_json_bytes(record)
+        {
+            return on_value(value);
+        }
+        true
+    });
+}
+
+pub(crate) fn visit_records_until(path: &Path, mut visit: impl FnMut(&[u8]) -> bool) {
     if !crate::roots::is_real_file(path) {
         return;
     }
@@ -173,10 +185,7 @@ fn visit_matching_json_lines_until(
                     }
                     continue;
                 }
-                if matches_any(&record, needles)
-                    && let Some(value) = parse_json_bytes(&record)
-                    && !on_value(value)
-                {
+                if !visit(&record) {
                     break;
                 }
                 if decoded >= MAX_DECODED_BYTES {
@@ -189,30 +198,8 @@ fn visit_matching_json_lines_until(
 }
 
 #[cfg(test)]
-fn json_line(line: &str) -> Option<Value> {
-    (!line.is_empty())
-        .then(|| serde_json::from_str::<Value>(line).ok())
-        .flatten()
-}
-
-fn title_from_dsh_line(value: &Value) -> Option<String> {
-    (value.get("type")?.as_str()? == "session/title")
-        .then(|| metadata_text(value.pointer("/data/title")?.as_str()))
-        .flatten()
-}
-
 fn dsh_file(path: &Path) -> Option<String> {
-    let mut title = None;
-    visit_matching_json_lines(
-        path,
-        &[b"\"session/title\"", b"\"session\\/title\""],
-        |value| {
-            if let Some(next) = title_from_dsh_line(&value) {
-                title = Some(next);
-            }
-        },
-    );
-    title
+    dsh::Index::default().read_file(path, "")
 }
 
 fn transcript_name(path: &Path) -> Option<&str> {
@@ -250,7 +237,7 @@ fn metadata_files(root: &Path, accept: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 
 #[cfg(test)]
 fn read_dsh(home: &Path, use_env_roots: bool) -> BTreeMap<String, String> {
-    read_dsh_for(home, use_env_roots, None)
+    read_dsh_for(home, use_env_roots, None, &mut dsh::Index::default())
 }
 
 fn dsh_transcript_version(path: &Path) -> u64 {
@@ -268,6 +255,7 @@ fn read_dsh_for(
     home: &Path,
     use_env_roots: bool,
     needed: Option<&HashSet<String>>,
+    index: &mut dsh::Index<'_>,
 ) -> BTreeMap<String, String> {
     let root = if use_env_roots {
         std::env::var_os("DSH_HOME")
@@ -278,6 +266,12 @@ fn read_dsh_for(
         home.join(".dsh")
     }
     .join("sessions");
+    if !crate::roots::is_real_dir(&root)
+        || !root.parent().is_some_and(crate::roots::is_real_dir)
+        || crate::roots::is_forbidden(&root, "dsh")
+    {
+        return BTreeMap::new();
+    }
     let mut files = metadata_files(&root, |path| {
         if !dsh_transcript(path) {
             return false;
@@ -300,7 +294,7 @@ fn read_dsh_for(
         .into_iter()
         .filter_map(|path| {
             let id = path.parent()?.file_name()?.to_str()?.to_owned();
-            dsh_file(&path).map(|title| (id, title))
+            index.read_file(&path, &id).map(|title| (id, title))
         })
         .collect()
 }
@@ -1244,6 +1238,14 @@ fn codex_uuid_suffix(session_id: &str) -> Option<&str> {
 }
 
 pub fn enrich_messages(messages: &mut [UnifiedMessage], home: &Path, use_env_roots: bool) {
+    enrich_for_scan(messages, home, use_env_roots);
+}
+
+pub(crate) fn enrich_for_scan(
+    messages: &mut [UnifiedMessage],
+    home: &Path,
+    use_env_roots: bool,
+) -> dsh::Samples {
     let mut needs_ag_ext = false;
     let mut needs_ag_cli = false;
     let mut needed_by_client: BTreeMap<String, HashSet<String>> = BTreeMap::new();
@@ -1261,7 +1263,7 @@ pub fn enrich_messages(messages: &mut [UnifiedMessage], home: &Path, use_env_roo
             }
             continue;
         }
-        if message.session_title.is_some() {
+        if client != "dsh" && message.session_title.is_some() {
             continue;
         }
         if !matches!(
@@ -1291,12 +1293,13 @@ pub fn enrich_messages(messages: &mut [UnifiedMessage], home: &Path, use_env_roo
         }
     }
     if needed_by_client.is_empty() && !needs_ag_ext && !needs_ag_cli {
-        return;
+        return dsh::Samples::default();
     }
 
     let ag_ext = needs_ag_ext.then(|| read_antigravity_extension_meta(home, use_env_roots));
     let ag_cli = needs_ag_cli.then(|| read_antigravity_cli_meta(home, use_env_roots));
 
+    let mut samples = dsh::Samples::default();
     let mut by_client: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (client, needed) in &needed_by_client {
         let titles = match client.as_str() {
@@ -1308,7 +1311,12 @@ pub fn enrich_messages(messages: &mut [UnifiedMessage], home: &Path, use_env_roo
             "kiro" => read_kiro(home),
             "zed" => read_zed(home, use_env_roots, Some(needed)),
             "crush" => read_crush(home, use_env_roots),
-            "dsh" => read_dsh_for(home, use_env_roots, Some(needed)),
+            "dsh" => {
+                let mut index = dsh::Index::new(messages);
+                let titles = read_dsh_for(home, use_env_roots, Some(needed), &mut index);
+                samples = index.samples;
+                titles
+            }
             "claude" => read_claude_for(home, use_env_roots, Some(needed)),
             "openclaw" => read_openclaw(home, use_env_roots),
             "zcode" => read_zcode(home),
@@ -1357,6 +1365,7 @@ pub fn enrich_messages(messages: &mut [UnifiedMessage], home: &Path, use_env_roo
             message.session_title = Some(title.as_str().into());
         }
     }
+    samples
 }
 
 #[cfg(test)]
@@ -1369,15 +1378,15 @@ mod tests {
         let first = r#"{"type":"session/title","seq":4,"data":{"title":"Initial summary","source":{"kind":"provider"}},"private":"do not copy"}"#;
         let second = r#"{"type":"session/title","seq":8,"data":{"title":"Renamed session","source":{"kind":"user"}}}"#;
         let private = r#"{"type":"user/message","data":{"content":[{"text":"not a title"}]}}"#;
-        assert_eq!(
-            title_from_dsh_line(&json_line(first).unwrap()).as_deref(),
-            Some("Initial summary")
-        );
-        assert_eq!(
-            title_from_dsh_line(&json_line(second).unwrap()).as_deref(),
-            Some("Renamed session")
-        );
-        assert!(title_from_dsh_line(&json_line(private).unwrap()).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let title = |line: &str| {
+            std::fs::write(&path, line).unwrap();
+            dsh_file(&path)
+        };
+        assert_eq!(title(first).as_deref(), Some("Initial summary"));
+        assert_eq!(title(second).as_deref(), Some("Renamed session"));
+        assert!(title(private).is_none());
     }
 
     #[test]
@@ -1602,7 +1611,12 @@ mod tests {
         )
         .unwrap();
         let only_wanted = HashSet::from(["wanted-session".to_owned()]);
-        let loaded = read_dsh_for(home.path(), false, Some(&only_wanted));
+        let loaded = read_dsh_for(
+            home.path(),
+            false,
+            Some(&only_wanted),
+            &mut dsh::Index::default(),
+        );
         assert_eq!(loaded.len(), 1);
         assert_eq!(
             loaded.get("wanted-session").map(String::as_str),
@@ -1899,7 +1913,7 @@ mod tests {
             "{\"type\":\"session/title\",\"data\":{\"title\":\"Newer v10\"}}\n",
         )
         .unwrap();
-        let dsh = read_dsh_for(home.path(), false, None);
+        let dsh = read_dsh(home.path(), false);
         assert_eq!(dsh.get("dsh-1").map(String::as_str), Some("Newer v10"));
 
         let huge_path = home.path().join("huge.jsonl");

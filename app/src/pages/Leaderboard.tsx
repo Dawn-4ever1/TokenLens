@@ -1,13 +1,14 @@
 import { useNotice } from "../i18n/react";
 import { leaderboardText } from "../i18n/zh-CN/leaderboard";
-import { ArrowRight, RefreshCw, ShieldCheck, Trophy } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { LoadError, Num, ShareBar } from "@/components/common";
+import { ArrowRight, ChevronLeft, ChevronRight, RefreshCw, ShieldCheck, Trophy } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { IdentityIcon, LoadError, Num } from "@/components/common";
 import { Badge, Button, Card, EmptyState, Segmented, Skeleton, Tip, cn } from "@/components/ui";
 import { app, errorMessage } from "@/lib/api";
-import { ConnectServer } from "./Pairing";
+import { useConnectServer } from "./Pairing";
 import { dayLabel, exact } from "@/lib/format";
 import { useNav } from "@/lib/nav";
+import { useExactNumbers } from "@/lib/settings";
 import { useStatus } from "@/lib/status";
 import { ApiError, type Leaderboard as LeaderboardData, type LeaderboardPeriod, type LeaderboardSource } from "@/lib/types";
 import {
@@ -18,6 +19,7 @@ import {
   type MembershipSubmitPayload,
 } from "./LeaderboardIdentity";
 import {
+  LEADERBOARD_TOOLS,
   boardProfileOf,
   pendingChangeNotice,
   type PendingMembershipTarget,
@@ -83,9 +85,12 @@ export function Leaderboard() {
 }
 
 function AccountBoard({ server, email }: LeaderboardSource) {
+  const { refresh: refreshStatus } = useStatus();
   const t = leaderboardText();
   const mountedRef = useRef(true);
-  const [signingIn, setSigningIn] = useState(false);
+  const connect = useConnectServer(() => {
+    if (mountedRef.current) reload();
+  });
   const pendingTarget = useRef<PendingMembershipTarget | null>(null);
   const [notice, setNotice] = useState<"unconfirmed" | "notApplied" | "membershipChanged" | "checkAvatar" | null>(null);
   const [linkError, setLinkError] = useNotice(null);
@@ -117,10 +122,14 @@ function AccountBoard({ server, email }: LeaderboardSource) {
         }
         setData(board);
       },
-      reason => { if (active) setError(reason); },
+      reason => {
+        if (!active) return;
+        setError(reason);
+        if (requiresLogin(reason)) void refreshStatus();
+      },
     );
     return () => { active = false; };
-  }, [server, email, period, revision]);
+  }, [server, email, period, revision, refreshStatus]);
 
   function reload(nextPeriod = period) {
     setData(null);
@@ -136,7 +145,8 @@ function AccountBoard({ server, email }: LeaderboardSource) {
     setDialog(null);
     setActionError(null);
     setError(reason);
-  }, [setActionError]);
+    if (requiresLogin(reason)) void refreshStatus();
+  }, [setActionError, refreshStatus]);
 
   const openGitHub = useCallback((login: string) => {
     const trimmed = login.trim();
@@ -150,30 +160,58 @@ function AccountBoard({ server, email }: LeaderboardSource) {
   async function submitMembership(payload: MembershipSubmitPayload): Promise<"expired" | void> {
     if (toggling || !data) return;
     const source: LeaderboardSource = { server, email };
+    const expectedAlias = data.alias ?? data.me?.alias ?? "";
     let target: PendingMembershipTarget;
     let request: Promise<{ joined: boolean }>;
 
     switch (payload.kind) {
       case "join-anonymous":
         if (data.joined) return;
-        target = { joined: true, mode: "anonymous" };
+        target = {
+          joined: true,
+          mode: "anonymous",
+          ...(payload.shareTools !== undefined ? { shareTools: payload.shareTools } : {}),
+        };
         // Another device may already have published while this dialog was open.
-        request = app.setLeaderboardJoined(source, true, data.supportsProfiles ? null : undefined);
+        request = data.supportsProfiles || data.supportsToolUsage
+          ? app.setLeaderboardJoined(source, true, { profile: null, shareTools: payload.shareTools })
+          : app.setLeaderboardJoined(source, true);
         break;
       case "join-public":
         if (data.joined) return;
-        target = { joined: true, mode: "public", profile: payload.profile };
-        request = app.setLeaderboardJoined(source, true, payload.profile);
+        target = {
+          joined: true,
+          mode: "public",
+          profile: payload.profile,
+          ...(payload.shareTools !== undefined ? { shareTools: payload.shareTools } : {}),
+        };
+        request = app.setLeaderboardJoined(source, true, {
+          profile: payload.profile,
+          ...(payload.shareTools !== undefined ? { shareTools: payload.shareTools } : {}),
+        });
         break;
       case "edit-anonymous":
         if (!data.joined) return;
         target = { joined: true, mode: "anonymous" };
-        request = app.setLeaderboardJoined(source, true, null, data.alias ?? "");
+        request = app.setLeaderboardJoined(source, true, { profile: null, expectedAlias });
         break;
       case "edit-public":
         if (!data.joined) return;
         target = { joined: true, mode: "public", profile: payload.profile };
-        request = app.setLeaderboardJoined(source, true, payload.profile, data.alias ?? "");
+        request = app.setLeaderboardJoined(source, true, { profile: payload.profile, expectedAlias });
+        break;
+      case "edit-share-tools":
+        if (!data.joined) return;
+        target = {
+          joined: true,
+          mode: "keep",
+          profile: boardProfileOf(data),
+          shareTools: payload.shareTools,
+        };
+        request = app.setLeaderboardJoined(source, true, {
+          expectedAlias,
+          shareTools: payload.shareTools,
+        });
         break;
       case "leave":
         if (!data.joined) return;
@@ -197,6 +235,7 @@ function AccountBoard({ server, email }: LeaderboardSource) {
         setData(null);
         setDialog(null);
         setError(reason);
+        if (requiresLogin(reason)) void refreshStatus();
       } else if (reason instanceof ApiError && reason.kind === "forbidden") {
         setActionError(() => leaderboardText().sharedSpace);
       } else if (reason instanceof ApiError && reason.status === 412) {
@@ -206,7 +245,8 @@ function AccountBoard({ server, email }: LeaderboardSource) {
       } else if (reason instanceof ApiError && reason.status === 409) {
         return "expired";
       } else if (reason instanceof ApiError && reason.kind === "bad_request") {
-        setActionError(() => leaderboardText().invalidProfile);
+        const isPublicProfileWrite = payload.kind === "join-public" || payload.kind === "edit-public";
+        setActionError(() => isPublicProfileWrite ? leaderboardText().invalidProfile : errorMessage(reason));
       } else if (reason instanceof ApiError && reason.kind === "rate_limited") {
         setActionError(() => errorMessage(reason));
       } else {
@@ -222,13 +262,20 @@ function AccountBoard({ server, email }: LeaderboardSource) {
   }
 
   const supportsProfiles = Boolean(data?.supportsProfiles);
+  const supportsToolUsage = Boolean(data?.supportsToolUsage);
+  const shareTools = Boolean(data?.shareTools);
   const myProfile = data ? boardProfileOf(data) : null;
   const visibleEntries = data ? data.entries.slice(0, MAX_ROWS) : [];
   const meInTable = visibleEntries.some((entry) => entry.isMe);
+  const extraMeRow = !meInTable && data?.me ? data.me : null;
   const rangeMeta = data ? formatRangeMeta(data.from, data.to, data.timeZone) : "";
+  const narrowBoard = Boolean(data && !supportsToolUsage) || Boolean(error);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-[var(--stack-space)]" data-testid="leaderboard-page">
+    <div
+      className={cn("space-y-[var(--stack-space)]", narrowBoard && "mx-auto max-w-3xl")}
+      data-testid="leaderboard-page"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <fieldset disabled={toggling} className="min-w-0">
           <Segmented
@@ -255,13 +302,9 @@ function AccountBoard({ server, email }: LeaderboardSource) {
 
       {notice && <p role="alert" className="text-sm text-ink-2">{t[notice]}</p>}
       {linkError && <p role="alert" className="text-sm text-bad">{linkError}</p>}
-      <ConnectServer open={signingIn} onOpenChange={(open) => {
-        setSigningIn(open);
-        if (!open) reload();
-      }} />
       {!data ? (
         error ? (
-          <FullLoadError error={error} loading={loading} onRetry={() => reload()} onSignIn={() => setSigningIn(true)} />
+          <FullLoadError error={error} loading={loading} onRetry={() => reload()} onSignIn={connect} />
         ) : (
           <LeaderboardSkeleton />
         )
@@ -280,6 +323,10 @@ function AccountBoard({ server, email }: LeaderboardSource) {
               setActionError(null);
               setDialog("identity");
             }}
+            onEditSharing={() => {
+              setActionError(null);
+              setDialog("sharing");
+            }}
             onLeave={() => {
               setActionError(null);
               setDialog("leave");
@@ -287,30 +334,21 @@ function AccountBoard({ server, email }: LeaderboardSource) {
             onOpenGitHub={openGitHub}
           />
 
-          <Card
-            data-testid="leaderboard-rankings"
-            aria-busy={loading || undefined}
-            title={t.rankingsTitle[period]}
-            subtitle={t.participantSummary({ count: data.participantCount })}
-            bodyClassName={visibleEntries.length > 0 ? "p-0 pt-2" : undefined}
-          >
-            {visibleEntries.length === 0 ? (
-              <EmptyState
-                title={t.emptyPeriodTitle}
-                hint={t.emptyPeriodHint}
-              />
-            ) : (
-              <RankingsTable
-                entries={visibleEntries}
-                supportsProfiles={supportsProfiles}
-                onOpenGitHub={openGitHub}
-              />
-            )}
-          </Card>
+          <RankingsCard
+            period={period}
+            loading={loading}
+            participantCount={data.participantCount}
+            entries={visibleEntries}
+            extraMeRow={extraMeRow}
+            supportsProfiles={supportsProfiles}
+            supportsToolUsage={supportsToolUsage}
+            shareTools={shareTools}
+            onOpenGitHub={openGitHub}
+          />
 
           <p className="flex items-start justify-center gap-1.5 text-center text-[11px] leading-5 text-ink-3">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-            <span>{t.privacyFootnote}</span>
+            <span>{supportsToolUsage ? t.privacyFootnoteWithTools : t.privacyFootnote}</span>
           </p>
         </>
       )}
@@ -319,8 +357,10 @@ function AccountBoard({ server, email }: LeaderboardSource) {
         action={dialog}
         source={{ server, email }}
         supportsProfiles={supportsProfiles}
+        supportsToolUsage={supportsToolUsage}
         currentAlias={data?.alias ?? data?.me?.alias ?? null}
         currentProfile={myProfile}
+        currentShareTools={shareTools}
         busy={toggling}
         error={actionError}
         onClose={() => {
@@ -344,6 +384,7 @@ function PersonalStatusCard({
   toggling,
   onJoin,
   onEditIdentity,
+  onEditSharing,
   onLeave,
   onOpenGitHub,
 }: {
@@ -353,11 +394,14 @@ function PersonalStatusCard({
   toggling: boolean;
   onJoin: () => void;
   onEditIdentity: () => void;
+  onEditSharing: () => void;
   onLeave: () => void;
   onOpenGitHub: (login: string) => void;
 }) {
   const t = leaderboardText();
   const supportsProfiles = Boolean(data.supportsProfiles);
+  const supportsToolUsage = Boolean(data.supportsToolUsage);
+  const shareTools = Boolean(data.shareTools);
   const alias = data.alias ?? data.me?.alias ?? null;
   const profile = boardProfileOf(data);
   const me = data.me;
@@ -381,6 +425,11 @@ function PersonalStatusCard({
                 {t.identitySettings}
               </Button>
             )}
+            {supportsToolUsage && (
+              <Button variant="outline" size="sm" disabled={toggling} onClick={onEditSharing}>
+                {t.toolUsageSettings}
+              </Button>
+            )}
             <Button variant="outline" size="sm" disabled={toggling} onClick={onLeave}>
               {t.leaveButton}
             </Button>
@@ -394,10 +443,21 @@ function PersonalStatusCard({
     >
       {!data.joined ? (
         <p className="text-[13px] leading-6 text-ink-2">
-          {supportsProfiles ? t.notJoinedProfilesHint : t.notJoinedHint}
+          {supportsToolUsage
+            ? supportsProfiles
+              ? t.notJoinedToolsHint
+              : t.notJoinedToolsOnlyHint
+            : supportsProfiles
+              ? t.notJoinedProfilesHint
+              : t.notJoinedHint}
         </p>
       ) : (
-        <dl className="grid grid-cols-1 gap-x-6 gap-y-3 min-[560px]:grid-cols-3">
+        <dl
+          className={cn(
+            "grid grid-cols-1 gap-x-6 gap-y-3",
+            supportsToolUsage ? "min-[560px]:grid-cols-2 min-[820px]:grid-cols-4" : "min-[560px]:grid-cols-3",
+          )}
+        >
           <div className="min-w-0">
             <dt className="text-xs text-ink-3">{profile ? t.myPublicProfile : t.myAlias}</dt>
             <dd className="mt-1 min-w-0">
@@ -447,135 +507,735 @@ function PersonalStatusCard({
               )}
             </dd>
           </div>
+          {supportsToolUsage && (
+            <div className="min-w-0" data-testid="leaderboard-tool-sharing">
+              <dt className="text-xs text-ink-3">{t.myToolSharing}</dt>
+              <dd className="mt-1.5 min-w-0">
+                <Badge tone={shareTools ? "good" : "neutral"}>
+                  {shareTools ? t.toolSharingShared : t.toolSharingPrivate}
+                </Badge>
+              </dd>
+            </div>
+          )}
         </dl>
       )}
     </Card>
   );
 }
 
-function RankingsTable({
+function RankingsCard({
+  period,
+  loading,
+  participantCount,
   entries,
+  extraMeRow,
+  supportsProfiles,
+  supportsToolUsage,
+  shareTools,
+  onOpenGitHub,
+}: {
+  period: LeaderboardPeriod;
+  loading: boolean;
+  participantCount: number;
+  entries: LeaderboardRow[];
+  extraMeRow: LeaderboardRow | null;
+  supportsProfiles: boolean;
+  supportsToolUsage: boolean;
+  shareTools: boolean;
+  onOpenGitHub: (login: string) => void;
+}) {
+  const t = leaderboardText();
+  const [showExact] = useExactNumbers();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const pointerFocusingRef = useRef(false);
+  const pointerResetRef = useRef<number | null>(null);
+  const [scrollState, setScrollState] = useState({ left: false, right: false });
+  const hasRows = entries.length > 0 || extraMeRow !== null;
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !supportsToolUsage) {
+      setScrollState((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft < el.scrollWidth - el.clientWidth - 1;
+    setScrollState((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, [supportsToolUsage]);
+
+  useEffect(() => {
+    if (!supportsToolUsage || !hasRows) {
+      setScrollState((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const el = scrollRef.current;
+    const table = tableRef.current;
+    if (!el) return;
+    updateScrollState();
+    const frame = requestAnimationFrame(updateScrollState);
+    const clearPointerFocus = () => {
+      if (pointerResetRef.current !== null) window.clearTimeout(pointerResetRef.current);
+      pointerResetRef.current = window.setTimeout(() => {
+        pointerFocusingRef.current = false;
+        pointerResetRef.current = null;
+      }, 0);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Tab") pointerFocusingRef.current = false;
+    };
+    el.addEventListener("scroll", updateScrollState, { passive: true });
+    window.addEventListener("resize", updateScrollState);
+    window.addEventListener("pointerup", clearPointerFocus, { passive: true });
+    window.addEventListener("pointercancel", clearPointerFocus, { passive: true });
+    window.addEventListener("keydown", onKeyDown, true);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateScrollState) : null;
+    observer?.observe(el);
+    if (table) observer?.observe(table);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (pointerResetRef.current !== null) {
+        window.clearTimeout(pointerResetRef.current);
+        pointerResetRef.current = null;
+      }
+      el.removeEventListener("scroll", updateScrollState);
+      window.removeEventListener("resize", updateScrollState);
+      window.removeEventListener("pointerup", clearPointerFocus);
+      window.removeEventListener("pointercancel", clearPointerFocus);
+      window.removeEventListener("keydown", onKeyDown, true);
+      observer?.disconnect();
+    };
+  }, [hasRows, showExact, supportsToolUsage, updateScrollState]);
+
+  const handleScrollPointerDown = useCallback(() => {
+    pointerFocusingRef.current = true;
+    if (pointerResetRef.current !== null) {
+      window.clearTimeout(pointerResetRef.current);
+      pointerResetRef.current = null;
+    }
+  }, []);
+
+  const handleScrollFocus = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    if (pointerFocusingRef.current) return;
+    const el = scrollRef.current;
+    const target = event.target;
+    if (!el || !(target instanceof HTMLElement) || target === el) return;
+    if (target.closest(".lb-sticky")) return;
+    const cell = target.closest<HTMLElement>("td, th");
+    if (!cell || !el.contains(cell)) return;
+
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 0) return;
+
+    const scrollerRect = el.getBoundingClientRect();
+    const totalHeader = el.querySelector<HTMLElement>('th[data-col="total"]');
+    const stickyRight = totalHeader ? totalHeader.getBoundingClientRect().right : scrollerRect.left;
+    const stickyEdge = Math.max(scrollerRect.left, stickyRight);
+    const availableWidth = scrollerRect.right - stickyEdge;
+    if (availableWidth <= 0) return;
+
+    const pad = 6;
+    const visibleLeft = stickyEdge + pad;
+    const visibleRight = scrollerRect.right - pad;
+    const targetRect = target.getBoundingClientRect();
+    const cellRect = cell.getBoundingClientRect();
+    const fitCell = cellRect.width <= availableWidth;
+
+    const leftOverflow = Math.max(
+      visibleLeft - targetRect.left,
+      fitCell ? stickyEdge - cellRect.left : 0,
+    );
+    const rightOverflow = Math.max(
+      targetRect.right - visibleRight,
+      fitCell ? cellRect.right - scrollerRect.right : 0,
+    );
+
+    let nextScroll = el.scrollLeft;
+    if (leftOverflow > 0.5) {
+      nextScroll = Math.max(0, el.scrollLeft - leftOverflow);
+    } else if (rightOverflow > 0.5) {
+      nextScroll = Math.min(maxScroll, el.scrollLeft + rightOverflow);
+    }
+    if (Math.abs(nextScroll - el.scrollLeft) > 0.5) {
+      el.scrollLeft = nextScroll;
+      updateScrollState();
+    }
+  }, [updateScrollState]);
+
+  const scrollToolsBy = useCallback((direction: -1 | 1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 0) return;
+    const totalHeader = el.querySelector<HTMLElement>('th[data-col="total"]');
+    const stickyWidth = totalHeader ? totalHeader.offsetLeft + totalHeader.offsetWidth : 0;
+    const visibleToolWidth = Math.max(160, el.clientWidth - stickyWidth);
+    const step = Math.max(160, Math.round(visibleToolWidth * 0.75));
+    let next = el.scrollLeft + direction * step;
+    if (direction > 0 && maxScroll - next < 48) next = maxScroll;
+    if (direction < 0 && next < 48) next = 0;
+    next = Math.max(0, Math.min(maxScroll, next));
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ left: next, behavior: reduced ? "auto" : "smooth" });
+  }, []);
+
+  const handleScrollKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 0) return;
+    const step = 120;
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      el.scrollLeft = Math.min(maxScroll, el.scrollLeft + step);
+      updateScrollState();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      el.scrollLeft = Math.max(0, el.scrollLeft - step);
+      updateScrollState();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      el.scrollLeft = 0;
+      updateScrollState();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      el.scrollLeft = maxScroll;
+      updateScrollState();
+    }
+  }, [updateScrollState]);
+
+  const canScroll = supportsToolUsage && hasRows && (scrollState.left || scrollState.right);
+
+  return (
+    <Card
+      data-testid="leaderboard-rankings"
+      aria-busy={loading || undefined}
+      title={t.rankingsTitle[period]}
+      subtitle={t.participantSummary({ count: participantCount })}
+      action={
+        canScroll ? (
+          <div
+            role="group"
+            aria-label={t.toolScrollControls}
+            data-testid="leaderboard-tool-scroll-controls"
+            className="inline-flex items-center gap-1"
+          >
+            <span className="mr-1 hidden text-[11px] text-ink-3 min-[560px]:inline">
+              {t.scrollToolsHint}
+            </span>
+            <Tip content={t.scrollToolsLeft}>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t.scrollToolsLeft}
+                disabled={!scrollState.left}
+                onClick={() => scrollToolsBy(-1)}
+                className="w-[var(--control-md)] px-0"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+            </Tip>
+            <Tip content={t.scrollToolsRight}>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-label={t.scrollToolsRight}
+                disabled={!scrollState.right}
+                onClick={() => scrollToolsBy(1)}
+                className="w-[var(--control-md)] px-0"
+              >
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+              </Button>
+            </Tip>
+          </div>
+        ) : undefined
+      }
+      bodyClassName={hasRows ? "p-0 pt-2" : undefined}
+    >
+      {!hasRows ? (
+        <EmptyState
+          title={t.emptyPeriodTitle}
+          hint={t.emptyPeriodHint}
+        />
+      ) : supportsToolUsage ? (
+        <ToolRankingsTable
+          entries={entries}
+          extraMeRow={extraMeRow}
+          supportsProfiles={supportsProfiles}
+          shareTools={shareTools}
+          showExact={showExact}
+          scrollRef={scrollRef}
+          tableRef={tableRef}
+          canScrollLeft={scrollState.left}
+          canScrollRight={scrollState.right}
+          onScrollKeyDown={handleScrollKeyDown}
+          onScrollFocus={handleScrollFocus}
+          onScrollPointerDown={handleScrollPointerDown}
+          onOpenGitHub={onOpenGitHub}
+        />
+      ) : (
+        <LegacyRankingsTable
+          entries={entries}
+          extraMeRow={extraMeRow}
+          showExact={showExact}
+          supportsProfiles={supportsProfiles}
+          onOpenGitHub={onOpenGitHub}
+        />
+      )}
+    </Card>
+  );
+}
+
+function ParticipantCell({
+  entry,
+  topThree,
+  hasPublicEntries,
+  onOpenGitHub,
+}: {
+  entry: LeaderboardRow;
+  topThree: boolean;
+  hasPublicEntries: boolean;
+  onOpenGitHub: (login: string) => void;
+}) {
+  const t = leaderboardText();
+  if (entry.profile) {
+    return (
+      <PublicProfileIdentity
+        profile={entry.profile}
+        isMe={entry.isMe}
+        emphasized={topThree}
+        showYouBadge
+        onOpenGitHub={onOpenGitHub}
+      />
+    );
+  }
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      {hasPublicEntries && <ProfileAvatar anonymous />}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Tip content={entry.alias}>
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              entry.isMe
+                ? "font-semibold text-ink"
+                : topThree
+                  ? "font-medium text-ink"
+                  : "text-ink-2",
+            )}
+          >
+            {entry.alias}
+          </span>
+        </Tip>
+        {entry.isMe && (
+          <Badge tone="primary" className="shrink-0">
+            {t.youBadge}
+          </Badge>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function rankingColumns(entries: LeaderboardRow[], extraMeRow: LeaderboardRow | null, showExact: boolean) {
+  // Both table variants share the footer's column widths without using a top-50 slot.
+  const rows = extraMeRow ? [...entries, extraMeRow] : entries;
+  const hasPublicEntries = rows.some((entry) => Boolean(entry.profile));
+  // Allow for grouped digits in the widest numeric font and the cell padding.
+  const exactWidth = (min: number, value: (entry: LeaderboardRow) => number) =>
+    Math.max(min, exact(Math.max(0, ...rows.map(value))).length * 9 + 32);
+  const totalWidth = showExact ? exactWidth(136, entry => entry.totalTokens) : 116;
+  return { hasPublicEntries, totalWidth, exactWidth };
+}
+
+function ToolRankingsTable({
+  entries,
+  extraMeRow,
+  supportsProfiles,
+  shareTools,
+  showExact,
+  scrollRef,
+  tableRef,
+  canScrollLeft,
+  canScrollRight,
+  onScrollKeyDown,
+  onScrollFocus,
+  onScrollPointerDown,
+  onOpenGitHub,
+}: {
+  entries: LeaderboardRow[];
+  extraMeRow: LeaderboardRow | null;
+  supportsProfiles: boolean;
+  shareTools: boolean;
+  showExact: boolean;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  tableRef: React.RefObject<HTMLTableElement | null>;
+  canScrollLeft: boolean;
+  canScrollRight: boolean;
+  onScrollKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  onScrollFocus: (event: FocusEvent<HTMLDivElement>) => void;
+  onScrollPointerDown: () => void;
+  onOpenGitHub: (login: string) => void;
+}) {
+  const t = leaderboardText();
+  const { hasPublicEntries, totalWidth, exactWidth } = rankingColumns(entries, extraMeRow, showExact);
+  const leadPad = "pl-[max(var(--card-px),10px)] pr-2.5";
+  const midPad = "px-3";
+  const toolPad = "px-3";
+  const toolTrailPad = "pl-3 pr-[max(var(--card-px),12px)]";
+  const thBase = "py-[var(--table-cell-y)] border-b border-line text-xs font-medium text-ink-3 whitespace-nowrap";
+  const tdBase = "py-[var(--table-cell-y)] whitespace-nowrap transition-colors";
+  // Size each column independently so a large score doesn't widen all nine.
+  const toolWidths = LEADERBOARD_TOOLS.map(tool => showExact
+    ? exactWidth(tool.exactWidth, entry => entry.toolTokens?.[tool.key] ?? 0)
+    : tool.width);
+  const numericWidth = toolWidths.reduce((sum, width) => sum + width, totalWidth);
+  const tableWidth = `calc(var(--lb-rank-w) + var(--lb-user-w) + ${numericWidth}px)`;
+
+  return (
+    <div className="relative overflow-hidden rounded-b-[var(--radius-card)]">
+      <div
+        ref={scrollRef}
+        tabIndex={0}
+        role="region"
+        aria-label={t.tableScrollRegion}
+        data-testid="leaderboard-table-scroll"
+        onKeyDown={onScrollKeyDown}
+        onPointerDownCapture={onScrollPointerDown}
+        onFocus={onScrollFocus}
+        className="lb-scroll overflow-x-auto focus-visible:outline-2 focus-visible:outline-primary focus-visible:-outline-offset-2"
+      >
+        <table
+          ref={tableRef}
+          aria-label={t.tableLabel}
+          style={{ width: tableWidth }}
+          className="lb-table table-fixed border-separate border-spacing-0 text-[13px]"
+        >
+          <colgroup>
+            <col style={{ width: "var(--lb-rank-w)" }} />
+            <col style={{ width: "var(--lb-user-w)" }} />
+            <col style={{ width: totalWidth }} />
+            {LEADERBOARD_TOOLS.map((tool, index) => (
+              <col key={tool.key} style={{ width: toolWidths[index] }} />
+            ))}
+          </colgroup>
+          <thead>
+            <tr>
+              <th
+                scope="col"
+                data-col="rank"
+                className={cn(leadPad, thBase, "lb-sticky sticky left-0 z-30 text-right")}
+              >
+                <span className="pr-1.5">{t.colRank}</span>
+              </th>
+              <th
+                scope="col"
+                data-col="participant"
+                className={cn(midPad, thBase, "lb-sticky sticky left-[var(--lb-rank-w)] z-30 text-left")}
+              >
+                {supportsProfiles || hasPublicEntries ? t.colParticipant : t.colAlias}
+              </th>
+              <th
+                scope="col"
+                data-col="total"
+                data-scrolled={canScrollLeft ? "true" : undefined}
+                className={cn(
+                  midPad,
+                  thBase,
+                  "lb-sticky lb-sticky-edge sticky left-[calc(var(--lb-rank-w)+var(--lb-user-w))] z-30 border-r border-line/70 text-right",
+                )}
+              >
+                {t.colTokens}
+              </th>
+              {LEADERBOARD_TOOLS.map((tool, toolIndex) => (
+                <th
+                  key={tool.key}
+                  scope="col"
+                  data-col={tool.key}
+                  className={cn(
+                    toolIndex === LEADERBOARD_TOOLS.length - 1 ? toolTrailPad : toolPad,
+                    thBase,
+                    "text-right",
+                  )}
+                >
+                  <span className="inline-flex items-center justify-end gap-1.5">
+                    <IdentityIcon icon={tool.icon} color={tool.color} label={tool.label} className="h-3.5 w-3.5" />
+                    <span>{tool.label}</span>
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((entry, index) => {
+              const isLast = index === entries.length - 1;
+              const rowKey = entry.profile ? `${entry.profile.publicId}:${entry.alias}` : entry.alias || String(index);
+              return (
+                <ToolRankingRow
+                  key={rowKey}
+                  entry={entry}
+                  hasPublicEntries={hasPublicEntries}
+                  shareTools={shareTools}
+                  canScrollLeft={canScrollLeft}
+                  borderClass={isLast ? undefined : "border-b border-line/60"}
+                  leadPad={leadPad}
+                  midPad={midPad}
+                  toolPad={toolPad}
+                  toolTrailPad={toolTrailPad}
+                  tdBase={tdBase}
+                  onOpenGitHub={onOpenGitHub}
+                />
+              );
+            })}
+          </tbody>
+          {extraMeRow && (
+            <tfoot data-testid="leaderboard-me-outside-top">
+              <ToolRankingRow
+                entry={extraMeRow}
+                hasPublicEntries={hasPublicEntries}
+                shareTools={shareTools}
+                canScrollLeft={canScrollLeft}
+                borderClass={entries.length > 0 ? "border-t-2 border-line" : undefined}
+                outsideTop
+                leadPad={leadPad}
+                midPad={midPad}
+                toolPad={toolPad}
+                toolTrailPad={toolTrailPad}
+                tdBase={tdBase}
+                onOpenGitHub={onOpenGitHub}
+              />
+            </tfoot>
+          )}
+        </table>
+      </div>
+      {canScrollRight && (
+        <div
+          aria-hidden
+          className="lb-scroll-fade-right pointer-events-none absolute inset-y-0 right-0 z-10 w-8"
+        />
+      )}
+    </div>
+  );
+}
+
+function ToolRankingRow({
+  entry,
+  hasPublicEntries,
+  shareTools,
+  canScrollLeft,
+  borderClass,
+  outsideTop,
+  leadPad,
+  midPad,
+  toolPad,
+  toolTrailPad,
+  tdBase,
+  onOpenGitHub,
+}: {
+  entry: LeaderboardRow;
+  hasPublicEntries: boolean;
+  shareTools: boolean;
+  canScrollLeft: boolean;
+  borderClass?: string;
+  outsideTop?: boolean;
+  leadPad: string;
+  midPad: string;
+  toolPad: string;
+  toolTrailPad: string;
+  tdBase: string;
+  onOpenGitHub: (login: string) => void;
+}) {
+  const t = leaderboardText();
+  const topThree = entry.rank >= 1 && entry.rank <= 3;
+  const privateSelf = entry.isMe && !shareTools;
+
+  return (
+    <tr
+      data-rank={entry.rank}
+      data-me={entry.isMe ? "true" : undefined}
+      data-outside-top={outsideTop ? "true" : undefined}
+      className={cn(
+        "transition-colors",
+        entry.isMe
+          ? "bg-primary-soft/50 hover:bg-primary-soft/65"
+          : "hover:bg-surface-2/60",
+      )}
+    >
+      <td
+        data-col="rank"
+        className={cn(
+          leadPad,
+          tdBase,
+          borderClass,
+          "lb-sticky sticky left-0 z-20 text-right",
+          entry.isMe && "shadow-[inset_3px_0_0_var(--primary)]",
+        )}
+      >
+        <RankCell rank={entry.rank} isMe={entry.isMe} />
+      </td>
+      <td
+        data-col="participant"
+        className={cn(
+          midPad,
+          tdBase,
+          borderClass,
+          "lb-sticky sticky left-[var(--lb-rank-w)] z-20 overflow-hidden",
+        )}
+      >
+        <ParticipantCell
+          entry={entry}
+          topThree={topThree}
+          hasPublicEntries={hasPublicEntries}
+          onOpenGitHub={onOpenGitHub}
+        />
+      </td>
+      <td
+        data-col="total"
+        data-scrolled={canScrollLeft ? "true" : undefined}
+        className={cn(
+          midPad,
+          tdBase,
+          borderClass,
+          "lb-sticky lb-sticky-edge sticky left-[calc(var(--lb-rank-w)+var(--lb-user-w))] z-20 border-r border-line/70 text-right",
+          entry.isMe || topThree ? "font-semibold text-ink" : "font-medium text-ink-2",
+        )}
+      >
+        <Num value={entry.totalTokens} suffix="tokens" />
+      </td>
+      {LEADERBOARD_TOOLS.map((tool, toolIndex) => {
+        const raw = entry.toolTokens ? entry.toolTokens[tool.key] : undefined;
+        const hasValue = typeof raw === "number" && Number.isFinite(raw);
+        return (
+          <td
+            key={tool.key}
+            data-col={tool.key}
+            data-tool-state={!hasValue ? "hidden" : raw === 0 ? "zero" : "value"}
+            className={cn(
+              toolIndex === LEADERBOARD_TOOLS.length - 1 ? toolTrailPad : toolPad,
+              tdBase,
+              borderClass,
+              "text-right",
+            )}
+          >
+            {!hasValue ? (
+              <Tip content={t.toolUsageNotShared}>
+                <span className="num text-ink-3/65" aria-label={t.toolUsageNotShared}>—</span>
+              </Tip>
+            ) : raw === 0 ? (
+              privateSelf ? (
+                <Tip content={t.toolUsagePrivateSelf}>
+                  <span className="num text-ink-3">0</span>
+                </Tip>
+              ) : (
+                <span className="num text-ink-3">0</span>
+              )
+            ) : (
+              <Num
+                value={raw}
+                suffix="tokens"
+                className={entry.isMe ? "font-medium text-ink" : "text-ink-2"}
+              />
+            )}
+          </td>
+        );
+      })}
+    </tr>
+  );
+}
+
+function LegacyRankingsTable({
+  entries,
+  extraMeRow,
+  showExact,
   supportsProfiles,
   onOpenGitHub,
 }: {
   entries: LeaderboardRow[];
+  extraMeRow: LeaderboardRow | null;
+  showExact: boolean;
   supportsProfiles: boolean;
   onOpenGitHub: (login: string) => void;
 }) {
   const t = leaderboardText();
-  const maximum = entries[0]?.totalTokens ?? 0;
-  const hasPublicEntries = entries.some((entry) => Boolean(entry.profile));
+  const { hasPublicEntries, totalWidth } = rankingColumns(entries, extraMeRow, showExact);
   const leadPad = "pl-[max(var(--card-px),10px)] pr-3";
   const midPad = "px-3";
   const trailPad = "pl-3 pr-[max(var(--card-px),10px)]";
   const thBase = "py-[var(--table-cell-y)] text-xs font-medium text-ink-3 whitespace-nowrap";
   const tdBase = "py-[var(--table-cell-y)] whitespace-nowrap";
 
+  const renderRow = (entry: LeaderboardRow, index: number) => {
+    const topThree = entry.rank >= 1 && entry.rank <= 3;
+    const rowKey = entry.profile ? `${entry.profile.publicId}:${entry.alias}` : entry.alias || String(index);
+    return (
+      <tr
+        key={rowKey}
+        data-rank={entry.rank}
+        data-outside-top={entry === extraMeRow ? "true" : undefined}
+        data-me={entry.isMe ? "true" : undefined}
+        className={cn(
+          "border-b border-line/60 last:border-0 transition-colors",
+          entry.isMe
+            ? "bg-primary-soft/50 hover:bg-primary-soft/65"
+            : "hover:bg-surface-2/60",
+        )}
+      >
+        <td
+          data-col="rank"
+          className={cn(
+            leadPad,
+            tdBase,
+            "text-right",
+            entry.isMe && "shadow-[inset_3px_0_0_var(--primary)]",
+          )}
+        >
+          <RankCell rank={entry.rank} isMe={entry.isMe} />
+        </td>
+        <td data-col="participant" className={cn(midPad, tdBase)}>
+          <ParticipantCell
+            entry={entry}
+            topThree={topThree}
+            hasPublicEntries={hasPublicEntries}
+            onOpenGitHub={onOpenGitHub}
+          />
+        </td>
+        <td
+          data-col="total"
+          className={cn(
+            trailPad,
+            tdBase,
+            "text-right",
+            entry.isMe || topThree ? "font-semibold text-ink" : "font-medium text-ink-2",
+          )}
+        >
+          <Num value={entry.totalTokens} suffix="tokens" />
+        </td>
+      </tr>
+    );
+  };
+
   return (
     <div className="overflow-x-auto">
       <table aria-label={t.tableLabel} className="w-full table-fixed text-[13px]">
         <thead className="border-b border-line">
           <tr>
-            <th scope="col" className={cn(leadPad, thBase, "w-20 text-right min-[640px]:w-24")}>
+            <th scope="col" data-col="rank" className={cn(leadPad, thBase, "w-20 text-right min-[640px]:w-24")}>
               <span className="pr-1.5">{t.colRank}</span>
             </th>
-            <th scope="col" className={cn(midPad, thBase, "text-left")}>
+            <th scope="col" data-col="participant" className={cn(midPad, thBase, "text-left")}>
               {supportsProfiles || hasPublicEntries ? t.colParticipant : t.colAlias}
             </th>
-            <th
-              scope="col"
-              className={cn(
-                trailPad,
-                thBase,
-                hasPublicEntries ? "w-[42%] min-[720px]:w-[44%] text-right" : "w-1/2 text-right",
-              )}
-            >
+            <th scope="col" data-col="total" style={{ width: totalWidth }} className={cn(trailPad, thBase, "text-right")}>
               {t.colTokens}
             </th>
           </tr>
         </thead>
-        <tbody>
-          {entries.map((entry, index) => {
-            const topThree = entry.rank >= 1 && entry.rank <= 3;
-            const rowKey = entry.profile ? `${entry.profile.publicId}:${entry.alias}` : entry.alias || String(index);
-            return (
-              <tr
-                key={rowKey}
-                data-rank={entry.rank}
-                data-me={entry.isMe ? "true" : undefined}
-                className={cn(
-                  "border-b border-line/60 last:border-0 transition-colors",
-                  entry.isMe
-                    ? "bg-primary-soft/50 hover:bg-primary-soft/65"
-                    : "hover:bg-surface-2/60",
-                )}
-              >
-                <td
-                  className={cn(
-                    leadPad,
-                    tdBase,
-                    "text-right",
-                    entry.isMe && "shadow-[inset_3px_0_0_var(--primary)]",
-                  )}
-                >
-                  <RankCell rank={entry.rank} isMe={entry.isMe} />
-                </td>
-                <td className={cn(midPad, tdBase)}>
-                  {entry.profile ? (
-                    <PublicProfileIdentity
-                      profile={entry.profile}
-                      isMe={entry.isMe}
-                      emphasized={topThree}
-                      showYouBadge
-                      onOpenGitHub={onOpenGitHub}
-                    />
-                  ) : (
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      {hasPublicEntries && <ProfileAvatar anonymous />}
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <Tip content={entry.alias}>
-                          <span
-                            className={cn(
-                              "min-w-0 truncate",
-                              entry.isMe
-                                ? "font-semibold text-ink"
-                                : topThree
-                                  ? "font-medium text-ink"
-                                  : "text-ink-2",
-                            )}
-                          >
-                            {entry.alias}
-                          </span>
-                        </Tip>
-                        {entry.isMe && (
-                          <Badge tone="primary" className="shrink-0">
-                            {t.youBadge}
-                          </Badge>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </td>
-                <td
-                  className={cn(
-                    trailPad,
-                    tdBase,
-                    "text-right",
-                    entry.isMe || topThree ? "font-semibold text-ink" : "font-medium text-ink-2",
-                  )}
-                >
-                  <div className="flex items-center justify-end gap-4">
-                    <div aria-hidden className="min-w-0 flex-1">
-                      <ShareBar value={entry.totalTokens} max={maximum} className="h-1"
-                        color={entry.isMe ? "var(--primary)" : "color-mix(in oklab, var(--ink-3) 55%, transparent)"} />
-                    </div>
-                    <span className="min-w-20"><Num value={entry.totalTokens} suffix="tokens" /></span>
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
+        <tbody>{entries.map(renderRow)}</tbody>
+        {extraMeRow && (
+          <tfoot data-testid="leaderboard-me-outside-top" className="border-t-2 border-line">
+            {renderRow(extraMeRow, entries.length)}
+          </tfoot>
+        )}
       </table>
     </div>
   );

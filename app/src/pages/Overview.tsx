@@ -655,7 +655,7 @@ function ModelCard({ summary }: { summary: Summary }) {
             </thead>
             <tbody>
               {rows.map((row) => {
-                const tps = tpsNumber(row.outputTps);
+                const tps = tpsNumber(row.decodeTps);
                 return (
                   <tr key={row.key} className="border-t border-line/70 first:border-t-0">
                     <td className="w-full max-w-0 py-[var(--table-cell-y)] pl-[var(--card-px)] pr-1.5 align-middle @[500px]:pr-2.5">

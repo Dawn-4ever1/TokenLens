@@ -2,17 +2,23 @@
 
 ## 本版变化
 
-- 总览趋势图新增平均线，可对比所选时段的用量和成本
-- 登录后可查看同服用户的今日、本周和本月用量榜
-- 自愿参榜，默认匿名。可预览并确认公开身份，随时切回匿名或退榜
-- 邮箱用户可自选昵称和头像，榜单不展示邮箱
+- 常用看板时登录自动续期，连续 30 天不用才过期
+- 登录过期时顶部提示，可一键重新登录
+- 代理或网络异常不再导致退出云端
+- 排行榜新增 9 个工具用量列，可左右滑动
+- 各工具用量默认仅自己可见，可选择分享
+- 生成速度改为从首个输出到完成计算
+- 会话详情新增首段延迟、模型与工具用时
 
 ## What's new
 
-- Compare usage and cost against the average for the selected period in Overview.
-- Sign in to see daily, weekly, and monthly token rankings on your server.
-- Joining is optional and anonymous by default. Preview and confirm a public profile, switch back to anonymous, or leave at any time.
-- Email users can choose a nickname and an optional avatar. The leaderboard never shows email addresses.
+- Sign-in renews while you use the dashboard; expires after 30 idle days
+- A top banner shows when sign-in expires, with one-click re-login
+- Proxy or network errors no longer sign you out of the cloud
+- The leaderboard adds nine per-tool usage columns with horizontal scroll
+- Per-tool usage is private by default; you can choose to share it
+- Generation speed is now measured from first output to completion
+- Session details add first-token latency and model and tool time
 
 ## 下载
 
@@ -25,9 +31,9 @@
 
 ## 自建服务器升级
 
-排行榜需要配套服务端。升级前请先备份数据库。新版服务端会自动将 v14 数据库升级至 v16，已有账号不会自动参榜。仅更新桌面应用也能使用总览平均线。
+请先备份数据库并在副本上验证恢复，再升级服务端，最后更新已连接的桌面应用。服务端会依次将数据库从 v16 升至 v17、v18。原有参榜状态和公开身份不变，工具用量分享默认关闭。旧版服务端不能直接打开 v18 数据库。
 
-The leaderboard requires an updated server. Back up your database before upgrading. The server migrates schema v14 to v16 automatically and leaves existing accounts opted out. The Overview average line also works with older servers.
+Back up the database and test a restore on a copy. Upgrade the server before connected apps. The server migrates v16 to v17 and then v18, keeping leaderboard membership and public profiles unchanged. Per-tool sharing starts off. The previous server cannot open a v18 database.
 
 ## 第一次打开
 

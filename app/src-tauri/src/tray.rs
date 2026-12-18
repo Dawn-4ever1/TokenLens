@@ -363,6 +363,7 @@ fn fetch_today(app: &AppHandle, zone: &mut Option<Tz>) -> Option<(NaiveDate, f64
 
 fn fetch_summary(app: &AppHandle, day: NaiveDate) -> Option<Value> {
     let state = app.state::<AppState>();
+    let revision = state.login_revision();
     let credentials = state.credentials()?;
     let day = day.to_string();
     let query = [("from", &day), ("to", &day)]
@@ -375,7 +376,7 @@ fn fetch_summary(app: &AppHandle, day: NaiveDate) -> Option<Value> {
         Err(error) if !crate::local::is_local(&credentials) && error.kind == "unauthorized" => {
             let app = app.clone();
             drop(tauri::async_runtime::spawn_blocking(move || {
-                let _ = commands::handle_server_unauthorized(&app, credentials);
+                let _ = commands::handle_server_unauthorized(&app, credentials, revision);
             }));
             None
         }
@@ -558,6 +559,7 @@ mod tests {
             form_factor: usage_event::envelope::FormFactor::Laptop,
             cloud_server: crate::account::CLOUD_URL,
             account_email: None,
+            account_expired: false,
             account_provider: None,
             account_display_name: None,
             account_avatar_url: None,

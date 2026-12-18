@@ -1,10 +1,10 @@
 import { sessionDrawerText } from "../i18n/zh-CN/sessionDrawer";
 import { useCallback, useMemo, useState } from "react";
-import { compact, credits, dateTime, duration, exact, percent, shortId, toMs, tokensPerSecond, usd } from "@/lib/format";
+import { compact, credits, dateTime, duration, exact, latency, percent, shortId, toMs, tokensPerSecond, usd } from "@/lib/format";
 import { useData, useDashboard } from "@/lib/data";
 import { clientLabel, TOKEN_PARTS } from "@/lib/labels";
 import { cacheShiftTurns, subagentShares } from "@/lib/sessionInsights";
-import { summarizeSessionSpeed, turnOutputTps, type SessionSpeedSummary } from "@/lib/speed";
+import { summarizeSessionSpeed, turnAvgTtftMs, turnOutputTps, turnToolMs, type SessionSpeedSummary } from "@/lib/speed";
 import type { Palette } from "@/lib/colors";
 import type { SessionDetail, SessionTurn } from "@/lib/types";
 import { Chart, baseOption, type ChartOption } from "./Chart";
@@ -101,7 +101,7 @@ function SessionBody({ detail }: { detail: SessionDetail }) {
           ))}
         </div>
       </section>
-      <SpeedSummary speed={speed} />
+      <SpeedSummary speed={speed} client={s.client} />
       {detail.turns.length > 1 && (
         <section>
           <h3 className="mb-1 text-[13px] font-medium text-ink">{sessionDrawerText().perTurn}</h3>
@@ -183,41 +183,97 @@ function TurnChart({ turns }: { turns: SessionTurn[] }) {
   return <Chart option={option} height={160} label={sessionDrawerText().chartDescription} />;
 }
 
-function SpeedSummary({ speed }: { speed: SessionSpeedSummary }) {
+function SpeedSummary({ speed, client }: { speed: SessionSpeedSummary; client: string }) {
   const text = sessionDrawerText();
-  const reason = speed.unavailableReason ? text.speedUnavailable[speed.unavailableReason] : null;
+  const reason = speed.unavailableReason
+    ? speed.unavailableReason === "unsupported_source"
+      ? text.speedUnavailable.unsupported_source({ source: clientLabel(client) })
+      : text.speedUnavailable[speed.unavailableReason]
+    : null;
+  const tpsText = tokensPerSecond(speed.outputTps);
+  const ttftText = latency(speed.avgTtftMs);
+  const modelText =
+    speed.modelDurationMs !== null
+      ? duration(speed.modelDurationMs)
+      : speed.partialModelDurationMs !== null
+        ? text.partialDuration(duration(speed.partialModelDurationMs))
+        : "—";
+  const toolText = speed.toolDurationMs !== null ? duration(speed.toolDurationMs) : "—";
+  const turnsText = speed.truncated ? "—" : `${speed.validMainTurns}/${speed.totalMainTurns}`;
+
   return (
     <section
       aria-label={text.speedSummary}
       data-testid="session-speed-summary"
-      className="border-y border-line py-2.5"
+      className="border-y border-line py-3"
     >
-      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 text-xs">
-        <span className="inline-flex items-baseline gap-1.5" data-testid="speed-output-tps">
-          <span className="text-ink-3">{text.speedOutputTps}</span>
-          <span className="num text-[13px] font-medium text-ink">{tokensPerSecond(speed.outputTps)}</span>
-        </span>
-        <span className="inline-flex items-baseline gap-1.5" data-testid="speed-median-duration">
-          <span className="text-ink-3">{text.speedMedianDuration}</span>
-          <span className="num text-[13px] font-medium text-ink">{duration(speed.medianDurationMs)}</span>
-        </span>
-        <span className="inline-flex items-baseline gap-1.5" data-testid="speed-countable-turns">
-          <span className="text-ink-3">{text.speedCountableTurns}</span>
-          <span className="num text-[13px] font-medium text-ink">
-            {speed.truncated ? "—" : `${speed.validMainTurns}/${speed.totalMainTurns}`}
-          </span>
-        </span>
+      <div className="flex flex-wrap items-start gap-x-6 gap-y-2.5">
+        <SpeedMetric testId="speed-output-tps" label={text.speedOutputTps} value={tpsText} emphasis />
+        <SpeedMetric testId="speed-avg-ttft" label={text.speedAvgTtft} hint={text.speedAvgTtftHint} value={ttftText} />
+        <SpeedMetric testId="speed-model-duration" label={text.speedModelDuration} hint={text.speedModelDurationHint} value={modelText} />
+        <SpeedMetric testId="speed-tool-duration" label={text.speedToolDuration} hint={text.speedToolDurationHint} value={toolText} />
+        <SpeedMetric testId="speed-countable-turns" label={text.speedCountableTurns} value={turnsText} />
       </div>
       {reason && (
-        <p data-testid="speed-unavailable-reason" className="mt-1.5 text-[11px] leading-4 text-ink-2">
+        <p data-testid="speed-unavailable-reason" className="mt-2 text-[11px] leading-4 text-ink-2">
           {reason}
         </p>
       )}
-      <p data-testid="speed-note" className={cn("text-[11px] leading-4 text-ink-3", reason ? "mt-0.5" : "mt-1.5")}>
+      <p data-testid="speed-note" className={cn("text-[11px] leading-4 text-ink-3", reason ? "mt-0.5" : "mt-2")}>
         {text.speedNote}
       </p>
     </section>
   );
+}
+
+function SpeedMetric({
+  testId,
+  label,
+  hint,
+  value,
+  emphasis = false,
+}: {
+  testId: string;
+  label: string;
+  hint?: string;
+  value: string;
+  emphasis?: boolean;
+}) {
+  const empty = value === "—";
+  return (
+    <div className="min-w-0" data-testid={testId}>
+      <div className="text-[11px] leading-4 text-ink-3">
+        {hint ? (
+          <Tip content={hint}>
+            <span
+              tabIndex={0}
+              className="inline-block cursor-help rounded-sm underline decoration-dotted decoration-current/45 underline-offset-[3px] transition-colors hover:text-ink-2 focus-visible:text-ink"
+            >
+              {label}
+            </span>
+          </Tip>
+        ) : (
+          label
+        )}
+      </div>
+      <div
+        className={cn(
+          "num mt-0.5 whitespace-nowrap text-[13px] leading-5",
+          empty ? "font-medium text-ink-3" : emphasis ? "font-semibold text-ink" : "font-medium text-ink",
+        )}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function formatTurnModelDuration(turn: SessionTurn, text: ReturnType<typeof sessionDrawerText>): string {
+  const positive = typeof turn.durationMs === "number" && Number.isFinite(turn.durationMs) && turn.durationMs > 0;
+  if (turn.durationComplete === false) {
+    return positive ? text.partialDuration(duration(turn.durationMs)) : "—";
+  }
+  return positive ? duration(turn.durationMs) : "—";
 }
 
 function TurnTable({ turns, timeZone, truncated, cacheShifts }: {
@@ -251,6 +307,24 @@ function TurnTable({ turns, timeZone, truncated, cacheShifts }: {
         <tbody className="num">
           {turns.map((turn) => {
             const tps = turnOutputTps(turn, truncated);
+            const ttft = turnAvgTtftMs(turn, truncated);
+            const toolMs = turnToolMs(turn, truncated);
+            const hasTool = toolMs !== null && toolMs > 0;
+            const modelDur = formatTurnModelDuration(turn, text);
+            const tipParts: string[] = [];
+            if (tps !== null && turn.decodeTokens !== undefined && turn.decodeMs !== undefined) {
+              tipParts.push(text.turnTipDecode({ tps: tokensPerSecond(tps), tokens: exact(turn.decodeTokens), duration: latency(turn.decodeMs) }));
+            }
+            if (ttft !== null && turn.ttftSteps !== undefined) {
+              tipParts.push(text.turnTipTtft({ ttft: latency(ttft), steps: turn.ttftSteps }));
+            }
+            if (modelDur !== "—") {
+              tipParts.push(text.turnTipModel(modelDur));
+            }
+            if (hasTool) {
+              tipParts.push(text.turnTipTool(duration(toolMs)));
+            }
+            const timingTip = tipParts.length > 0 ? tipParts.join(" · ") : null;
             return (
               <tr key={turn.index} className="border-t border-line">
                 <td className={cn(td, "text-ink-3")}>{turn.index}</td>
@@ -290,14 +364,21 @@ function TurnTable({ turns, timeZone, truncated, cacheShifts }: {
                   <Num value={turn.cacheWriteTokens} />
                 </td>
                 <td className={cn(td, "whitespace-nowrap text-right")} data-testid="turn-elapsed-tps">
-                  <div className="leading-4 text-ink-2">
-                    {turn.durationComplete === false
-                      ? (turn.durationMs && turn.durationMs > 0 ? text.partialDuration(duration(turn.durationMs)) : "—")
-                      : duration(turn.durationMs)}
-                  </div>
-                  <div className="text-[11px] leading-4 text-ink-3" data-testid="turn-tps">
-                    {tokensPerSecond(tps)}
-                  </div>
+                  <Tip content={timingTip}>
+                    <div tabIndex={timingTip ? 0 : undefined} className={cn("inline-block text-right", timingTip && "cursor-help")}>
+                      <div className={cn("leading-4", modelDur === "—" ? "text-ink-3" : "text-ink-2")} data-testid="turn-duration">
+                        {hasTool ? text.turnModelTime(modelDur) : modelDur}
+                      </div>
+                      {hasTool && (
+                        <div className="text-[11px] leading-4 text-ink-3" data-testid="turn-tool-duration">
+                          {text.turnToolTime(duration(toolMs))}
+                        </div>
+                      )}
+                      <div className={cn("text-[11px] leading-4", tps === null ? "text-ink-3" : "font-medium text-ink-2")} data-testid="turn-tps">
+                        {tokensPerSecond(tps)}
+                      </div>
+                    </div>
+                  </Tip>
                 </td>
               </tr>
             );

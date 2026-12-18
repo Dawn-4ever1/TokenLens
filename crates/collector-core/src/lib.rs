@@ -1,6 +1,7 @@
 //! Read-only local client selection, event mapping, and token aggregation.
 
 pub mod credentials;
+mod dsh;
 pub mod interactive;
 mod mapping;
 mod probe;
@@ -9,6 +10,7 @@ mod qoder_ide;
 pub mod roots;
 pub mod schedule;
 pub mod snapshot;
+mod sqlite_timing;
 pub mod state;
 pub mod sync;
 pub mod titles;
@@ -22,7 +24,7 @@ pub mod worker_cli;
 pub const TOKSCALE_REV: &str = "e9cf1041af784bdaa4e217978f89f2168e731b69";
 /// Changes whenever parsing, mapping, Qoder handling or `event_key` rules
 /// change; a new value makes every event queue for upload once more.
-pub const PARSER_GENERATION: &str = "tokscale-e9cf1041.map-5.qoder-4.titles-3.key-1";
+pub const PARSER_GENERATION: &str = "tokscale-e9cf1041.map-6.qoder-4.titles-3.key-1";
 
 pub use mapping::{
     EventKeySetDigest, MappingError, canonical_json, event_key_set_digest, event_value_digest,
@@ -436,9 +438,22 @@ pub fn scan_with(config: &Config, options: &ScanOptions) -> Result<ScanReport, E
             messages.extend(parsed);
         }
     }
-    titles::enrich_messages(&mut messages, &options.home, options.use_env_roots);
+    let samples = titles::enrich_for_scan(&mut messages, &options.home, options.use_env_roots);
+    let sqlite_timings =
+        sqlite_timing::read_timings(&options.home, options.use_env_roots, &messages);
     let mut events = map_messages_with_salt(&messages, options.project_salt.as_deref())
         .map_err(Error::EventMapping)?;
+    // Mapping preserves input order. Enrichment never emits a new usage row.
+    for (index, sample) in samples {
+        sample.apply(&mut events[index]);
+    }
+    for (index, timing) in sqlite_timings {
+        let event = &mut events[index];
+        event.decode_ms = Some(timing.decode_ms);
+        event.decode_tokens = Some(timing.decode_tokens as u64);
+        event.ttft_ms = Some(timing.ttft_ms);
+        event.tool_ms = timing.tool_ms;
+    }
     let scanned_clients = upstream.len();
     let mut listed = upstream;
     let mut combined = messages;

@@ -48,7 +48,13 @@ async fn join(h: &Harness, session: &str, joined: bool) {
 }
 
 fn event(key: u64, ts: i64, tokens: u64) -> Value {
+    // T106's measured fixture is a timed DSH event. Generic leaderboard
+    // samples belong to "other" and must be safe to relabel as any client.
     let mut event = fixture_events().remove(0);
+    event["client"] = json!("synthetic-client");
+    for name in ["decodeMs", "decodeTokens", "ttftMs", "toolMs"] {
+        event.as_object_mut().unwrap().remove(name);
+    }
     event["eventKey"] = json!(format!("{key:064x}"));
     event["ts"] = json!(ts);
     event["input"] = json!(tokens);
@@ -119,6 +125,11 @@ async fn access_is_account_only_and_the_contract_rejects_extras() {
         r#"{"joined":true,"alias":"name"}"#,
         r#"{"joined":"true"}"#,
         r#"{"joined":false,"joined":true}"#,
+        r#"{"joined":true,"shareTools":null}"#,
+        r#"{"joined":true,"shareTools":1}"#,
+        r#"{"joined":true,"shareTools":"true"}"#,
+        r#"{"joined":true,"toolTokens":{"codex":1}}"#,
+        r#"{"joined":false,"shareTools":true}"#,
         "[true]",
         "{}",
     ] {
@@ -201,13 +212,17 @@ async fn consent_is_idempotent_and_a_space_counts_deduplicated_prejoin_usage() {
     assert_eq!(
         unjoined,
         json!({"period":"today","from":"2027-01-15","to":"2027-01-15","timeZone":"Asia/Shanghai",
-            "joined":false,"alias":null,"participantCount":0,"entries":[],"me":null,"supportsProfiles":true})
+            "joined":false,"alias":null,"participantCount":0,"entries":[],"me":null,
+            "supportsProfiles":true,"supportsToolUsage":true,"shareTools":false})
     );
     join(&h, &owner, true).await;
     let own = board(&h, &owner, TODAY).await;
     let alias = own["alias"].clone();
     assert!(alias.as_str().unwrap().starts_with("TL-"));
-    let row = json!({"rank":1,"alias":alias,"totalTokens":221,"isMe":true});
+    let row = json!({"rank":1,"alias":alias,"totalTokens":221,"isMe":true,
+        "toolTokens":{"claude":0,"codex":0,"antigravity":0,"dsh":0,"zcode":0,
+                      "qoder":0,"opencode":0,"cursor":0,"other":221}});
+    assert_eq!(own["shareTools"], false);
     assert_eq!(own["me"], row);
     assert_eq!(own["entries"], json!([row]));
     join(&h, &owner, true).await;
@@ -286,6 +301,7 @@ async fn ranges_use_local_days_mondays_months_and_dst() {
         assert_eq!(response["to"], "2027-03-16");
         assert_eq!(response["timeZone"], "America/Los_Angeles");
         assert_eq!(response["me"]["totalTokens"], total);
+        assert_eq!(response["me"]["toolTokens"]["other"], total);
     }
 }
 
@@ -346,6 +362,7 @@ async fn ties_keep_the_same_rank_and_the_viewer_sees_self_beyond_the_top_fifty()
     assert_eq!(rows[49]["alias"], "Fixture-49");
     assert_eq!(own_board["me"]["rank"], 53);
     assert_eq!(own_board["me"]["isMe"], true);
+    assert_eq!(own_board["me"]["toolTokens"]["other"], 1);
     let public = board(&h, &observer, TODAY).await;
     assert_eq!(public["entries"].as_array().unwrap(), rows);
     assert_eq!(public["me"], Value::Null);
@@ -415,6 +432,7 @@ async fn out_of_range_usage_does_not_break_other_scores() {
     let results = board(&h, &second, TODAY).await;
     assert_eq!(results["participantCount"], 1);
     assert_eq!(results["me"]["totalTokens"], max_counter);
+    assert_eq!(results["me"]["toolTokens"]["other"], max_counter);
     assert!(board(&h, &first, TODAY).await["me"].is_null());
 }
 
@@ -424,8 +442,12 @@ async fn a_shared_space_cannot_be_published_by_one_account() {
     let first = login(&h, "rank-first@example.com").await;
     let dev = h.add_device_with_session(&first).await;
     upload(&h, &dev, "initial", vec![event(1, START_MS, 7)]).await;
-    join(&h, &first, true).await;
-    assert_eq!(board(&h, &first, TODAY).await["participantCount"], 1);
+    let consent = json!({"joined":true, "profile":null, "shareTools":true});
+    assert_eq!(
+        post_profile(&h, &first, consent.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(board(&h, &first, TODAY).await["shareTools"], true);
     let conn = h.side_db();
     let second = secrets::new_session();
     conn.execute(
@@ -449,7 +471,12 @@ async fn a_shared_space_cannot_be_published_by_one_account() {
         let hidden = board(&h, session, TODAY).await;
         assert_eq!(hidden["participantCount"], 0);
         assert_eq!(hidden["joined"], false);
+        assert_eq!(hidden["shareTools"], false);
         assert!(hidden["alias"].is_null());
+        assert_eq!(
+            post_profile(&h, session, consent.clone()).await.0,
+            StatusCode::FORBIDDEN
+        );
         let (status, _) = h
             .post(PATH, Some(session), br#"{"joined":true}"#.to_vec(), None)
             .await;
@@ -482,6 +509,186 @@ async fn publish(h: &Harness, session: &str, profile: Value) {
     assert_eq!(
         post_profile(h, session, json!({"joined":true,"profile":profile})).await,
         (StatusCode::OK, json!({"joined":true}))
+    );
+}
+
+#[tokio::test]
+async fn tools_are_fixed_deduplicated_buckets_shared_only_by_their_owner() {
+    let h = Harness::start().await;
+    let owner = login(&h, "tool-owner@example.test").await;
+    let viewer = login(&h, "tool-viewer@example.test").await;
+    let a = h.add_device_with_session(&owner).await;
+    let b = h.add_device_with_session(&owner).await;
+    let private = h.add_device_with_session(&viewer).await;
+    let clients = [
+        "claude",
+        "codex",
+        "antigravity",
+        "antigravity-extension",
+        "antigravity-cli",
+        "dsh",
+        "zcode",
+        "qoder",
+        "qoder-intl",
+        "qoder-cn",
+        "qoder-cn-ide",
+        "opencode",
+        "cursor",
+        "private-fixture-client",
+        "openclaw",
+    ];
+    let events: Vec<_> = clients
+        .iter()
+        .enumerate()
+        .map(|(i, client)| {
+            let n = i as u64 + 1;
+            let mut usage = event(n, START_MS, n);
+            usage["client"] = json!(client);
+            if *client == "dsh" {
+                // Decode tokens describe the output; they are not extra usage.
+                usage["input"] = json!(0);
+                usage["output"] = json!(n);
+                usage["decodeMs"] = json!(1000);
+                usage["decodeTokens"] = json!(n);
+            }
+            usage
+        })
+        .collect();
+    upload(&h, &a, "first", events[..9].to_vec()).await;
+    upload(&h, &b, "overlap", events[8..].to_vec()).await;
+    upload(&h, &private, "separate", vec![event(1, START_MS, 999)]).await;
+    join(&h, &viewer, true).await;
+    let consent = json!({"joined":true, "profile":null, "shareTools":true});
+    assert_eq!(post_profile(&h, &owner, consent).await.0, StatusCode::OK);
+    let tools = json!({"claude":1,"codex":2,"antigravity":12,"dsh":6,"zcode":7,
+                       "qoder":38,"opencode":12,"cursor":13,"other":29});
+    for period in ["today", "week", "month"] {
+        let path = format!("{PATH}?period={period}");
+        let own = board(&h, &owner, &path).await;
+        assert_eq!(own["shareTools"], true);
+        assert_eq!(own["me"], own["entries"][1]);
+        assert_eq!(own["me"]["totalTokens"], 120);
+        assert_eq!(own["me"]["toolTokens"], tools);
+        assert!(own["entries"][0].get("toolTokens").is_none());
+        let other = board(&h, &viewer, &path).await;
+        assert_eq!(other["shareTools"], false);
+        assert_eq!(other["me"]["toolTokens"]["other"], 999);
+        assert_eq!(
+            other["entries"][1],
+            json!({
+                "rank":2,"alias":own["alias"],"totalTokens":120,"isMe":false,"toolTokens":tools
+            })
+        );
+        assert!(!other.to_string().contains("private-fixture-client"));
+    }
+}
+
+#[tokio::test]
+async fn sharing_and_profile_changes_commit_together_and_invalidate_stale_edits() {
+    let h = Harness::start().await;
+    let owner = login(&h, "choice-owner@example.test").await;
+    let viewer = login(&h, "choice-viewer@example.test").await;
+    let device = h.add_device_with_session(&owner).await;
+    upload(&h, &device, "initial", vec![event(1, START_MS, 13)]).await;
+    join(&h, &owner, true).await;
+    let initial = board(&h, &owner, TODAY).await;
+    let mut profile = preview(&h, &owner).await;
+    profile["displayName"] = json!("Pine");
+    let confirm = json!({"joined":true, "profile":profile,
+                         "expectedAlias":initial["alias"], "shareTools":true});
+    h.clock.advance_ms(15 * 60 * 1000);
+    assert_eq!(
+        post_profile(&h, &owner, confirm.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(board(&h, &owner, TODAY).await, initial);
+    assert!(
+        board(&h, &viewer, TODAY).await["entries"][0]
+            .get("toolTokens")
+            .is_none()
+    );
+    preview(&h, &owner).await;
+    assert_eq!(
+        post_profile(&h, &owner, confirm.clone()).await.0,
+        StatusCode::OK
+    );
+    let public = board(&h, &owner, TODAY).await;
+    assert_eq!(public["profile"], profile);
+    assert_eq!(public["shareTools"], true);
+    let visible = board(&h, &viewer, TODAY).await;
+    assert_eq!(visible["entries"][0]["profile"], profile);
+    assert_eq!(visible["entries"][0]["toolTokens"]["other"], 13);
+    assert_eq!(
+        post_profile(&h, &viewer, confirm).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+
+    // A join dialog opened before publication must not override either choice.
+    let late_join = json!({"joined":true, "profile":null, "shareTools":false});
+    assert_eq!(
+        post_profile(&h, &owner, late_join).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    join(&h, &owner, true).await;
+    assert_eq!(board(&h, &owner, TODAY).await, public);
+    // A new sign-in provider cannot preview a valid name. The owner can
+    // still withdraw consent without losing the previously published profile.
+    let changed = add_identity(
+        &h,
+        "google",
+        "choice-google",
+        "choice-owner@example.test",
+        "contains@example.test",
+    );
+    assert_eq!(
+        h.get(PREVIEW, Some(&changed)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let revoke = json!({"joined":true, "expectedAlias":public["alias"], "shareTools":false});
+    assert_eq!(post_profile(&h, &changed, revoke).await.0, StatusCode::OK);
+    let hidden = board(&h, &owner, TODAY).await;
+    assert_ne!(hidden["alias"], public["alias"]);
+    assert_eq!(hidden["shareTools"], false);
+    assert_eq!(hidden["me"]["toolTokens"]["other"], 13);
+    let observed = board(&h, &viewer, TODAY).await;
+    assert_eq!(observed["entries"][0]["profile"], profile);
+    assert!(observed["entries"][0].get("toolTokens").is_none());
+    let stale = json!({"joined":true, "profile":null,
+                       "expectedAlias":public["alias"], "shareTools":true});
+    assert_eq!(
+        post_profile(&h, &owner, stale).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert_eq!(board(&h, &owner, TODAY).await, hidden);
+
+    let enable = json!({"joined":true, "expectedAlias":hidden["alias"], "shareTools":true});
+    assert_eq!(post_profile(&h, &changed, enable).await.0, StatusCode::OK);
+    assert_eq!(board(&h, &changed, TODAY).await["profile"], profile);
+    publish(&h, &owner, Value::Null).await; // Legacy edit omits the sharing field.
+    let anonymous = board(&h, &owner, TODAY).await;
+    assert_eq!(anonymous["shareTools"], true);
+    let observed = board(&h, &viewer, TODAY).await;
+    assert!(observed["entries"][0].get("profile").is_none());
+    assert_eq!(observed["entries"][0]["toolTokens"]["other"], 13);
+    let stale = json!({"joined":true,"profile":null,
+                       "expectedAlias":anonymous["alias"],"shareTools":true});
+    join(&h, &owner, false).await;
+    assert_eq!(
+        post_profile(&h, &owner, stale.clone()).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert_eq!(board(&h, &owner, TODAY).await["shareTools"], false);
+    assert_eq!(board(&h, &viewer, TODAY).await["entries"], json!([]));
+    join(&h, &owner, true).await;
+    assert_eq!(
+        post_profile(&h, &owner, stale).await.0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert_eq!(board(&h, &owner, TODAY).await["shareTools"], false);
+    assert!(
+        board(&h, &viewer, TODAY).await["entries"][0]
+            .get("toolTokens")
+            .is_none()
     );
 }
 

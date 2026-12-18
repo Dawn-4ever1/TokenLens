@@ -51,6 +51,14 @@ with an automatic pre-migration backup while preserving all devices,
 credentials, accounts, and usage history. Test restoration before replacing the
 running server.
 
+### Upgrading to 0.5.57
+
+Back up v16 and test restoration in isolation before upgrading the server,
+then update connected apps. Schema v17 adds generation timing; v18 preserves
+leaderboard membership and public identities and defaults per-tool sharing
+to off. The previous server cannot open v18. For rollback, preserve any new
+writes and test the matching v16 backup with the old image before switching.
+
 ## 1. Build and start
 
 ```sh

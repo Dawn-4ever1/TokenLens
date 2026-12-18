@@ -5,7 +5,7 @@ import { errorMessage } from "@/lib/api";
 import { DataProvider } from "@/lib/data";
 import { NavProvider } from "@/lib/nav";
 import { useStatus } from "@/lib/status";
-import { Pairing } from "@/pages/Pairing";
+import { ConnectServerProvider, Pairing } from "@/pages/Pairing";
 
 export function App() {
   useLocale();
@@ -17,10 +17,12 @@ export function App() {
   if (!status.paired) return <Pairing />;
   const sourceKey = `${status.mode}:${status.mode === "server" ? status.server ?? "" : ""}:${status.deviceId ?? ""}`;
   return (
-    <DataProvider key={sourceKey} enabled sourceKey={sourceKey}>
-      <NavProvider>
-        <Shell />
-      </NavProvider>
-    </DataProvider>
+    <ConnectServerProvider>
+      <DataProvider key={sourceKey} enabled sourceKey={sourceKey}>
+        <NavProvider>
+          <Shell />
+        </NavProvider>
+      </DataProvider>
+    </ConnectServerProvider>
   );
 }

@@ -1,7 +1,7 @@
 [
   {
     "eventKey": "0000000000000000000000000000000000000000000000000000000000000001",
-    "client": "synthetic-client",
+    "client": "dsh",
     "sessionId": "synthetic-session-measured",
     "modelId": "synthetic-model",
     "providerId": "synthetic-provider",
@@ -17,7 +17,11 @@
     "precision": "measured",
     "messageCount": 1,
     "isTurnStart": true,
-    "durationMs": 1250
+    "durationMs": 1250,
+    "decodeMs": 1000,
+    "decodeTokens": 24,
+    "ttftMs": 250,
+    "toolMs": 3200
   },
   {
     "eventKey": "0000000000000000000000000000000000000000000000000000000000000002",

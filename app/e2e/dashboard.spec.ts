@@ -4,12 +4,12 @@ import { freezeClock } from "./clock";
 
 type View = "overview" | "trends" | "sessions" | "quota" | "leaderboard" | "pet" | "devices" | "cloud" | "settings";
 
-const VIEWS: { key: View; label: string }[] = [
+const VIEWS: { key: View; label: string; title?: string }[] = [
   { key: "overview", label: "总览" },
   { key: "trends", label: "趋势" },
   { key: "sessions", label: "会话" },
   { key: "quota", label: "额度" },
-  { key: "leaderboard", label: "排行榜" },
+  { key: "leaderboard", label: "排行", title: "排行榜" },
   { key: "pet", label: "宠物" },
   { key: "devices", label: "设备" },
   { key: "cloud", label: "云端" },
@@ -97,7 +97,7 @@ for (const width of WIDTHS) {
     test(`${view.label} @${width}: no horizontal scroll, no console errors`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
       const errors = await open(page, { view: view.key });
-      await settle(page, view.label);
+      await settle(page, view.title ?? view.label);
       if (width >= 1100) await expect(page.getByText("TokenLens", { exact: true })).toBeVisible();
       expect(await overflow(page)).toEqual({ document: false, main: false, offenders: [] });
       expect(errors).toEqual([]);
@@ -112,7 +112,7 @@ test("sidebar buttons are reachable by name when labels are collapsed", async ({
   const nav = page.getByRole("navigation", { name: "主导航" });
   for (const view of VIEWS) {
     await nav.getByRole("button", { name: view.label, exact: true }).click();
-    await settle(page, view.label);
+    await settle(page, view.title ?? view.label);
     await expect(nav.getByRole("button", { name: view.label, exact: true })).toHaveAttribute("aria-current", "page");
   }
   expect(errors).toEqual([]);
@@ -143,7 +143,7 @@ test("the Windows sidebar aligns the brand with the page title and keeps navigat
     const brand = document.querySelector<HTMLElement>("[data-sidebar-brand]");
     const title = document.querySelector<HTMLElement>("header h1");
     const nav = document.querySelector<HTMLElement>('nav[aria-label="主导航"]');
-    const buttons = ["总览", "趋势", "会话", "额度", "排行榜", "宠物", "设备", "云端"].map((label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`));
+    const buttons = ["总览", "趋势", "会话", "额度", "排行", "宠物", "设备", "云端"].map((label) => document.querySelector<HTMLElement>(`nav button[aria-label="${label}"]`));
     if (!image || !settings || !brand || !title || !nav || buttons.some((button) => !button)) throw new Error("Sidebar layout pieces are missing");
     const box = (element: HTMLElement) => {
       const rect = element.getBoundingClientRect();
@@ -634,7 +634,8 @@ test("a Qoder session keeps credits without a precision badge", async ({ page })
   await expect(drawer.getByText(/^(估算|含估算|未核查)$/)).toHaveCount(0);
   await expect(drawer.getByText(/Qoder credits/)).toBeVisible();
   await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
-  await expect(drawer.getByTestId("speed-median-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("—");
   await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("没有实测的输出量");
   for (const cell of await drawer.getByTestId("turn-tps").all()) {
     await expect(cell).toHaveText("—");
@@ -656,12 +657,12 @@ test("a month filter can split session usage but keeps whole main-session TPS", 
   await expect(drawer.getByTestId("speed-output-tps")).toContainText(`${tps} tok/s`);
 });
 
-test("session drawer shows main-session speed summary, per-turn TPS, and safe fallbacks", async ({ page }) => {
+test("session drawer shows main-session decode speed summary, per-turn TPS, and safe fallbacks", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 900 });
   const errors = await open(page, { view: "sessions" });
   await settle(page, "会话");
-  const measuredRow = page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first();
-  await measuredRow.click();
+  const dshRow = page.locator("tbody tr").filter({ hasText: "dsh 示例会话" }).first();
+  await dshRow.click();
   const drawer = page.getByRole("dialog");
   await expect(drawer).toBeVisible();
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
@@ -669,23 +670,52 @@ test("session drawer shows main-session speed summary, per-turn TPS, and safe fa
   const summary = drawer.getByTestId("session-speed-summary");
   await expect(summary).toBeVisible();
   await expect(summary.getByTestId("speed-output-tps")).toContainText(/tok\/s$/);
-  await expect(summary.getByTestId("speed-median-duration")).not.toContainText("—");
+  await expect(summary.getByTestId("speed-avg-ttft")).not.toContainText("—");
+  await expect(summary.getByTestId("speed-model-duration")).not.toContainText("—");
   await expect(summary.getByTestId("speed-countable-turns")).toContainText(/[1-9]\d*\/[1-9]\d*/);
-  await expect(summary.getByTestId("speed-note")).toContainText("工具调用和等待");
+  await expect(summary.getByTestId("speed-note")).toContainText("首段等待和工具执行不计入速度");
   await expect(drawer.locator("th").filter({ hasText: "耗时 / TPS" })).toBeVisible();
   await expect(drawer.getByTestId("turn-tps").first()).toContainText(/tok\/s$/);
   await page.keyboard.press("Escape");
 
-  // Legacy servers without durationComplete never guess speed from timestamps.
+  // Unsupported sources (Claude Code / Codex) show — with a short explanation and never guess speed.
+  const unsupportedRow = page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first();
+  await expect(unsupportedRow.getByTestId("session-output-tps")).toHaveText("—");
+  await unsupportedRow.click();
+  await expect(drawer.locator(".skeleton")).toHaveCount(0);
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("暂未提供可靠首段与生成计时");
+  await expect(drawer.getByTestId("turn-tps").first()).toHaveText("—");
+  await page.keyboard.press("Escape");
+
+  // Legacy servers without decode fields (even if legacy outputTps is present) show — and explain why.
   await page.evaluate(() => sessionStorage.clear());
   await open(page, { view: "sessions", query: "?session-speed=legacy" });
   await settle(page, "会话");
-  await expect(measuredRow.getByTestId("session-output-tps")).toHaveText("—");
-  await measuredRow.click();
+  await expect(dshRow.getByTestId("session-output-tps")).toHaveText("—");
+  await dshRow.click();
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
   await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
-  await expect(drawer.getByTestId("speed-median-duration")).toContainText("—");
-  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("每轮耗时是否完整");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-model-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("旧版服务端");
+  await expect(drawer.getByTestId("turn-tps").first()).toHaveText("—");
+  await page.keyboard.press("Escape");
+
+  // DSH sessions missing reliable first-token timing omit speed while preserving model/tool time.
+  await page.evaluate(() => sessionStorage.clear());
+  await open(page, { view: "sessions", query: "?session-speed=no-ttft" });
+  await settle(page, "会话");
+  await expect(dshRow.getByTestId("session-output-tps")).toHaveText("—");
+  await dshRow.click();
+  await expect(drawer.locator(".skeleton")).toHaveCount(0);
+  await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-model-duration")).not.toContainText("—");
+  await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("缺少可靠首段或生成计时");
   await expect(drawer.getByTestId("turn-tps").first()).toHaveText("—");
   await page.keyboard.press("Escape");
 
@@ -693,10 +723,13 @@ test("session drawer shows main-session speed summary, per-turn TPS, and safe fa
   await page.evaluate(() => sessionStorage.clear());
   await open(page, { view: "sessions", query: "?session-speed=truncated" });
   await settle(page, "会话");
-  await expect(measuredRow.getByTestId("session-output-tps")).toHaveText("—");
-  await measuredRow.click();
+  await expect(dshRow.getByTestId("session-output-tps")).toHaveText("—");
+  await dshRow.click();
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
   await expect(drawer.getByTestId("speed-output-tps")).toContainText("—");
+  await expect(drawer.getByTestId("speed-avg-ttft")).toContainText("—");
+  await expect(drawer.getByTestId("speed-model-duration")).toContainText("—");
+  await expect(drawer.getByTestId("speed-tool-duration")).toContainText("—");
   await expect(drawer.getByTestId("speed-countable-turns")).toContainText("—");
   await expect(drawer.getByTestId("speed-unavailable-reason")).toContainText("已截断");
   await expect(drawer.getByTestId("turn-tps").first()).toHaveText("—");
@@ -707,7 +740,7 @@ test("session drawer shows main-session speed summary, per-turn TPS, and safe fa
   await page.setViewportSize({ width: 420, height: 900 });
   await open(page, { view: "sessions" });
   await settle(page, "会话");
-  await page.locator("tbody tr").filter({ hasText: /claude 示例会话|codex 示例会话/ }).first().click();
+  await page.locator("tbody tr").filter({ hasText: "dsh 示例会话" }).first().click();
   await expect(drawer.locator(".skeleton")).toHaveCount(0);
   const summaryOverflow = await drawer.getByTestId("session-speed-summary").evaluate((el) => el.scrollWidth - el.clientWidth);
   expect(summaryOverflow).toBeLessThanOrEqual(1);
@@ -745,7 +778,7 @@ test("signing in never leaves the code or a session in web storage or the URL", 
   await settle(page, "云端");
   for (const view of VIEWS) {
     await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: view.label, exact: true }).click();
-    await settle(page, view.label);
+    await settle(page, view.title ?? view.label);
   }
   const stored = await page.evaluate(() => {
     const dump = (storage: Storage) => Object.fromEntries(Object.keys(storage).map((key) => [key, storage.getItem(key) ?? ""]));

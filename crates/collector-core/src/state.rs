@@ -50,6 +50,7 @@ pub mod meta {
     pub const LAST_UPLOAD_AT: &str = "last_upload_at";
     pub const LAST_HEARTBEAT_AT: &str = "last_heartbeat_at";
     pub const SERVER_STORE_ID: &str = "server_store_id";
+    pub const LEGACY_DECODE: &str = "legacy_decode";
     pub const PROJECT_SALT: &str = "project_salt";
 }
 
@@ -312,7 +313,7 @@ impl State {
             tx.execute_batch(
                 "DELETE FROM known; DELETE FROM outbox;
                 DELETE FROM meta WHERE key IN ('full_scan_generation', 'rejected_total', 'project_salt',
-                     'upload_state', 'last_upload_at', 'last_heartbeat_at', 'server_store_id');",
+                     'upload_state', 'last_upload_at', 'last_heartbeat_at', 'server_store_id', 'legacy_decode');",
             )?;
         } else if generation_changed {
             tx.execute_batch(
@@ -514,6 +515,19 @@ impl State {
         )?;
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// This destination now accepts measurements. Invalidate only DSH hashes
+    /// so the ordinary full scan replays them with timing; retain queued data.
+    pub(crate) fn resume_decode(&mut self) -> Result<(), StateError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM known WHERE client = 'dsh'", [])?;
+        tx.execute(
+            "DELETE FROM meta WHERE key IN (?1, ?2)",
+            params![meta::LEGACY_DECODE, meta::FULL_SCAN_GENERATION],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn backfill_complete(&self, generation: &str) -> Result<bool, StateError> {

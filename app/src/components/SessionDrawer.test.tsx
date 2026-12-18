@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "../i18n/locale";
 import { cacheShiftTurns } from "@/lib/sessionInsights";
-import type { SessionDetail, SessionTurn } from "@/lib/types";
+import type { SessionDetail, SessionSummary, SessionTurn } from "@/lib/types";
 import { SettingsProvider } from "@/lib/settings";
 import { TipProvider } from "./ui";
 import { SessionDrawer } from "./SessionDrawer";
@@ -28,13 +28,23 @@ function makeTurn(overrides: Partial<SessionTurn> = {}): SessionTurn {
   const cacheWriteTokens = overrides.cacheWriteTokens ?? 0;
   const reasoningTokens = overrides.reasoningTokens ?? 0;
   const totalTokens = overrides.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
+  const decodeTokens = "decodeTokens" in overrides ? overrides.decodeTokens : outputTokens;
+  const decodeMs = "decodeMs" in overrides ? overrides.decodeMs : 10_000;
+  const ttftMs = "ttftMs" in overrides ? overrides.ttftMs : 1_000;
+  const ttftSteps = "ttftSteps" in overrides ? overrides.ttftSteps : 1;
+  const durationMs = "durationMs" in overrides ? overrides.durationMs : 11_000;
+  const durationComplete = "durationComplete" in overrides ? overrides.durationComplete : true;
   return {
     index: 1,
     startedAt: "2026-12-10T10:00:00Z",
     endedAt: "2026-12-10T10:00:10Z",
-    durationMs: 10_000,
-    durationComplete: true,
-    models: ["claude-sonnet-4-5-20250929"],
+    durationMs,
+    durationComplete,
+    decodeMs,
+    decodeTokens,
+    ttftMs,
+    ttftSteps,
+    models: ["deepseek-v3.2"],
     isSubagent: false,
     totalTokens,
     inputTokens,
@@ -52,7 +62,11 @@ function makeTurn(overrides: Partial<SessionTurn> = {}): SessionTurn {
   };
 }
 
-function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
+function makeDetail(
+  turns: SessionTurn[],
+  truncated = false,
+  sessionOverrides: Partial<SessionSummary> = {},
+): SessionDetail {
   return {
     session: {
       sessionKey: "sess-key-drawer",
@@ -60,8 +74,8 @@ function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
       title: "Drawer speed fixture",
       deviceId: "dev-1",
       deviceName: "MacBook Pro",
-      client: "claude",
-      models: ["claude-sonnet-4-5-20250929"],
+      client: "dsh",
+      models: ["deepseek-v3.2"],
       startedAt: "2026-12-10T10:00:00Z",
       lastUsedAt: "2026-12-10T10:20:00Z",
       turnCount: turns.filter((t) => !t.isSubagent).length,
@@ -78,6 +92,7 @@ function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
       messageCount: turns.length,
       cacheHitRate: 0.875,
       precision: "measured",
+      ...sessionOverrides,
     },
     turns,
     subagents: [],
@@ -203,79 +218,129 @@ describe("cache-shift comparisons", () => {
   });
 });
 
-describe("SessionDrawer speed summary and per-turn TPS", () => {
-  it("renders weighted summary, median duration, n/N, explanation, zero-output row, and subagent row excluded from summary", () => {
+describe("SessionDrawer decode speed summary and per-turn timing", () => {
+  it("renders weighted decode TPS, step-weighted avg TTFT, separated model/tool durations, partial marker, zero-output row, and excludes subagents", () => {
     const detail = makeDetail([
-      // Main 1: 100 tok / 1s = 100 tok/s
-      makeTurn({ index: 1, outputTokens: 100, durationMs: 1_000 }),
-      // Main 2: 0 tok / 4s = 0 tok/s (still counted!)
-      makeTurn({ index: 2, outputTokens: 0, durationMs: 4_000 }),
-      // Main 3: 400 tok / 15s = 26.7 tok/s
-      makeTurn({ index: 3, outputTokens: 400, durationMs: 15_000 }),
-      // Main 4: incomplete duration -> row TPS is —, not in n
-      makeTurn({ index: 4, outputTokens: 500, durationMs: 5_000, durationComplete: false }),
-      // Subagent: 1000 tok / 2s = 500 tok/s in row, excluded from summary
-      makeTurn({ index: 5, isSubagent: true, subagentSessionId: "sub-a", outputTokens: 1_000, durationMs: 2_000 }),
+      // Main 1: 100 tok / 1s = 100 tok/s, TTFT 1200ms (2 steps), model 3s, tool 2s
+      makeTurn({ index: 1, decodeTokens: 100, decodeMs: 1_000, ttftMs: 1_200, ttftSteps: 2, durationMs: 3_000, durationComplete: true, toolMs: 2_000 }),
+      // Main 2: measured 0 output / 4s = 0 tok/s (counted!), TTFT 600ms (1 step), model 5s, no tool
+      makeTurn({ index: 2, outputTokens: 0, decodeTokens: 0, decodeMs: 4_000, ttftMs: 600, ttftSteps: 1, durationMs: 5_000, durationComplete: true, toolMs: undefined }),
+      // Main 3: partial model duration (durationComplete: false) with valid paired decode sample (400 / 15s = 26.7 tok/s)
+      makeTurn({ index: 3, outputTokens: 900, decodeTokens: 400, decodeMs: 15_000, ttftMs: 1_800, ttftSteps: 1, durationMs: 17_000, durationComplete: false, toolMs: 3_000 }),
+      // Main 4: missing decode timing -> row TPS is —, not in n
+      makeTurn({ index: 4, outputTokens: 500, decodeTokens: undefined, decodeMs: undefined, ttftMs: undefined, ttftSteps: undefined, durationMs: 5_000, durationComplete: true }),
+      // Subagent: 1000 tok / 2s = 500 tok/s in row, excluded from main summary
+      makeTurn({ index: 5, isSubagent: true, subagentSessionId: "sub-a", decodeTokens: 1_000, decodeMs: 2_000, ttftMs: 9_000, ttftSteps: 1, durationMs: 11_000, toolMs: 30_000 }),
     ]);
 
     renderDrawer(detail);
 
-    // Weighted main output TPS = (100 + 0 + 400) * 1000 / (1000 + 4000 + 15000) = 25.0 tok/s
+    // Weighted main decode TPS = (100 + 0 + 400) * 1000 / (1000 + 4000 + 15000) = 25.0 tok/s
     expect(screen.getByTestId("speed-output-tps").textContent).toContain("25.0 tok/s");
-    // Median of [1000, 4000, 15000] = 4000 ms -> 4 秒
-    expect(screen.getByTestId("speed-median-duration").textContent).toContain("4 秒");
+    // Weighted avg TTFT = (1200 + 600 + 1800) / (2 + 1 + 1) = 900 ms -> 900 毫秒
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("900 毫秒");
+    // Model duration is partial because Turn 3 has durationComplete: false -> 30 秒（部分）
+    expect(screen.getByTestId("speed-model-duration").textContent).toContain("30 秒（部分）");
+    // Tool duration = 2s + 3s = 5s (excluding subagent 30s)
+    expect(screen.getByTestId("speed-tool-duration").textContent).toContain("5 秒");
     expect(screen.getByTestId("speed-countable-turns").textContent).toContain("3/4");
     expect(screen.queryByTestId("speed-unavailable-reason")).toBeNull();
-    expect(screen.getByTestId("speed-note").textContent).toMatch(/每秒输出 token/);
+    expect(screen.getByTestId("speed-note").textContent).toMatch(/首段等待和工具执行不计入速度/);
 
-    expect(screen.getAllByTestId("turn-elapsed-tps")[3]?.textContent).toContain("5 秒（部分）");
+    const elapsedCells = screen.getAllByTestId("turn-elapsed-tps");
+    expect(elapsedCells[0]?.textContent).toContain("模型 3 秒");
+    expect(elapsedCells[0]?.textContent).toContain("工具 2 秒");
+    expect(elapsedCells[2]?.textContent).toContain("模型 17 秒（部分）");
+    expect(elapsedCells[2]?.textContent).toContain("工具 3 秒");
     const rowTps = screen.getAllByTestId("turn-tps").map((el) => el.textContent);
     expect(rowTps).toEqual(["100 tok/s", "0 tok/s", "26.7 tok/s", "—", "500 tok/s"]);
   });
 
   it("summarizes all detail.turns even before expanding beyond the initial 300-turn slice", () => {
     const first300 = Array.from({ length: 300 }, (_, i) =>
-      makeTurn({ index: i + 1, outputTokens: 100, durationMs: 10_000 }),
+      makeTurn({ index: i + 1, decodeTokens: 100, decodeMs: 10_000, ttftMs: 600, ttftSteps: 1, durationMs: 10_600, toolMs: 1_000 }),
     );
     const tail310 = Array.from({ length: 310 }, (_, i) =>
-      makeTurn({ index: 301 + i, outputTokens: 1_000, durationMs: 20_000 }),
+      makeTurn({ index: 301 + i, decodeTokens: 1_000, decodeMs: 20_000, ttftMs: 1_800, ttftSteps: 2, durationMs: 21_800, toolMs: 2_000 }),
     );
     renderDrawer(makeDetail([...first300, ...tail310]));
 
     // Only 300 rows rendered initially, yet summary covers all 610 turns
     expect(screen.getAllByTestId("turn-tps")).toHaveLength(300);
-    // Weighted = (300*100 + 310*1000)*1000 / (300*10000 + 310*20000) = 340_000_000 / 9_200_000 = 36.956... -> 37.0 tok/s
+    // Weighted = (300*100 + 310*1000)*1000 / (300*10000 + 310*20000) = 36.956... -> 37.0 tok/s
     expect(screen.getByTestId("speed-output-tps").textContent).toContain("37.0 tok/s");
-    expect(screen.getByTestId("speed-median-duration").textContent).toContain("20 秒");
+    // Avg TTFT = (300*600 + 310*1800) / (300 + 620) = 738000 / 920 = 802.17ms -> 802 毫秒
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("802 毫秒");
     expect(screen.getByTestId("speed-countable-turns").textContent).toContain("610/610");
   });
 
-  it("omits speed and shows clear explanations for truncated, legacy, and estimated sessions in zh-CN and en", () => {
-    const truncated = makeDetail([makeTurn({ outputTokens: 500, durationMs: 5_000 })], true);
+  it("omits speed and shows clear short explanations for truncated, estimated, unsupported, missing-TTFT, and legacy sessions in zh-CN and en", () => {
+    const truncated = makeDetail([makeTurn({ decodeTokens: 500, decodeMs: 5_000, toolMs: 2_000 })], true);
     renderDrawer(truncated);
     expect(screen.getByTestId("speed-output-tps").textContent).toContain("—");
-    expect(screen.getByTestId("speed-median-duration").textContent).toContain("—");
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("—");
+    expect(screen.getByTestId("speed-model-duration").textContent).toContain("—");
+    expect(screen.getByTestId("speed-tool-duration").textContent).toContain("—");
     expect(screen.getByTestId("speed-countable-turns").textContent).toContain("—");
     expect(screen.getByTestId("speed-unavailable-reason").textContent).toMatch(/已截断/);
     expect(screen.getAllByTestId("turn-tps").map((el) => el.textContent)).toEqual(["—"]);
 
     cleanup();
-    const estimated = makeDetail([makeTurn({ precision: "estimated", durationComplete: true, durationMs: 5_000, outputTokens: 500 })]);
+    const estimated = makeDetail([
+      makeTurn({ precision: "estimated", decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
+    ], false, { client: "qoder-intl" });
     renderDrawer(estimated);
     expect(screen.getByTestId("speed-output-tps").textContent).toContain("—");
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("—");
+    expect(screen.getByTestId("speed-tool-duration").textContent).toContain("—");
     expect(screen.getByTestId("speed-countable-turns").textContent).toContain("0/1");
     expect(screen.getByTestId("speed-unavailable-reason").textContent).toMatch(/没有实测的输出量/);
     expect(screen.getAllByTestId("turn-tps").map((el) => el.textContent)).toEqual(["—"]);
 
     cleanup();
-    setLocale("en");
-    const legacy = makeDetail([makeTurn({ durationComplete: undefined, durationMs: 5_000, outputTokens: 500 })]);
-    renderDrawer(legacy);
-    expect(screen.getByTestId("speed-output-tps").textContent).toContain("Main output TPS");
+    const codexUnsupported = makeDetail([
+      makeTurn({ durationComplete: true, durationMs: 8_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined, toolMs: undefined }),
+    ], false, { client: "codex" });
+    renderDrawer(codexUnsupported);
     expect(screen.getByTestId("speed-output-tps").textContent).toContain("—");
-    expect(screen.getByTestId("speed-countable-turns").textContent).toContain("0/1");
-    expect(screen.getByTestId("speed-unavailable-reason").textContent).toMatch(/does not report complete turn durations/);
-    expect(screen.getByTestId("speed-note").textContent).toMatch(/tools and waiting/);
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("—");
+    expect(screen.getByTestId("speed-tool-duration").textContent).toContain("—");
+    expect(screen.getByTestId("speed-model-duration").textContent).toContain("8 秒");
+    expect(screen.getByTestId("speed-unavailable-reason").textContent).toContain("Codex");
     expect(screen.getAllByTestId("turn-tps").map((el) => el.textContent)).toEqual(["—"]);
+
+    cleanup();
+    const noTtftDsh = makeDetail([
+      makeTurn({ durationComplete: true, durationMs: 9_000, toolMs: 3_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
+    ], false, { client: "dsh" });
+    renderDrawer(noTtftDsh);
+    expect(screen.getByTestId("speed-output-tps").textContent).toContain("—");
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("—");
+    expect(screen.getByTestId("speed-model-duration").textContent).toContain("9 秒");
+    expect(screen.getByTestId("speed-tool-duration").textContent).toContain("3 秒");
+    expect(screen.getByTestId("speed-unavailable-reason").textContent).toMatch(/缺少可靠首段或生成计时/);
+
+    cleanup();
+    setLocale("en");
+    const legacy = makeDetail([
+      makeTurn({ durationComplete: undefined, durationMs: 5_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined, toolMs: undefined }),
+    ], false, { client: "dsh", outputTps: 80 });
+    renderDrawer(legacy);
+    expect(screen.getByTestId("speed-output-tps").textContent).toContain("Decode TPS");
+    expect(screen.getByTestId("speed-output-tps").textContent).toContain("—");
+    expect(screen.getByTestId("speed-avg-ttft").textContent).toContain("—");
+    expect(screen.getByTestId("speed-model-duration").textContent).toContain("—");
+    expect(screen.getByTestId("speed-tool-duration").textContent).toContain("—");
+    expect(screen.getByTestId("speed-countable-turns").textContent).toContain("0/1");
+    expect(screen.getByTestId("speed-unavailable-reason").textContent).toMatch(/Older server does not report/);
+    expect(screen.getByTestId("speed-note").textContent).toMatch(/excludes first-token wait and tool execution/);
+    expect(screen.getAllByTestId("turn-tps").map((el) => el.textContent)).toEqual(["—"]);
+
+    cleanup();
+    const claudeEn = makeDetail([
+      makeTurn({ durationComplete: true, durationMs: 5_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined, toolMs: undefined }),
+    ], false, { client: "claude" });
+    renderDrawer(claudeEn);
+    expect(screen.getByTestId("speed-unavailable-reason").textContent).toContain("Claude Code does not report reliable first-token and decode timing");
   });
 });

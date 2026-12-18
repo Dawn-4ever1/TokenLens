@@ -7,12 +7,12 @@ import { usePersistent } from "./store";
 
 export type Page = "overview" | "trends" | "sessions" | "quota" | "leaderboard" | "pet" | "devices" | "cloud" | "settings";
 
-export const PAGES: { key: Page; label: string }[] = [
+export const PAGES: { key: Page; label: string; title?: string }[] = [
   { key: "overview", get label() { return navText().overview; } },
   { key: "trends", get label() { return navText().trends; } },
   { key: "sessions", get label() { return navText().sessions; } },
   { key: "quota", get label() { return navText().quota; } },
-  { key: "leaderboard", get label() { return navText().leaderboard; } },
+  { key: "leaderboard", get label() { return navText().leaderboard; }, get title() { return navText().leaderboardTitle; } },
   { key: "pet", get label() { return navText().pet; } },
   { key: "devices", get label() { return navText().devices; } },
   { key: "cloud", get label() { return navText().cloud; } },

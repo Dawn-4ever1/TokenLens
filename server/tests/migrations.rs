@@ -231,7 +231,7 @@ fn v16_keeps_v15_anonymous_consent_and_saves_the_old_database() {
         .unwrap();
     drop(v15);
 
-    let v16 = db::open(&path).unwrap();
+    let v16 = db::open_with(&path, &MIGRATIONS[..16]).unwrap();
     assert_eq!(db::schema_version(&v16.conn).unwrap(), 16);
     let backup = v16.backup.unwrap();
     assert_eq!(version_of(&backup), 15);
@@ -255,4 +255,87 @@ fn v16_keeps_v15_anonymous_consent_and_saves_the_old_database() {
             .unwrap();
         assert_eq!(count, 0, "{table}");
     }
+}
+
+#[test]
+fn v18_upgrades_v16_through_decode_timing_and_keeps_existing_members_private_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.sqlite");
+    let v16 = db::open_with(&path, &MIGRATIONS[..16]).unwrap();
+    let tenant = db::create_tenant(&v16.conn, "second", "Second", 1).unwrap();
+    v16.conn
+        .execute(
+            "INSERT INTO accounts (id, email, tenant_id, created_at)
+         VALUES ('a', 'a@example.test', 'tenant_personal', 1), ('b', 'b@example.test', ?1, 1)",
+            [tenant],
+        )
+        .unwrap();
+    v16.conn.execute_batch(
+        "INSERT INTO leaderboard_memberships (account_id, alias) VALUES ('a', 'TL-A'), ('b', 'TL-B');
+         INSERT INTO account_sessions (token_hash, account_id, tenant_id, created_at, expires_at)
+            SELECT 'fixture-' || id, id, tenant_id, 1, 1000 FROM accounts;
+         INSERT INTO leaderboard_public_ids VALUES ('b', 'TLID-A1B2C3D4E5F6');
+         INSERT INTO leaderboard_profiles (account_id, provider, display_name)
+            VALUES ('b', 'custom', 'Pine');",
+    ).unwrap();
+    drop(v16);
+
+    let upgraded = db::open_with(&path, &MIGRATIONS[..18]).unwrap();
+    assert_eq!(db::schema_version(&upgraded.conn).unwrap(), 18);
+    let backup = upgraded.backup.unwrap();
+    assert_eq!(version_of(&backup), 16);
+    for conn in [&rusqlite::Connection::open(backup).unwrap(), &upgraded.conn] {
+        let sessions: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM account_sessions WHERE revoked_at IS NULL
+                 AND expires_at = 1000 AND token_hash = 'fixture-' || account_id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sessions, 2);
+    }
+    upgraded
+        .conn
+        .prepare("SELECT decode_ms, decode_tokens, ttft_ms, tool_ms FROM usage_events")
+        .expect("v17 decode timing must precede v18 tool sharing");
+    let public_id: String = upgraded
+        .conn
+        .query_row(
+            "SELECT public_id FROM leaderboard_public_ids WHERE account_id = 'b'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(public_id, "TLID-A1B2C3D4E5F6");
+    let rows = upgraded
+        .conn
+        .prepare(
+            "SELECT m.alias, m.share_tools, p.display_name FROM leaderboard_memberships m
+         LEFT JOIN leaderboard_profiles p USING (account_id) ORDER BY m.alias",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("TL-A".into(), 0, None),
+            ("TL-B".into(), 0, Some("Pine".into()))
+        ]
+    );
+    assert!(
+        upgraded
+            .conn
+            .execute("UPDATE leaderboard_memberships SET share_tools = 2", [])
+            .is_err()
+    );
 }

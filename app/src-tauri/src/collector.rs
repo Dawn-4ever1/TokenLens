@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -15,7 +15,7 @@ use collector_core::schedule::Timing;
 use collector_core::snapshot::{ScannedEvent, Scope, Snapshot};
 use collector_core::state::{Prepared, QueueLock, StateError};
 use collector_core::sync::{Recorded, SyncLine, SyncTiming, Syncer};
-use collector_core::transport::{Transport, UreqTransport};
+use collector_core::transport::{HttpResponse, Transport, TransportError, UreqTransport};
 use collector_core::watch::{self, Msg, ScanSync, WatchOptions};
 use serde_json::Value;
 
@@ -55,7 +55,52 @@ pub enum Event {
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 /// Only the network destination reports a newly observed credential rejection.
 /// The sink runs on the uploader thread, so it must only enqueue/forward work.
-pub type Expired = Arc<dyn Fn(Credentials) + Send + Sync>;
+#[derive(Clone)]
+pub struct Expired {
+    pub revision: Arc<AtomicU64>,
+    pub report: Arc<dyn Fn(Credentials, u64) + Send + Sync>,
+}
+
+/// Forward only confirmed TokenLens rejections for the same login revision.
+/// Treat a proxy challenge or stale response as a retryable network failure.
+struct ServerTransport {
+    inner: Box<dyn Transport>,
+    credentials: Credentials,
+    expired: Option<Expired>,
+}
+
+impl Transport for ServerTransport {
+    fn post(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        gzip: bool,
+        body: &[u8],
+    ) -> Result<HttpResponse, TransportError> {
+        let revision = self
+            .expired
+            .as_ref()
+            .map(|e| e.revision.load(Ordering::Acquire));
+        let reply = self.inner.post(url, bearer, gzip, body)?;
+        if reply.status == 401 {
+            if !collector_core::transport::credential_rejected(&reply.body) {
+                return Err(TransportError::Network);
+            }
+            if let (Some(expired), Some(revision)) = (&self.expired, revision) {
+                if expired.revision.load(Ordering::Acquire) != revision {
+                    return Err(TransportError::Network);
+                }
+                (expired.report)(self.credentials.clone(), revision);
+                // Only the deferred handler can decide to disconnect under
+                // the connection lock. A same-device login may invalidate
+                // this report without replacing the uploader. Keep it
+                // retryable instead of entering the CLI's PairingRequired.
+                return Err(TransportError::Network);
+            }
+        }
+        Ok(reply)
+    }
+}
 
 /// Where uploads go: the paired server, or in local mode (D044) the server
 /// running inside this app.
@@ -516,21 +561,16 @@ fn start_server_syncer_with_transport(
     let timing = SyncTiming::default();
     let sink = sender.clone();
     let status = Arc::clone(live);
-    let observed = destination.credentials.clone();
-    let rejected = expired.cloned();
     Syncer::start_with_queue_lock(
         state_dir,
         destination.credentials.clone(),
-        transport,
+        Box::new(ServerTransport {
+            inner: transport,
+            credentials: destination.credentials.clone(),
+            expired: expired.cloned(),
+        }),
         timing,
         Box::new(move |mut line| {
-            // A persisted status is not enough: this line represents an actual
-            // 401 from the server in this upload or heartbeat round.
-            if line.state.as_deref() == Some("pairing_required")
-                && let Some(report) = &rejected
-            {
-                report(observed.clone());
-            }
             apply_server_line(&mut lock(&status), &mut line);
             // Wake the watch loop (including restore/resync handling) without
             // overwriting the local upload state.
@@ -871,7 +911,6 @@ mod tests {
     use super::*;
     use collector_core::credentials::Credentials;
     use collector_core::state::State;
-    use collector_core::transport::{HttpResponse, TransportError};
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use usage_event::envelope::FormFactor;
@@ -1013,7 +1052,8 @@ mod tests {
         let root_guard = Arc::new(collector_core::state::lock_queue(&queue).unwrap());
         let local_guard = Arc::new(collector_core::state::lock_queue(&local_queue).unwrap());
         let counts = BTreeMap::from([
-            ("synthetic-client".to_owned(), 3),
+            ("synthetic-client".to_owned(), 2),
+            ("dsh".to_owned(), 1),
             ("qoder-intl".to_owned(), 1),
         ]);
         let events = fixture_events();
@@ -1189,6 +1229,100 @@ mod tests {
     }
 
     #[test]
+    fn proxy_and_prior_login_replies_keep_the_syncer_retryable() {
+        struct Reject {
+            body: &'static [u8],
+            change: Option<Arc<AtomicU64>>,
+        }
+        impl Transport for Reject {
+            fn post(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: bool,
+                _: &[u8],
+            ) -> Result<HttpResponse, TransportError> {
+                if let Some(revision) = &self.change {
+                    revision.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(HttpResponse {
+                    status: 401,
+                    retry_after: None,
+                    body: self.body.to_vec(),
+                })
+            }
+        }
+        let revision = Arc::new(AtomicU64::new(0));
+        for (body, change) in [
+            (b"Proxy login required".as_slice(), None),
+            (br#"{"error":"unauthorized"}"#, Some(revision.clone())),
+        ] {
+            let transport = ServerTransport {
+                inner: Box::new(Reject { body, change }),
+                credentials: synthetic_credentials(),
+                expired: Some(Expired {
+                    revision: revision.clone(),
+                    report: Arc::new(|_, _| panic!("stale or proxy 401")),
+                }),
+            };
+            assert_eq!(
+                transport.post("", None, false, &[]),
+                Err(TransportError::Network)
+            );
+        }
+    }
+
+    #[test]
+    fn same_device_relogin_after_a_queued_401_keeps_the_uploader_retryable() {
+        use collector_core::sync::Uploader;
+        use std::time::Instant;
+
+        let root = tempfile::tempdir().unwrap();
+        let server = LocalServer::open_with(&root.path().join("server"), None).unwrap();
+        // Exercise real TokenLens rejections without leaving the process.
+        let credentials = Credentials {
+            server_url: crate::local::LOCAL_SERVER_URL.into(),
+            ..synthetic_credentials()
+        };
+        let mut queue = State::open(&root.path().join("queue")).unwrap();
+        queue
+            .prepare(&credentials.device_id, collector_core::PARSER_GENERATION)
+            .unwrap();
+        queue
+            .record_changes(collector_core::PARSER_GENERATION, &fixture_events(), 1)
+            .unwrap();
+        let revision = Arc::new(AtomicU64::new(1));
+        let (send, reports) = std::sync::mpsc::channel();
+        let transport = ServerTransport {
+            inner: Box::new(LocalTransport(server)),
+            credentials: credentials.clone(),
+            expired: Some(Expired {
+                revision: revision.clone(),
+                report: Arc::new(move |_, rev| send.send(rev).unwrap()),
+            }),
+        };
+        let mut uploader = Uploader::new(
+            queue,
+            Box::new(transport),
+            Arc::new(credentials),
+            Default::default(),
+            SyncTiming::default(),
+        );
+        assert!(!uploader.heartbeat().ok);
+        // Same-device login wins before the deferred expiry handler runs.
+        revision.store(2, Ordering::Release);
+        assert_eq!(reports.try_recv().unwrap(), 1);
+        assert!(uploader.upload_state().uploads_allowed());
+        assert!(uploader.upload_state().heartbeats_allowed());
+        // A truly revoked device must still reach the handler at revision 2.
+        uploader.upload_round(Instant::now());
+        assert_eq!(reports.try_recv().unwrap(), 2);
+        assert!(uploader.backlog() > 0);
+        assert!(!uploader.heartbeat().ok);
+        assert_eq!(reports.try_recv().unwrap(), 2);
+    }
+
+    #[test]
     fn server_upload_and_heartbeat_rejections_report_the_matching_connection() {
         struct ReplyTransport {
             online: Arc<AtomicBool>,
@@ -1201,7 +1335,8 @@ mod tests {
                 _gzip: bool,
                 _body: &[u8],
             ) -> Result<HttpResponse, TransportError> {
-                if !self.online.load(Ordering::SeqCst) {
+                // Supply one rejection, even if the retry races the assertion.
+                if !self.online.swap(false, Ordering::SeqCst) {
                     return Err(TransportError::Network);
                 }
                 Ok(HttpResponse {
@@ -1221,9 +1356,13 @@ mod tests {
             let live = Arc::new(Mutex::new(Live::default()));
             let reported = Arc::new(Mutex::new(Vec::new()));
             let seen = Arc::clone(&reported);
-            let expired: Expired = Arc::new(move |credentials| {
-                lock(&seen).push(credentials);
-            });
+            let expired = Expired {
+                revision: Arc::new(AtomicU64::new(3)),
+                report: Arc::new(move |credentials, revision| {
+                    assert_eq!(revision, 3);
+                    lock(&seen).push(credentials);
+                }),
+            };
             let (sender, _receiver) = watch::channel();
             let credentials = synthetic_credentials();
             let online = Arc::new(AtomicBool::new(false));
@@ -1309,7 +1448,8 @@ mod tests {
         assert!(lock(&live).server_queue_error);
         assert_eq!(lock(&live).last_error, None);
         let counts = BTreeMap::from([
-            ("synthetic-client".to_owned(), 3),
+            ("synthetic-client".to_owned(), 2),
+            ("dsh".to_owned(), 1),
             ("qoder-intl".to_owned(), 1),
         ]);
         assert!(
@@ -1753,7 +1893,10 @@ mod tests {
             None,
             true,
             Arc::new(|_| {}),
-            Arc::new(|_| {}),
+            Expired {
+                revision: Arc::new(AtomicU64::new(0)),
+                report: Arc::new(|_, _| {}),
+            },
         );
         wait_until(|| local.input() == 540);
         collector.stop();

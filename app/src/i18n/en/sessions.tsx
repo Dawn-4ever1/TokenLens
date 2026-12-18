@@ -25,7 +25,7 @@ export const en = {
   cacheRead: "Cache read",
   output: "Output",
   tps: "TPS",
-  tpsHint: "Whole main-session output speed (output tokens per second, tok/s), excluding subagents, matching session details. Uses fully timed, measured main turns without filters cutting off timing. Time may include tool calls and waiting.",
+  tpsHint: "Whole main-session decode speed (output tokens per second, tok/s), excluding subagents, matching session details. Uses provider-measured output divided by seconds from first content (including reasoning or tool arguments) to completion across valid calls, excluding first-token wait and tool execution, without filters cutting off timing.",
   lastUsed: "Last used",
   unknownModel: "Unknown model",
   sessionIdentity: ({ tool, deviceName, models, sessionId }: { tool: string; deviceName: string; models: string; sessionId: string }) => `${tool} · ${deviceName} · ${models} · Session ${sessionId}`,

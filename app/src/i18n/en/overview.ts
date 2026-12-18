@@ -2,7 +2,7 @@ import { exact } from "../number";
 
 export const en = {
   tps: "TPS",
-  outputTpsHint: "Average output speed (output tokens per second, tok/s), including subagents. Total model output divided by logged time for fully timed, measured turns. Time may include tool calls and waiting.",
+  outputTpsHint: "Average decode speed (output tokens per second, tok/s), including subagents. Calculated as provider-measured output divided by seconds from first content (including reasoning or tool arguments) to completion; excludes first-token wait and tool execution.",
   backfillStatus: ({ status, count }: { status: string; count: string | null }) => count === null ? status : `${status} (${count})`,
   cost: "Cost",
   cacheHit: "Cache hit rate",

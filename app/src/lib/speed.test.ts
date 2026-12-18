@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { isValidSpeedTurn, median, summarizeSessionSpeed, turnOutputTps } from "./speed";
-import type { SessionDetail, SessionTurn } from "./types";
+import {
+  isValidSpeedTurn,
+  median,
+  summarizeSessionSpeed,
+  turnAvgTtftMs,
+  turnOutputTps,
+  turnToolMs,
+} from "./speed";
+import type { SessionDetail, SessionSummary, SessionTurn } from "./types";
 
 function makeTurn(overrides: Partial<SessionTurn> = {}): SessionTurn {
   const inputTokens = overrides.inputTokens ?? 500;
@@ -9,13 +16,23 @@ function makeTurn(overrides: Partial<SessionTurn> = {}): SessionTurn {
   const cacheWriteTokens = overrides.cacheWriteTokens ?? 100;
   const reasoningTokens = overrides.reasoningTokens ?? 0;
   const totalTokens = overrides.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
+  const decodeTokens = "decodeTokens" in overrides ? overrides.decodeTokens : outputTokens;
+  const decodeMs = "decodeMs" in overrides ? overrides.decodeMs : 10_000;
+  const ttftMs = "ttftMs" in overrides ? overrides.ttftMs : 1_000;
+  const ttftSteps = "ttftSteps" in overrides ? overrides.ttftSteps : 1;
+  const durationMs = "durationMs" in overrides ? overrides.durationMs : 11_000;
+  const durationComplete = "durationComplete" in overrides ? overrides.durationComplete : true;
   return {
     index: 1,
     startedAt: "2026-12-10T10:00:00Z",
     endedAt: "2026-12-10T10:01:00Z",
-    durationMs: 10_000,
-    durationComplete: true,
-    models: ["claude-sonnet-4-5-20250929"],
+    durationMs,
+    durationComplete,
+    decodeMs,
+    decodeTokens,
+    ttftMs,
+    ttftSteps,
+    models: ["deepseek-v3.2"],
     isSubagent: false,
     totalTokens,
     inputTokens,
@@ -33,7 +50,11 @@ function makeTurn(overrides: Partial<SessionTurn> = {}): SessionTurn {
   };
 }
 
-function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
+function makeDetail(
+  turns: SessionTurn[],
+  truncated = false,
+  sessionOverrides: Partial<SessionSummary> = {},
+): SessionDetail {
   return {
     session: {
       sessionKey: "sess-key-1",
@@ -41,8 +62,8 @@ function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
       title: "Speed test session",
       deviceId: "dev-1",
       deviceName: "MacBook Pro",
-      client: "claude",
-      models: ["claude-sonnet-4-5-20250929"],
+      client: "dsh",
+      models: ["deepseek-v3.2"],
       startedAt: "2026-12-10T10:00:00Z",
       lastUsedAt: "2026-12-10T10:30:00Z",
       turnCount: turns.filter((t) => !t.isSubagent).length,
@@ -59,6 +80,7 @@ function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
       messageCount: turns.length,
       cacheHitRate: 0.8,
       precision: "measured",
+      ...sessionOverrides,
     },
     turns,
     subagents: [],
@@ -67,73 +89,111 @@ function makeDetail(turns: SessionTurn[], truncated = false): SessionDetail {
   };
 }
 
-describe("turnOutputTps and isValidSpeedTurn", () => {
-  it("computes output-only TPS for valid measured turns, excluding reasoning/input/cache", () => {
+describe("turnOutputTps, isValidSpeedTurn, turnAvgTtftMs, and turnToolMs", () => {
+  it("computes decode TPS strictly from paired decodeTokens / decodeMs without adding or subtracting reasoningTokens", () => {
     const turn = makeTurn({
       inputTokens: 5_000,
       outputTokens: 400,
-      reasoningTokens: 3_000,
-      cacheReadTokens: 80_000,
-      cacheWriteTokens: 10_000,
-      durationMs: 8_000,
+      reasoningTokens: 300,
+      decodeTokens: 700, // Provider-counted output already including reasoning
+      decodeMs: 7_000,
+      durationMs: 12_000, // Cumulative step model time (must NOT be used as decodeMs)
+      ttftMs: 5_000,
+      ttftSteps: 2,
+      toolMs: 4_000, // Tool time must NOT enter decode TPS
       durationComplete: true,
       precision: "measured",
     });
     expect(isValidSpeedTurn(turn)).toBe(true);
-    expect(turnOutputTps(turn)).toBeCloseTo(50, 6);
+    expect(turnOutputTps(turn)).toBeCloseTo(100, 6);
+    expect(turnAvgTtftMs(turn)).toBeCloseTo(2_500, 6);
+    expect(turnToolMs(turn)).toBe(4_000);
   });
 
-  it("counts zero output as 0 tok/s when other conditions hold", () => {
-    const turn = makeTurn({ outputTokens: 0, durationMs: 4_000, durationComplete: true, precision: "measured" });
+  it("allows measured zero decodeTokens as 0 tok/s when decodeMs is positive", () => {
+    const turn = makeTurn({ outputTokens: 0, decodeTokens: 0, decodeMs: 4_000, precision: "measured" });
     expect(isValidSpeedTurn(turn)).toBe(true);
     expect(turnOutputTps(turn)).toBe(0);
   });
 
-  it("computes per-row TPS for subagent turns independently", () => {
+  it("never falls back to durationMs or whole-turn outputTokens when decode fields are missing", () => {
+    const durationOnly = makeTurn({
+      outputTokens: 600,
+      durationMs: 10_000,
+      durationComplete: true,
+      decodeMs: undefined,
+      decodeTokens: undefined,
+    });
+    const decodeMsOnly = makeTurn({
+      outputTokens: 600,
+      decodeMs: 4_000,
+      decodeTokens: undefined,
+    });
+    const decodeTokensOnly = makeTurn({
+      outputTokens: 600,
+      durationMs: 4_000,
+      decodeMs: undefined,
+      decodeTokens: 600,
+    });
+    expect(turnOutputTps(durationOnly)).toBeNull();
+    expect(turnOutputTps(decodeMsOnly)).toBeNull();
+    expect(turnOutputTps(decodeTokensOnly)).toBeNull();
+  });
+
+  it("keeps valid paired decode samples independent of durationComplete when other steps in the turn are untimed", () => {
+    const partialTurn = makeTurn({
+      outputTokens: 1_500, // Whole turn includes an untimed step
+      decodeTokens: 400, // Only the timed step
+      decodeMs: 5_000, // Only the timed step
+      durationMs: 6_200,
+      durationComplete: false,
+      precision: "measured",
+    });
+    expect(isValidSpeedTurn(partialTurn)).toBe(true);
+    expect(turnOutputTps(partialTurn)).toBeCloseTo(80, 6);
+  });
+
+  it("computes per-row decode TPS for subagent turns independently", () => {
     const subTurn = makeTurn({
       isSubagent: true,
       subagentSessionId: "sub-1",
-      outputTokens: 900,
-      durationMs: 15_000,
-      durationComplete: true,
+      decodeTokens: 900,
+      decodeMs: 15_000,
       precision: "measured",
     });
     expect(turnOutputTps(subTurn)).toBeCloseTo(60, 6);
   });
 
-  it("rejects non-measured precisions", () => {
+  it("rejects non-measured precisions even if decode fields are present", () => {
     for (const precision of ["estimated", "mixed", "unknown"] as const) {
-      const turn = makeTurn({ precision, durationMs: 5_000, durationComplete: true, outputTokens: 500 });
+      const turn = makeTurn({ precision, decodeMs: 5_000, decodeTokens: 500 });
       expect(isValidSpeedTurn(turn)).toBe(false);
       expect(turnOutputTps(turn)).toBeNull();
     }
   });
 
-  it("rejects missing or false durationComplete (old servers never guessed from timestamps)", () => {
-    const legacy = makeTurn({
-      durationComplete: undefined,
-      durationMs: 5_000,
-      startedAt: "2026-12-10T10:00:00Z",
-      endedAt: "2026-12-10T10:00:05Z",
-    });
-    const incomplete = makeTurn({ durationComplete: false, durationMs: 5_000 });
-    expect(turnOutputTps(legacy)).toBeNull();
-    expect(turnOutputTps(incomplete)).toBeNull();
+  it("rejects invalid decodeMs, decodeTokens, ttft, and toolMs values", () => {
+    for (const decodeMs of [undefined, 0, -1, -5_000, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(turnOutputTps(makeTurn({ decodeMs }))).toBeNull();
+    }
+    for (const decodeTokens of [undefined, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(turnOutputTps(makeTurn({ decodeTokens }))).toBeNull();
+    }
+    expect(turnAvgTtftMs(makeTurn({ ttftMs: 500, ttftSteps: 0 }))).toBeNull();
+    expect(turnAvgTtftMs(makeTurn({ ttftMs: 500, ttftSteps: 1.5 }))).toBeNull();
+    expect(turnAvgTtftMs(makeTurn({ ttftMs: -1, ttftSteps: 1 }))).toBeNull();
+    expect(turnAvgTtftMs(makeTurn({ ttftMs: 0, ttftSteps: 1 }))).toBe(0);
+    expect(turnToolMs(makeTurn({ toolMs: undefined }))).toBeNull();
+    expect(turnToolMs(makeTurn({ toolMs: -10 }))).toBeNull();
+    expect(turnToolMs(makeTurn({ toolMs: 0 }))).toBe(0);
   });
 
-  it("rejects invalid durationMs and outputTokens values", () => {
-    for (const durationMs of [undefined, 0, -1, -5_000, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      expect(turnOutputTps(makeTurn({ durationMs }))).toBeNull();
-    }
-    for (const outputTokens of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      expect(turnOutputTps(makeTurn({ outputTokens }))).toBeNull();
-    }
-  });
-
-  it("returns null when session detail is truncated", () => {
-    const turn = makeTurn({ outputTokens: 500, durationMs: 5_000, durationComplete: true, precision: "measured" });
+  it("returns null for TPS, TTFT, and toolMs when session detail is truncated", () => {
+    const turn = makeTurn({ decodeTokens: 500, decodeMs: 5_000, ttftMs: 800, ttftSteps: 1, toolMs: 2_000 });
     expect(isValidSpeedTurn(turn, true)).toBe(false);
     expect(turnOutputTps(turn, true)).toBeNull();
+    expect(turnAvgTtftMs(turn, true)).toBeNull();
+    expect(turnToolMs(turn, true)).toBeNull();
   });
 });
 
@@ -149,123 +209,164 @@ describe("median", () => {
 });
 
 describe("summarizeSessionSpeed", () => {
-  it("computes duration-weighted output TPS instead of arithmetic mean of per-turn TPS", () => {
-    // Turn 1: 100 tok in 1s = 100 tok/s
-    // Turn 2: 100 tok in 9s = 11.11 tok/s
-    // Arithmetic mean would be 55.56 tok/s; weighted output TPS = (100+100)*1000/(1000+9000) = 20 tok/s
+  it("computes decode-weighted TPS, step-weighted avg TTFT, and separated model/tool durations", () => {
+    // Turn 1: 100 tok / 1s = 100 tok/s, TTFT 1200ms over 2 steps, model 2200ms, tool 3000ms
+    // Turn 2: 100 tok / 9s = 11.11 tok/s, TTFT 1800ms over 1 step, model 10800ms, tool 1500ms
+    // Weighted TPS = (100+100)*1000 / (1000+9000) = 20 tok/s (not arithmetic mean 55.56)
+    // Avg TTFT = (1200+1800) / (2+1) = 1000 ms (not arithmetic mean of 600 and 1800 = 1200)
     const detail = makeDetail([
-      makeTurn({ index: 1, outputTokens: 100, reasoningTokens: 5_000, durationMs: 1_000 }),
-      makeTurn({ index: 2, outputTokens: 100, reasoningTokens: 5_000, durationMs: 9_000 }),
+      makeTurn({ index: 1, outputTokens: 100, reasoningTokens: 5_000, decodeTokens: 100, decodeMs: 1_000, ttftMs: 1_200, ttftSteps: 2, durationMs: 2_200, toolMs: 3_000 }),
+      makeTurn({ index: 2, outputTokens: 100, reasoningTokens: 5_000, decodeTokens: 100, decodeMs: 9_000, ttftMs: 1_800, ttftSteps: 1, durationMs: 10_800, toolMs: 1_500 }),
     ]);
     const summary = summarizeSessionSpeed(detail);
     expect(summary.outputTps).toBeCloseTo(20, 6);
-    expect(summary.medianDurationMs).toBe(5_000);
+    expect(summary.avgTtftMs).toBeCloseTo(1_000, 6);
+    expect(summary.ttftSteps).toBe(3);
+    expect(summary.modelDurationMs).toBe(13_000);
+    expect(summary.partialModelDurationMs).toBeNull();
+    expect(summary.toolDurationMs).toBe(4_500);
     expect(summary.validMainTurns).toBe(2);
     expect(summary.totalMainTurns).toBe(2);
     expect(summary.unavailableReason).toBeNull();
   });
 
-  it("includes zero-output valid turns in countable count, weighted denominator, and median", () => {
+  it("includes measured zero-output valid turns in countable count and weighted denominator", () => {
     const detail = makeDetail([
-      makeTurn({ index: 1, outputTokens: 0, durationMs: 5_000 }),
-      makeTurn({ index: 2, outputTokens: 500, durationMs: 5_000 }),
-      makeTurn({ index: 3, outputTokens: 0, durationMs: 15_000 }),
+      makeTurn({ index: 1, decodeTokens: 0, decodeMs: 5_000, ttftMs: undefined, ttftSteps: undefined, toolMs: undefined }),
+      makeTurn({ index: 2, decodeTokens: 500, decodeMs: 5_000, ttftMs: undefined, ttftSteps: undefined, toolMs: undefined }),
+      makeTurn({ index: 3, decodeTokens: 0, decodeMs: 15_000, ttftMs: undefined, ttftSteps: undefined, toolMs: undefined }),
     ]);
     const summary = summarizeSessionSpeed(detail);
-    // Weighted = 500 * 1000 / 25_000 = 20 tok/s; median of [5000, 5000, 15000] = 5000
+    // Weighted = 500 * 1000 / 25_000 = 20 tok/s
     expect(summary.outputTps).toBeCloseTo(20, 6);
-    expect(summary.medianDurationMs).toBe(5_000);
+    expect(summary.avgTtftMs).toBeNull();
+    expect(summary.toolDurationMs).toBeNull();
     expect(summary.validMainTurns).toBe(3);
     expect(summary.totalMainTurns).toBe(3);
 
     const allZero = makeDetail([
-      makeTurn({ index: 1, outputTokens: 0, durationMs: 3_000 }),
-      makeTurn({ index: 2, outputTokens: 0, durationMs: 7_000 }),
+      makeTurn({ index: 1, decodeTokens: 0, decodeMs: 3_000 }),
+      makeTurn({ index: 2, decodeTokens: 0, decodeMs: 7_000 }),
     ]);
     expect(summarizeSessionSpeed(allZero).outputTps).toBe(0);
-    expect(summarizeSessionSpeed(allZero).medianDurationMs).toBe(5_000);
     expect(summarizeSessionSpeed(allZero).validMainTurns).toBe(2);
+    expect(summarizeSessionSpeed(allZero).unavailableReason).toBeNull();
   });
 
-  it("excludes subagents and invalid main turns from summary and median", () => {
+  it("excludes subagents from TPS, TTFT, model duration, tool duration, and turn counts, and separates partial model time", () => {
     const detail = makeDetail([
-      makeTurn({ index: 1, outputTokens: 400, durationMs: 10_000 }),
-      makeTurn({ index: 2, outputTokens: 800, durationMs: 20_000 }),
-      // Invalid main turns (should still count in totalMainTurns N=4, not in validMainTurns n=2)
-      makeTurn({ index: 3, outputTokens: 1_000, durationMs: 50_000, durationComplete: false }),
-      makeTurn({ index: 4, outputTokens: 1_000, durationMs: 1_000, precision: "estimated" }),
-      // Valid subagent turns (excluded from both n and N, and from TPS & median)
-      makeTurn({ index: 5, isSubagent: true, subagentSessionId: "sub-1", outputTokens: 9_000, durationMs: 1_000 }),
-      makeTurn({ index: 6, isSubagent: true, subagentSessionId: "sub-2", outputTokens: 9_000, durationMs: 2_000 }),
+      makeTurn({ index: 1, decodeTokens: 400, decodeMs: 10_000, ttftMs: 900, ttftSteps: 1, durationMs: 10_900, durationComplete: true, toolMs: 2_000 }),
+      // Partial model duration turn with its own valid paired decode sample
+      makeTurn({ index: 2, outputTokens: 1_600, decodeTokens: 800, decodeMs: 20_000, ttftMs: 1_500, ttftSteps: 2, durationMs: 21_500, durationComplete: false, toolMs: 1_000 }),
+      // Invalid main turns (no decode fields, and estimated)
+      makeTurn({ index: 3, decodeTokens: undefined, decodeMs: undefined, ttftMs: undefined, ttftSteps: undefined, durationMs: 5_000, durationComplete: true }),
+      makeTurn({ index: 4, decodeTokens: 1_000, decodeMs: 1_000, precision: "estimated", ttftMs: undefined, ttftSteps: undefined, durationMs: 2_000, durationComplete: true }),
+      // Subagent turns (excluded from all main summary aggregates)
+      makeTurn({ index: 5, isSubagent: true, subagentSessionId: "sub-1", decodeTokens: 9_000, decodeMs: 1_000, ttftMs: 9_000, ttftSteps: 1, durationMs: 10_000, toolMs: 50_000 }),
+      makeTurn({ index: 6, isSubagent: true, subagentSessionId: "sub-2", decodeTokens: 9_000, decodeMs: 2_000, ttftMs: 8_000, ttftSteps: 1, durationMs: 10_000, toolMs: 50_000 }),
     ]);
     const summary = summarizeSessionSpeed(detail);
-    expect(summary.outputTps).toBeCloseTo(40, 6); // 1200 * 1000 / 30000
-    expect(summary.medianDurationMs).toBe(15_000); // median of [10000, 20000]
+    expect(summary.outputTps).toBeCloseTo(40, 6); // (400+800)*1000 / (10000+20000)
+    expect(summary.avgTtftMs).toBeCloseTo(800, 6); // (900+1500) / (1+2)
+    expect(summary.ttftSteps).toBe(3);
+    expect(summary.modelDurationMs).toBeNull(); // Turn 2 had durationComplete: false -> must not impersonate complete!
+    expect(summary.partialModelDurationMs).toBe(39_400); // 10900 + 21500 + 5000 + 2000
+    expect(summary.toolDurationMs).toBe(3_000); // 2000 + 1000, excluding subagent 100000
     expect(summary.validMainTurns).toBe(2);
     expect(summary.totalMainTurns).toBe(4);
     expect(summary.unavailableReason).toBeNull();
   });
 
   it("computes across all detail.turns beyond the initial 300-turn display cap", () => {
-    // First 300 turns: 100 tok / 10_000 ms (10 tok/s)
-    // Next 100 turns: 900 tok / 10_000 ms (90 tok/s) -> shifted to 20_000 ms to move median too
     const first300 = Array.from({ length: 300 }, (_, i) =>
-      makeTurn({ index: i + 1, outputTokens: 100, durationMs: 10_000 }),
+      makeTurn({ index: i + 1, decodeTokens: 100, decodeMs: 10_000, ttftMs: 500, ttftSteps: 1, durationMs: 10_500, toolMs: 1_000 }),
     );
     const extra350 = Array.from({ length: 350 }, (_, i) =>
-      makeTurn({ index: 301 + i, outputTokens: 2_000, durationMs: 20_000 }),
+      makeTurn({ index: 301 + i, decodeTokens: 2_000, decodeMs: 20_000, ttftMs: 1_500, ttftSteps: 2, durationMs: 21_500, toolMs: 2_000 }),
     );
     const detail = makeDetail([...first300, ...extra350]);
     const summary = summarizeSessionSpeed(detail);
-    // Total output = 300*100 + 350*2000 = 730_000
-    // Total duration = 300*10_000 + 350*20_000 = 10_000_000 ms
-    // Weighted TPS = 73.0 tok/s; median of 650 items (300x 10s, 350x 20s) = 20_000 ms
+    // Total decodeTokens = 300*100 + 350*2000 = 730_000; decodeMs = 300*10_000 + 350*20_000 = 10_000_000 -> 73 tok/s
+    // Avg TTFT = (300*500 + 350*1500) / (300*1 + 350*2) = 675_000 / 1_000 = 675 ms
     expect(summary.outputTps).toBeCloseTo(73, 6);
-    expect(summary.medianDurationMs).toBe(20_000);
+    expect(summary.avgTtftMs).toBeCloseTo(675, 6);
+    expect(summary.ttftSteps).toBe(1_000);
+    expect(summary.modelDurationMs).toBe(300 * 10_500 + 350 * 21_500);
+    expect(summary.toolDurationMs).toBe(300 * 1_000 + 350 * 2_000);
     expect(summary.validMainTurns).toBe(650);
     expect(summary.totalMainTurns).toBe(650);
   });
 
-  it("returns explicit unavailable reasons for truncated, legacy, estimated, subagent-only, and incomplete sessions", () => {
+  it("returns explicit unavailable reasons for truncated, legacy, unsupported sources, missing TTFT, estimated, and subagent-only sessions", () => {
     const truncated = summarizeSessionSpeed(makeDetail([makeTurn()], true));
     expect(truncated).toEqual({
       outputTps: null,
-      medianDurationMs: null,
+      avgTtftMs: null,
+      ttftSteps: 0,
+      modelDurationMs: null,
+      partialModelDurationMs: null,
+      toolDurationMs: null,
       validMainTurns: 0,
       totalMainTurns: 1,
       truncated: true,
       unavailableReason: "truncated",
     });
 
-    const legacy = summarizeSessionSpeed(makeDetail([
-      makeTurn({ index: 1, durationComplete: undefined, durationMs: 12_000 }),
-      makeTurn({ index: 2, durationComplete: undefined, durationMs: 8_000 }),
+    // Pre-v0.5.54 legacy server (no durationComplete, no decode fields)
+    const preLegacy = summarizeSessionSpeed(makeDetail([
+      makeTurn({ index: 1, durationComplete: undefined, durationMs: 12_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
     ]));
-    expect(legacy.outputTps).toBeNull();
-    expect(legacy.medianDurationMs).toBeNull();
-    expect(legacy.validMainTurns).toBe(0);
-    expect(legacy.totalMainTurns).toBe(2);
-    expect(legacy.unavailableReason).toBe("missing_marker");
+    expect(preLegacy.outputTps).toBeNull();
+    expect(preLegacy.avgTtftMs).toBeNull();
+    expect(preLegacy.modelDurationMs).toBeNull();
+    expect(preLegacy.partialModelDurationMs).toBeNull();
+    expect(preLegacy.toolDurationMs).toBeNull();
+    expect(preLegacy.unavailableReason).toBe("legacy_server");
 
+    // v0.5.56 legacy server serving DSH with old outputTps and no decode fields
+    const v56Legacy = summarizeSessionSpeed(makeDetail([
+      makeTurn({ index: 1, durationComplete: true, durationMs: 10_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
+    ], false, { client: "dsh", outputTps: 60, decodeTps: undefined }));
+    expect(v56Legacy.outputTps).toBeNull();
+    expect(v56Legacy.modelDurationMs).toBeNull();
+    expect(v56Legacy.unavailableReason).toBe("legacy_server");
+
+    // Unsupported sources (Claude Code, Codex)
+    for (const client of ["claude", "codex"]) {
+      const unsupported = summarizeSessionSpeed(makeDetail([
+        makeTurn({ index: 1, durationComplete: true, durationMs: 8_000, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
+      ], false, { client }));
+      expect(unsupported.outputTps).toBeNull();
+      expect(unsupported.avgTtftMs).toBeNull();
+      expect(unsupported.toolDurationMs).toBeNull();
+      expect(unsupported.modelDurationMs).toBe(8_000);
+      expect(unsupported.unavailableReason).toBe("unsupported_source");
+    }
+
+    // DSH missing reliable first-token / decode timing (still preserves model & tool time)
+    const noTtft = summarizeSessionSpeed(makeDetail([
+      makeTurn({ index: 1, durationComplete: true, durationMs: 9_000, toolMs: 3_500, decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
+    ], false, { client: "dsh" }));
+    expect(noTtft.outputTps).toBeNull();
+    expect(noTtft.avgTtftMs).toBeNull();
+    expect(noTtft.modelDurationMs).toBe(9_000);
+    expect(noTtft.toolDurationMs).toBe(3_500);
+    expect(noTtft.unavailableReason).toBe("missing_decode_timing");
+
+    // Estimated precision (Qoder)
     const estimated = summarizeSessionSpeed(makeDetail([
-      makeTurn({ index: 1, precision: "estimated", durationComplete: true, durationMs: 8_000 }),
-    ]));
+      makeTurn({ index: 1, precision: "estimated", decodeMs: undefined, decodeTokens: undefined, ttftMs: undefined, ttftSteps: undefined }),
+    ], false, { client: "qoder-intl" }));
     expect(estimated.outputTps).toBeNull();
     expect(estimated.unavailableReason).toBe("unmeasured");
 
+    // Subagent-only session
     const subagentOnly = summarizeSessionSpeed(makeDetail([
-      makeTurn({ index: 1, isSubagent: true, subagentSessionId: "sub-1", durationComplete: true, durationMs: 8_000 }),
+      makeTurn({ index: 1, isSubagent: true, subagentSessionId: "sub-1" }),
     ]));
     expect(subagentOnly.outputTps).toBeNull();
     expect(subagentOnly.validMainTurns).toBe(0);
     expect(subagentOnly.totalMainTurns).toBe(0);
     expect(subagentOnly.unavailableReason).toBe("no_main_turns");
-
-    const incomplete = summarizeSessionSpeed(makeDetail([
-      makeTurn({ index: 1, durationComplete: false, durationMs: 8_000 }),
-      makeTurn({ index: 2, durationComplete: true, durationMs: undefined }),
-    ]));
-    expect(incomplete.outputTps).toBeNull();
-    expect(incomplete.unavailableReason).toBe("incomplete_duration");
   });
 });

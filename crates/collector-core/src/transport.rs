@@ -203,6 +203,18 @@ pub fn validate_server_url(input: &str) -> Result<String, UrlError> {
     Ok(format!("{scheme}://{rest}"))
 }
 
+/// Only this exact JSON object on a 401 confirms a TokenLens rejection.
+/// Serde also accepts positional arrays for structs, so require an object.
+pub fn credential_rejected(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Rejection<'a> {
+        error: &'a str,
+    }
+    body.trim_ascii_start().starts_with(b"{")
+        && serde_json::from_slice::<Rejection<'_>>(body).is_ok_and(|r| r.error == "unauthorized")
+}
+
 /// Parses `{"error": "<code>"}` and keeps the code only if it looks like one.
 pub fn error_code(body: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;

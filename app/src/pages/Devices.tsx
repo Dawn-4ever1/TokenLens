@@ -12,7 +12,7 @@ import { clientColor, coverageColumns, formFactorLabel, platformLabel } from "@/
 import { useStatus } from "@/lib/status";
 import type { DeviceStatus, DeviceUsage, Devices as DevicesData, FormFactor } from "@/lib/types";
 import { deviceTone } from "./Overview";
-import { ConnectServer } from "./Pairing";
+import { useConnectServer } from "./Pairing";
 
 export function Devices() {
   const { query, refresh, setFilters, timeZone } = useData();
@@ -21,7 +21,7 @@ export function Devices() {
   const selfHosted = Boolean(status?.server && status.server !== status.cloudServer && !status.accountEmail);
   const devices = useDashboard<DevicesData>("devices", query());
   const [adding, setAdding] = useState(false);
-  const [connecting, setConnecting] = useState(false);
+  const connect = useConnectServer();
   const data = devices.data;
   const max = Math.max(0, ...(data?.usage ?? []).map((usage) => usage.totalTokens));
   const pruneDevice = (deviceId: string) => {
@@ -80,10 +80,9 @@ export function Devices() {
         selfHosted={selfHosted}
         onConnect={() => {
           setAdding(false);
-          setConnecting(true);
+          connect();
         }}
       />
-      <ConnectServer open={connecting} onOpenChange={setConnecting} />
     </div>
   );
 }

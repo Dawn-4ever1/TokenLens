@@ -115,6 +115,17 @@ export function duration(ms: number | null | undefined): string {
   return minutes % 60 ? formatText().hoursMinutes({ hours, minutes: minutes % 60 }) : formatText().hours({ hours });
 }
 
+/** Formats short latencies like TTFT: ms under 1 s, tenths of a second under 10 s, then `duration`. */
+export function latency(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 999.5) return formatText().milliseconds({ milliseconds: Math.round(ms) });
+  if (ms < 9_950) {
+    const seconds = Math.round(ms / 100) / 10;
+    return formatText().seconds({ seconds });
+  }
+  return duration(ms);
+}
+
 export function tpsNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value) || value < 0) return "—";
   if (value === 0) return "0";

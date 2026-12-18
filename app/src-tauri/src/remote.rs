@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use collector_core::credentials::Credentials;
-use collector_core::transport::{HttpResponse, Transport, UreqTransport};
+use collector_core::transport::{HttpResponse, Transport, UreqTransport, credential_rejected};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -27,7 +27,6 @@ impl CommandError {
     pub fn from_status(status: u16) -> Self {
         let kind = match status {
             400 | 413 | 422 => "bad_request",
-            401 => "unauthorized",
             403 => "forbidden",
             404 => "not_found",
             429 => "rate_limited",
@@ -37,6 +36,14 @@ impl CommandError {
             kind,
             status: Some(status),
         }
+    }
+
+    pub fn from_http(status: u16, body: &[u8]) -> Self {
+        let mut error = Self::from_status(status);
+        if status == 401 && credential_rejected(body) {
+            error.kind = "unauthorized";
+        }
+        error
     }
 }
 
@@ -120,7 +127,7 @@ fn url_for(credentials: &Credentials, path: &str) -> String {
 
 fn json_body(response: HttpResponse) -> CmdResult<Value> {
     if !(200..300).contains(&response.status) {
-        return Err(CommandError::from_status(response.status));
+        return Err(CommandError::from_http(response.status, &response.body));
     }
     serde_json::from_slice(&response.body).map_err(|_| CommandError::new("server"))
 }
@@ -287,7 +294,31 @@ mod tests {
 
     #[test]
     fn statuses_map_to_ui_kinds() {
-        assert_eq!(CommandError::from_status(401).kind, "unauthorized");
+        assert_eq!(CommandError::from_status(401).kind, "server");
+        let rejection = br#"{"error":"unauthorized"}"#;
+        assert_eq!(CommandError::from_http(401, rejection).kind, "unauthorized");
+        for (status, body) in [
+            (401, b"".as_slice()),
+            (401, b"<html>Proxy login</html>"),
+            (401, br#"{"error":"unauthorized","message":"proxy"}"#),
+            (401, br#"["unauthorized"]"#),
+            (401, br#"{"error":"invalid_pair_code"}"#),
+            (403, rejection),
+            (407, rejection),
+            (429, rejection),
+            (503, rejection),
+        ] {
+            assert_ne!(
+                json_body(HttpResponse {
+                    status,
+                    retry_after: None,
+                    body: body.to_vec()
+                })
+                .unwrap_err()
+                .kind,
+                "unauthorized"
+            );
+        }
         assert_eq!(CommandError::from_status(403).kind, "forbidden");
         assert_eq!(CommandError::from_status(429).kind, "rate_limited");
         assert_eq!(CommandError::from_status(503).kind, "server");

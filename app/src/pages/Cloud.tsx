@@ -1,10 +1,9 @@
 import { cloudText } from "../i18n/zh-CN/cloud";
 import { ArrowRight, Check, Cloud as CloudIcon, Laptop, ShieldCheck } from "lucide-react";
-import { useState } from "react";
 import { Badge, Button, Card, cn } from "@/components/ui";
 import { useNav } from "@/lib/nav";
 import { useStatus } from "@/lib/status";
-import { ConnectServer } from "./Pairing";
+import { useConnectServer } from "./Pairing";
 
 function localFeatures() {
   return [
@@ -28,7 +27,7 @@ function cloudFeatures() {
 export function Cloud() {
   const { status } = useStatus();
   const { go } = useNav();
-  const [connecting, setConnecting] = useState(false);
+  const connect = useConnectServer();
   const connected = Boolean(status?.server);
   const selfHosted = Boolean(status?.server && status.server !== status.cloudServer && !status.accountEmail);
 
@@ -86,7 +85,7 @@ export function Cloud() {
               <Button variant="primary" className="w-full" onClick={() => go("devices")}>{cloudText().manageDevices}<ArrowRight className="h-3.5 w-3.5" aria-hidden />
               </Button>
             ) : (
-              <Button variant="primary" className="w-full" onClick={() => setConnecting(true)}>{cloudText().connect}<ArrowRight className="h-3.5 w-3.5" aria-hidden />
+              <Button variant="primary" className="w-full" onClick={connect}>{cloudText().connect}<ArrowRight className="h-3.5 w-3.5" aria-hidden />
               </Button>
             )}
           </div>
@@ -103,7 +102,6 @@ export function Cloud() {
           )}
         </p>
       </div>
-      <ConnectServer open={connecting} onOpenChange={setConnecting} />
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { freezeClock } from "./clock";
 
-const early = new Date("2026-11-24T03:00:00+08:00");
+const early = new Date("2026-11-24T00:00:00+08:00");
 const late = new Date("2026-11-24T23:55:00+08:00");
 
 function total(page: Page) {

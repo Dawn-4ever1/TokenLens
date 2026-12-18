@@ -36,3 +36,40 @@ fn scan_warnings_hide_the_home_folder() {
         assert!(!String::from_utf8_lossy(&output.stdout).contains(home.as_ref()));
     }
 }
+
+#[test]
+fn dsh_home_worker_only_emits_numeric_timing_and_explicit_home_ignores_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let dsh = temp.path().join("private-override");
+    let dir = dsh.join("sessions/project/dsh-synthetic");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("session.v3.jsonl"),
+        include_str!("../../fixtures/dsh-decode.jsonl"),
+    )
+    .unwrap();
+    for isolated in [false, true] {
+        let mut command = Command::new(BIN);
+        command
+            .args(["scan-worker", "--clients", "dsh"])
+            .env("HOME", temp.path())
+            .env("USERPROFILE", temp.path())
+            .env("DSH_HOME", &dsh);
+        if isolated {
+            command.arg("--home").arg(temp.path());
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        let out = String::from_utf8(output.stdout).unwrap();
+        assert!(!out.contains("private-"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-"));
+        assert_eq!(
+            out.matches("\"decodeTokens\":24").count(),
+            usize::from(!isolated)
+        );
+        assert_eq!(
+            out.matches("\"type\":\"event\"").count(),
+            if isolated { 0 } else { 3 }
+        );
+    }
+}

@@ -2,11 +2,12 @@
 //! system keychain under its own account name; the WebView only ever calls
 //! Tauri commands and never sees the session or any device token.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use collector_core::credentials::Credentials;
+use collector_core::credentials::{CredentialStore, Credentials};
 use collector_core::transport::{self, Transport, UreqTransport};
 use serde_json::{Value, json};
 use usage_event::envelope::FormFactor;
@@ -16,7 +17,6 @@ use crate::remote::{CmdResult, CommandError};
 /// The hosted service selected by default; a user may point at their own.
 pub const CLOUD_URL: &str = "https://tokenlens.online";
 
-const SESSION_ACCOUNT: &str = "account";
 const MAX_EMAIL_CHARS: usize = 254;
 const MAX_AVATAR_BYTES: u64 = 256 * 1024;
 
@@ -210,23 +210,104 @@ fn remote_avatar_data_url(server: &str, session: &str) -> Option<String> {
     avatar_body_data_url(&body)
 }
 
-fn keyring_entry(service: &str) -> Result<keyring::Entry, CommandError> {
-    keyring::Entry::new(service, SESSION_ACCOUNT).map_err(|_| CommandError::new("keychain"))
+/// The CLI also writes the device entry. Never infer a session's destination
+/// from a separate keychain item that may have been replaced independently.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedSession {
+    server: String,
+    device_id: String,
+    session: String,
 }
 
-#[cfg_attr(test, allow(dead_code))]
-pub fn load_session(service: &str) -> Option<String> {
-    let entry = keyring_entry(service).ok()?;
-    match entry.get_password() {
-        Ok(value) if value.starts_with("tls_") => Some(value),
-        _ => None,
+pub struct Keychain {
+    pub device: Box<dyn CredentialStore + Send + Sync>,
+    #[cfg(not(test))]
+    service: String,
+    #[cfg(test)]
+    pub entry: keyring::Entry,
+}
+
+impl Keychain {
+    #[cfg(not(test))]
+    pub fn new(service: &str) -> Self {
+        Self {
+            device: Box::new(collector_core::credentials::KeychainStore::new(service)),
+            service: service.to_owned(),
+        }
     }
-}
 
-pub fn save_session(service: &str, session: &str) -> CmdResult<()> {
-    keyring_entry(service)?
-        .set_password(session)
-        .map_err(|_| CommandError::new("keychain"))
+    #[cfg(test)]
+    pub fn new(_service: &str) -> Self {
+        Self {
+            device: Box::<collector_core::credentials::MemoryStore>::default(),
+            entry: keyring::Entry::new_with_credential(
+                Box::<keyring::mock::MockCredential>::default(),
+            ),
+        }
+    }
+
+    #[cfg(not(test))]
+    fn entry(&self) -> CmdResult<keyring::Entry> {
+        keyring::Entry::new(&self.service, "account").map_err(|_| CommandError::new("keychain"))
+    }
+
+    #[cfg(test)]
+    fn entry(&self) -> CmdResult<&keyring::Entry> {
+        Ok(&self.entry)
+    }
+
+    pub fn restore(&self) -> CmdResult<(Option<Credentials>, Option<String>)> {
+        let device = self
+            .device
+            .load()
+            .map_err(|_| CommandError::new("keychain"))?;
+        let session = match self.entry()?.get_password() {
+            Ok(value) => match serde_json::from_str::<SavedSession>(&value) {
+                Ok(saved) => device
+                    .as_ref()
+                    .filter(|device| {
+                        saved.server == device.server_url.trim_end_matches('/')
+                            && saved.device_id == device.device_id
+                            && saved.session.starts_with("tls_")
+                    })
+                    .map(|_| saved.session),
+                // Only migrate a pre-0.5.57 session on an existing hosted
+                // connection. A later CLI pairing cannot establish its origin.
+                Err(_) if value.starts_with("tls_") => {
+                    if let Some(hosted) = device
+                        .as_ref()
+                        .filter(|d| d.server_url.trim_end_matches('/') == CLOUD_URL)
+                    {
+                        let _ = self.save_session(hosted, &value);
+                        Some(value)
+                    } else {
+                        let _ = self.delete_session();
+                        None
+                    }
+                }
+                Err(_) => None,
+            },
+            Err(keyring::Error::NoEntry) => None,
+            Err(_) => return Err(CommandError::new("keychain")),
+        };
+        Ok((device, session))
+    }
+
+    pub fn save_session(&self, device: &Credentials, session: &str) -> CmdResult<()> {
+        let value = serde_json::to_string(&SavedSession {
+            server: device.server_url.trim_end_matches('/').to_owned(),
+            device_id: device.device_id.clone(),
+            session: session.to_owned(),
+        })
+        .map_err(|_| CommandError::new("keychain"))?;
+        self.entry()?
+            .set_password(&value)
+            .map_err(|_| CommandError::new("keychain"))
+    }
+
+    pub fn delete_session(&self) -> CmdResult<()> {
+        map_delete_result(self.entry()?.delete_credential())
+    }
 }
 
 fn map_delete_result(result: Result<(), keyring::Error>) -> CmdResult<()> {
@@ -234,10 +315,6 @@ fn map_delete_result(result: Result<(), keyring::Error>) -> CmdResult<()> {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err(CommandError::new("keychain")),
     }
-}
-
-pub fn delete_session(service: &str) -> CmdResult<()> {
-    map_delete_result(keyring_entry(service)?.delete_credential())
 }
 
 pub fn clean_email(email: &str) -> Option<String> {
@@ -269,7 +346,7 @@ fn status_error(status: u16, body: &[u8]) -> CommandError {
         (429, _) => CommandError::new("rate_limited"),
         (503, _) => CommandError::new("unavailable"),
         (400, Some("bad_email")) => CommandError::new("bad_email"),
-        _ => CommandError::from_status(status),
+        _ => CommandError::from_http(status, body),
     }
 }
 
@@ -541,7 +618,16 @@ impl LeaderboardProfile {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+// Optional wire fields may be absent on old servers or clients, never null.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
+#[derive(serde::Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct LeaderboardEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -549,16 +635,61 @@ struct LeaderboardEntry {
     rank: u64,
     alias: String,
     total_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    tool_tokens: Option<BTreeMap<String, u64>>,
     is_me: bool,
 }
 
-// Deserialize before crossing the WebView boundary. Only public totals and the
-// caller's own participation state belong in this view.
+impl LeaderboardEntry {
+    fn valid_tools(&self, supported: bool) -> bool {
+        const KEYS: [&str; 9] = [
+            "claude",
+            "codex",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "qoder",
+            "opencode",
+            "cursor",
+            "other",
+        ];
+        if self.total_tokens > (1 << 53) - 1 {
+            return false;
+        }
+        let Some(tools) = &self.tool_tokens else {
+            return !supported || !self.is_me;
+        };
+        // u64 rejects signed/fractional values. A matching safe total bounds
+        // each bucket too. Reject unknown keys instead of forwarding tool IDs.
+        supported
+            && tools.len() == KEYS.len()
+            && KEYS.iter().all(|&key| tools.contains_key(key))
+            && tools.values().copied().try_fold(0_u64, u64::checked_add) == Some(self.total_tokens)
+    }
+}
+
+// Deserialize and validate the fixed leaderboard contract before crossing the WebView boundary.
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Leaderboard {
     #[serde(skip_serializing_if = "Option::is_none")]
     supports_profiles: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    supports_tool_usage: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    share_tools: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     profile: Option<LeaderboardProfile>,
     period: String,
@@ -586,13 +717,22 @@ fn parse_leaderboard(body: Value, period: &str) -> CmdResult<Leaderboard> {
         serde_json::from_value(body).map_err(|_| CommandError::new("server"))?;
     let valid_profile =
         |p: &LeaderboardProfile| board.supports_profiles == Some(true) && p.valid(false);
+    let supports_tools = board.supports_tool_usage == Some(true);
     if board.period != period
         || board.entries.len() > 50
+        || supports_tools != board.share_tools.is_some()
+        || (!board.joined && board.share_tools == Some(true))
+        || board.me.as_ref().is_some_and(|entry| !entry.is_me)
         || !board.profile.as_ref().is_none_or(valid_profile)
         || (!board.joined && (board.profile.is_some() || board.me.is_some()))
         || board.entries.iter().chain(&board.me).any(|entry| {
-            !entry.profile.as_ref().is_none_or(valid_profile)
-                || (entry.is_me && (!board.joined || entry.profile != board.profile))
+            !entry.valid_tools(supports_tools)
+                || !entry.profile.as_ref().is_none_or(valid_profile)
+                || (entry.is_me
+                    && (!board.joined
+                        || entry.profile != board.profile
+                        || board.alias.as_ref() != Some(&entry.alias)
+                        || board.me.as_ref() != Some(entry)))
         })
     {
         return Err(CommandError::new("server"));
@@ -618,20 +758,34 @@ pub fn leaderboard_preview(server: &str, session: &str) -> CmdResult<Leaderboard
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IdentityChange {
-    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    profile: Option<LeaderboardProfile>,
+    // Absent preserves the published snapshot; explicit null requests anonymity.
+    #[serde(default, deserialize_with = "present")]
+    profile: Option<Option<LeaderboardProfile>>,
     expected_alias: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    share_tools: Option<bool>,
 }
 
 fn membership_body(joined: bool, identity: Option<IdentityChange>) -> CmdResult<Value> {
     let mut request = json!({ "joined": joined });
     if let Some(change) = identity {
-        if !joined || change.profile.as_ref().is_some_and(|p| !p.valid(false)) {
+        if !joined {
             return Err(CommandError::new("bad_request"));
         }
-        request["profile"] = json!(change.profile);
+        if let Some(profile) = change.profile {
+            if profile.as_ref().is_some_and(|p| !p.valid(false)) {
+                return Err(CommandError::new("bad_request"));
+            }
+            request["profile"] = json!(profile);
+        } else if change.share_tools.is_none() || change.expected_alias.is_none() {
+            // A sharing-only edit must target an existing membership.
+            return Err(CommandError::new("bad_request"));
+        }
         if let Some(alias) = change.expected_alias {
             request["expectedAlias"] = json!(alias);
+        }
+        if let Some(share) = change.share_tools {
+            request["shareTools"] = json!(share);
         }
     }
     Ok(request)
@@ -841,6 +995,21 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn account_rejection_needs_the_server_error_and_status() {
+        let rejected = br#"{"error":"unauthorized"}"#;
+        assert_eq!(status_error(401, rejected).kind, "unauthorized");
+        assert_eq!(
+            status_error(401, br#"{"error":"invalid_login_code"}"#).kind,
+            "bad_code"
+        );
+        assert_eq!(status_error(401, b"Proxy login").kind, "server");
+        assert_eq!(status_error(401, br#"{"error":"unknown"}"#).kind, "server");
+        for status in [403, 407, 408, 429, 500, 503] {
+            assert_ne!(status_error(status, rejected).kind, "unauthorized");
+        }
+    }
+
+    #[test]
     fn leaderboard_public_profile_is_scoped_and_bounded() {
         let profile = json!({"publicId":"TLID-A1B2C3D4E5F6", "provider":"github", "displayName":"dev-123", "avatar":null});
         let mut response = json!({
@@ -911,6 +1080,102 @@ mod tests {
     }
 
     #[test]
+    fn leaderboard_sharing_requires_an_explicit_boolean_in_the_identity_change() {
+        for share in [false, true] {
+            let change = json!({"profile":null, "expectedAlias":"TL-EXAMPLE", "shareTools":share});
+            let identity = serde_json::from_value(change).unwrap();
+            assert_eq!(
+                membership_body(true, Some(identity)).unwrap(),
+                json!({"joined":true, "profile":null, "expectedAlias":"TL-EXAMPLE", "shareTools":share})
+            );
+        }
+        for invalid in [
+            json!({"shareTools":true}),
+            json!({"expectedAlias":"TL-EXAMPLE"}),
+            json!({}),
+        ] {
+            let identity = serde_json::from_value(invalid).unwrap();
+            assert!(membership_body(true, Some(identity)).is_err());
+        }
+        for invalid in [
+            json!({"profile":null, "shareTools":null}),
+            json!({"profile":null, "shareTools":1}),
+            json!({"profile":null, "shareTools":"false"}),
+        ] {
+            assert!(serde_json::from_value::<IdentityChange>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn leaderboard_validates_tool_keys_safe_sums_and_self_visibility() {
+        let tools = json!({"claude":50,"codex":40,"antigravity":0,"dsh":0,"zcode":0,
+                           "qoder":0,"opencode":0,"cursor":0,"other":1});
+        let row =
+            json!({"rank":1,"alias":"TL-SELF","totalTokens":91,"isMe":true,"toolTokens":tools});
+        let mut response = json!({
+            "period":"month","from":"2026-12-01","to":"2026-12-17","timeZone":"UTC",
+            "joined":true,"alias":"TL-SELF","participantCount":2,"me":row,
+            "supportsToolUsage":true,"shareTools":false,
+            "entries":[row,{"rank":2,"alias":"TL-OTHER","totalTokens":50,"isMe":false}]
+        });
+        let parse = |body| parse_leaderboard(body, "month");
+        assert_eq!(
+            serde_json::to_value(parse(response.clone()).unwrap()).unwrap(),
+            response
+        );
+        let mut hidden = response.clone();
+        hidden["entries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("toolTokens");
+        hidden["me"] = hidden["entries"][0].clone();
+        assert!(parse(hidden).is_err());
+        let mut wrong_self = response.clone();
+        wrong_self["me"]["toolTokens"]["claude"] = json!(49);
+        wrong_self["me"]["toolTokens"]["codex"] = json!(41);
+        assert!(parse(wrong_self).is_err());
+        response["entries"][1]["toolTokens"] = tools;
+        response["entries"][1]["toolTokens"]["claude"] = json!(9);
+        assert!(parse(response.clone()).is_ok());
+        for bad in [
+            json!(null),
+            json!(-1),
+            json!(9.5),
+            json!(10),
+            json!(u64::MAX),
+        ] {
+            let mut invalid = response.clone();
+            invalid["entries"][1]["toolTokens"]["claude"] = bad;
+            assert!(parse(invalid).is_err());
+        }
+        for invalid in [
+            json!(null),
+            json!([9, 40, 0, 0, 0, 0, 0, 0, 1]),
+            json!({"codex":50}),
+        ] {
+            let mut bad = response.clone();
+            bad["entries"][1]["toolTokens"] = invalid;
+            assert!(parse(bad).is_err());
+        }
+        let mut raw = response.clone();
+        let bucket = raw["entries"][1]["toolTokens"].as_object_mut().unwrap();
+        bucket.remove("other");
+        bucket.insert("private-tool".into(), json!(1));
+        assert!(parse(raw).is_err());
+        let mut unsafe_total = response.clone();
+        unsafe_total["entries"][1]["totalTokens"] = json!(1_u64 << 53);
+        unsafe_total["entries"][1]["toolTokens"]["claude"] = json!((1_u64 << 53) - 41);
+        assert!(parse(unsafe_total).is_err());
+        response.as_object_mut().unwrap().remove("shareTools");
+        assert!(parse(response.clone()).is_err());
+        response
+            .as_object_mut()
+            .unwrap()
+            .remove("supportsToolUsage");
+        assert!(parse(response).is_err());
+    }
+
+    #[test]
     fn github_profile_is_a_single_login_on_a_fixed_origin() {
         assert_eq!(
             github_profile_url("dev-123").as_deref(),
@@ -975,8 +1240,9 @@ mod tests {
         let code = accounts::stage_code(&conn, email, now).unwrap();
         accounts::mark_sent(&conn, email).unwrap();
         let login = accounts::login(&mut conn, email, code.expose(), now).unwrap();
-        let state = AppState::new(conn, Arc::new(ManualClock::new(now)))
-            .with_reader(db::open_reader(&db_path).unwrap());
+        let clock = Arc::new(ManualClock::new(now));
+        let state =
+            AppState::new(conn, clock.clone()).with_reader(db::open_reader(&db_path).unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(tokenlens_server::serve(
@@ -987,37 +1253,77 @@ mod tests {
         tokio::task::spawn_blocking(move || {
             let session = login.session.expose();
             let read = || leaderboard(&server, session, "week").unwrap();
+            // The real desktop refresh on day 29 must keep day 30's board accessible.
+            const DAY: i64 = 24 * 60 * 60 * 1000;
+            clock.advance_ms(29 * DAY);
+            assert_eq!(account_info(&server, session).unwrap().email, email);
+            clock.advance_ms(DAY);
             let mut preview = leaderboard_preview(&server, session).unwrap();
-            assert!(!read().joined);
+            let initial = read();
+            assert!(!initial.joined);
+            assert_eq!(initial.supports_tool_usage, Some(true));
+            assert_eq!(initial.share_tools, Some(false));
             assert!(preview.provider == ProfileProvider::Custom);
             let id = preview.public_id.clone();
             preview.display_name = "Pine".into();
             let publish = IdentityChange {
-                profile: Some(preview),
+                profile: Some(Some(preview)),
                 expected_alias: None,
+                share_tools: Some(true),
             };
             set_leaderboard_joined(&server, session, true, Some(publish)).unwrap();
             let published = read();
             assert!(published.me.is_none() && published.joined);
+            assert_eq!(published.share_tools, Some(true));
             assert_eq!(published.profile.unwrap().display_name, "Pine");
             set_leaderboard_joined(&server, session, true, None).unwrap();
             assert_eq!(read().profile.unwrap().public_id, id);
+            assert_eq!(read().share_tools, Some(true));
+            // A tool-only edit must not resend, refresh or delete the published profile.
+            let edit = json!({"expectedAlias":published.alias, "shareTools":false});
+            let identity = serde_json::from_value(edit).unwrap();
+            set_leaderboard_joined(&server, session, true, Some(identity)).unwrap();
+            let hidden = read();
+            assert_eq!(hidden.share_tools, Some(false));
+            assert_eq!(hidden.profile.unwrap().display_name, "Pine");
+            assert_ne!(published.alias, hidden.alias);
             set_leaderboard_joined(
                 &server,
                 session,
                 true,
                 Some(IdentityChange {
-                    profile: None,
-                    expected_alias: published.alias.clone(),
+                    profile: Some(None),
+                    expected_alias: hidden.alias.clone(),
+                    share_tools: Some(false),
                 }),
             )
             .unwrap();
             let anonymous = read();
-            assert_ne!(anonymous.alias, published.alias);
+            assert_ne!(anonymous.alias, hidden.alias);
             assert!(anonymous.profile.is_none() && anonymous.joined);
+            assert_eq!(anonymous.share_tools, Some(false));
+            let stale = IdentityChange {
+                profile: Some(None),
+                expected_alias: hidden.alias,
+                share_tools: Some(true),
+            };
+            assert_eq!(
+                set_leaderboard_joined(&server, session, true, Some(stale))
+                    .unwrap_err()
+                    .status,
+                Some(412)
+            );
+            assert_eq!(read().share_tools, Some(false));
             set_leaderboard_joined(&server, session, false, None).unwrap();
             assert!(!read().joined);
             assert_eq!(leaderboard_preview(&server, session).unwrap().public_id, id);
+
+            // Board reads and settings edits are not foreground renewals.
+            clock.advance_ms(29 * DAY);
+            assert!(matches!(
+                account_info(&server, session),
+                Err(error) if error.kind == "unauthorized"
+            ));
         })
         .await
         .unwrap();

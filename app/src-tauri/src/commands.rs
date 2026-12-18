@@ -2,12 +2,11 @@
 //! ingest and read tokens never leave this process's Rust side.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use collector_core::credentials::{
-    self, CredentialStore, Credentials, KeychainStore, PairError, default_display_name,
-    this_platform,
+    self, Credentials, PairError, default_display_name, this_platform,
 };
 use collector_core::state::State;
 use collector_core::sync;
@@ -16,6 +15,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use usage_event::envelope::{FormFactor, PairClaimResponse, PairCodeResponse};
 
+use crate::account::{Keychain, SignedIn};
 use crate::collector::{self, Collector, Destination, Event, KEYCHAIN_ERROR, LOCAL_ERROR, Notify};
 use crate::config::{self, Paths};
 use crate::local::{self, LocalServer};
@@ -35,11 +35,16 @@ pub struct AppState {
     /// touches the keychain (and never triggers its prompts).
     local_credentials: Mutex<Option<Credentials>>,
     server_credentials: Mutex<Option<Credentials>>,
-    #[cfg(test)]
-    credential_override: Option<std::sync::Arc<collector_core::credentials::MemoryStore>>,
+    keychain: Arc<Keychain>,
+    restore_pending: AtomicBool,
     /// Account session and its email (D049); keychain-only, never reaches the
     /// WebView. Status polling reads the cached email without a request.
     account_session: Mutex<Option<String>>,
+    /// Generation of the last explicit login, pairing, rotation or sign-out.
+    /// Automatic expiry removes the connection but does not cancel a login
+    /// already in progress. Every new connection advances this generation.
+    login_revision: Arc<AtomicU64>,
+    account_expired: AtomicBool,
     account_email: Mutex<Option<String>>,
     account_provider: Mutex<Option<String>>,
     account_display_name: Mutex<Option<String>>,
@@ -53,49 +58,40 @@ pub struct AppState {
     menu_bar_total: AtomicBool,
     /// Serializes pairing, disconnects, credential rotation and account changes.
     connection: Mutex<()>,
+    /// Reissuing a binding rotates its tokens. Never issue twice concurrently.
+    issuing_device: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg(not(test))]
-fn load_saved_server(paths: &Paths) -> Result<Option<Credentials>, credentials::CredentialError> {
-    KeychainStore::new(&paths.keychain_service).load()
-}
-
-#[cfg(test)]
-fn load_saved_server(_paths: &Paths) -> Result<Option<Credentials>, credentials::CredentialError> {
-    Ok(None)
-}
-
-#[cfg(not(test))]
-fn load_saved_session(paths: &Paths) -> Option<String> {
-    crate::account::load_session(&paths.keychain_service)
-}
-
-#[cfg(test)]
-fn load_saved_session(_paths: &Paths) -> Option<String> {
-    None
-}
-
 impl AppState {
     pub fn load(paths: Paths) -> Self {
+        let keychain = Arc::new(Keychain::new(&paths.keychain_service));
+        Self::load_with_keychain(paths, keychain)
+    }
+
+    fn load_with_keychain(paths: Paths, keychain: Arc<Keychain>) -> Self {
         let collector = Collector::new();
         let remote = Remote::new();
-        #[cfg(test)]
-        let credential_override = Some(std::sync::Arc::new(
-            collector_core::credentials::MemoryStore::default(),
-        ));
-        let (server_credentials, keychain_available) = match load_saved_server(&paths) {
-            Ok(credentials) => (credentials, true),
-            Err(_) => {
-                collector.set_error(Some(KEYCHAIN_ERROR));
-                (None, false)
-            }
+        // This is a tombstone for *both* entries, even if neither deletion
+        // succeeded. Never resurrect a retired connection on a keychain retry.
+        let marker = paths.state_dir.join("account-expired").try_exists();
+        let account_expired = matches!(marker, Ok(true));
+        let saved = match marker {
+            Ok(true) => Ok((None, None)),
+            Ok(false) => keychain.restore(),
+            Err(_) => Err(CommandError::new("keychain")),
         };
+        let restore_pending = saved.is_err();
+        if restore_pending {
+            collector.set_error(Some(KEYCHAIN_ERROR));
+        }
+        let (server_credentials, account_session) = saved.unwrap_or_default();
         let legacy_local_queue = legacy_queue_required(&paths.state_dir);
-        let new_install = keychain_available
+        let new_install = !restore_pending
+            && !account_expired
             && server_credentials.is_none()
             && !paths.state_dir.join("local-device.json").exists()
             && !paths.state_dir.join("app-initialized").exists();
@@ -110,7 +106,6 @@ impl AppState {
                 }
             };
         let menu_bar_total = AtomicBool::new(config::menu_bar_total_enabled(&paths.state_dir));
-        let account_session = load_saved_session(&paths);
         Self {
             paths,
             collector,
@@ -119,9 +114,11 @@ impl AppState {
             legacy_local_queue,
             local_credentials: Mutex::new(local_credentials),
             server_credentials: Mutex::new(server_credentials),
-            #[cfg(test)]
-            credential_override,
+            keychain,
+            restore_pending: AtomicBool::new(restore_pending),
             account_session: Mutex::new(account_session),
+            login_revision: Arc::new(AtomicU64::new(0)),
+            account_expired: AtomicBool::new(account_expired),
             account_email: Mutex::new(None),
             account_provider: Mutex::new(None),
             account_display_name: Mutex::new(None),
@@ -131,6 +128,7 @@ impl AppState {
             google_flow: Mutex::new(None),
             menu_bar_total,
             connection: Mutex::new(()),
+            issuing_device: Mutex::new(()),
         }
     }
 
@@ -138,20 +136,30 @@ impl AppState {
         self.menu_bar_total.load(Ordering::Relaxed)
     }
 
-    fn save_account_session(&self, session: &str) -> CmdResult<()> {
-        #[cfg(test)]
-        if self.credential_override.is_some() {
+    /// Caller holds connection. A locked store is not an empty store: retry
+    /// the pair together and never attach a late session to an adopted device.
+    fn retry_restore_locked(&self) -> CmdResult<()> {
+        if !self.restore_pending.load(Ordering::Acquire) {
             return Ok(());
         }
-        crate::account::save_session(&self.paths.keychain_service, session)
-    }
-
-    fn delete_account_session(&self) -> CmdResult<()> {
-        #[cfg(test)]
-        if self.credential_override.is_some() {
-            return Ok(());
+        if self
+            .paths
+            .state_dir
+            .join("account-expired")
+            .try_exists()
+            .map_err(|_| CommandError::new("keychain"))?
+        {
+            self.account_expired.store(true, Ordering::Release);
+        } else if let (Some(credentials), session) = self.keychain.restore()? {
+            self.login_revision.fetch_add(1, Ordering::AcqRel);
+            *lock(&self.server_credentials) = Some(credentials);
+            *lock(&self.account_session) = session;
         }
-        crate::account::delete_session(&self.paths.keychain_service)
+        self.restore_pending.store(false, Ordering::Release);
+        if self.collector.live().last_error.as_deref() == Some(KEYCHAIN_ERROR) {
+            self.collector.set_error(None);
+        }
+        Ok(())
     }
 
     pub fn credentials(&self) -> Option<Credentials> {
@@ -172,8 +180,30 @@ impl AppState {
         lock(&self.account_session).clone()
     }
 
+    fn account_connection(&self) -> Option<(String, Credentials)> {
+        let _guard = lock(&self.connection);
+        Some((self.account_session()?, self.server_credentials()?))
+    }
+
     fn account_email(&self) -> Option<String> {
         lock(&self.account_email).clone()
+    }
+
+    fn set_account_expired(&self, expired: bool) {
+        // Repeat the idempotent disk operation even for an unchanged flag:
+        // a prior attempt may have failed. Status polls only read memory.
+        let marker = self.paths.state_dir.join("account-expired");
+        if expired {
+            let _ = std::fs::create_dir_all(&self.paths.state_dir)
+                .and_then(|()| std::fs::File::create_new(marker));
+        } else {
+            let _ = std::fs::remove_file(marker);
+        }
+        self.account_expired.store(expired, Ordering::Release);
+    }
+
+    pub(crate) fn login_revision(&self) -> u64 {
+        self.login_revision.load(Ordering::Acquire)
     }
 
     fn require_credentials(&self) -> CmdResult<Credentials> {
@@ -183,25 +213,6 @@ impl AppState {
     fn require_server(&self) -> CmdResult<Credentials> {
         self.server_credentials()
             .ok_or(CommandError::new("not_paired"))
-    }
-
-    fn save_server_credentials(
-        &self,
-        next: &Credentials,
-    ) -> Result<(), credentials::CredentialError> {
-        #[cfg(test)]
-        if let Some(store) = &self.credential_override {
-            return store.save(next);
-        }
-        KeychainStore::new(&self.paths.keychain_service).save(next)
-    }
-
-    fn delete_server_credentials(&self) -> Result<bool, credentials::CredentialError> {
-        #[cfg(test)]
-        if let Some(store) = &self.credential_override {
-            return store.delete();
-        }
-        KeychainStore::new(&self.paths.keychain_service).delete()
     }
 
     pub fn is_paused(&self) -> bool {
@@ -246,6 +257,7 @@ pub struct AppStatus {
     pub cloud_server: &'static str,
     /// Signed-in account, when this computer has one.
     pub account_email: Option<String>,
+    pub account_expired: bool,
     /// Sign-in method ("github"/"google") when the server reports one (D051).
     pub account_provider: Option<String>,
     /// Public provider profile used for the sidebar, not a login credential.
@@ -328,6 +340,7 @@ pub fn status<R: tauri::Runtime>(app: &AppHandle<R>) -> AppStatus {
         form_factor: crate::device::detected_form_factor(),
         cloud_server: crate::account::CLOUD_URL,
         account_email: state.account_email(),
+        account_expired: state.account_expired.load(Ordering::Acquire),
         account_provider: lock(&state.account_provider).clone(),
         account_display_name: lock(&state.account_display_name).clone(),
         account_avatar_url: lock(&state.account_avatar_url).clone(),
@@ -367,7 +380,12 @@ fn notifier<R: tauri::Runtime>(app: &AppHandle<R>) -> Notify {
 
 fn expire_connection_notifier<R: tauri::Runtime>(app: &AppHandle<R>) -> collector::Expired {
     let app = app.clone();
-    Arc::new(move |credentials| expire_server_connection(&app, credentials))
+    collector::Expired {
+        revision: Arc::clone(&app.state::<AppState>().login_revision),
+        report: Arc::new(move |credentials, revision| {
+            expire_server_connection(&app, credentials, revision)
+        }),
+    }
 }
 
 fn ensure_local_initialized(state: &AppState) -> Option<Credentials> {
@@ -461,32 +479,16 @@ fn remove_server_queue(paths: &Paths, device_id: &str) {
     }
 }
 
-/// Disconnects only the network destination, preserving the local database,
-/// credentials, queue and pause preference. The caller holds `connection`.
-fn forget_pairing_locked<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<()> {
+/// Local history, the local queue and the pause preference all survive.
+fn disconnect_locked<R: tauri::Runtime>(app: &AppHandle<R>, expired: bool) {
     let state = app.state::<AppState>();
-    // A keychain failure leaves the current connection usable; local collection
-    // is never retired or deleted when disconnecting a network server.
-    state
-        .delete_server_credentials()
-        .map_err(|_| CommandError::new("keychain"))?;
     state.collector.stop();
     if let Some(previous) = lock(&state.server_credentials).take() {
         remove_server_queue(&state.paths, &previous.device_id);
     }
+    clear_account_memory(&state, expired);
     state.collector.reset();
-    // Starting is still gated by pause and the updater's own lifecycle gate.
     start_collector(app);
-    Ok(())
-}
-
-#[cfg(test)]
-fn forget_pairing<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<()> {
-    let state = app.state::<AppState>();
-    let _connection = lock(&state.connection);
-    forget_pairing_locked(app)?;
-    changed(app, Poke::Paired);
-    Ok(())
 }
 
 /// Only an actual server 401 reaches this routine. Match the whole credential,
@@ -494,17 +496,18 @@ fn forget_pairing<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<()> {
 pub(crate) fn handle_server_unauthorized<R: tauri::Runtime>(
     app: &AppHandle<R>,
     observed: Credentials,
+    revision: u64,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
     debug_assert!(!local::is_local(&observed));
     {
         let _connection = lock(&state.connection);
-        if state.server_credentials().as_ref() != Some(&observed) {
+        if state.login_revision() != revision
+            || state.server_credentials().as_ref() != Some(&observed)
+        {
             return Err(CommandError::new("unauthorized"));
         }
-        forget_pairing_locked(app)?;
-        let _ = state.delete_account_session();
-        clear_account_memory(&state);
+        expire_connection_locked(app)?;
     }
     changed(app, Poke::Expired);
     // The rejected read keeps its error; this response already contains only
@@ -514,30 +517,71 @@ pub(crate) fn handle_server_unauthorized<R: tauri::Runtime>(
 
 /// This runs off the collector/uploader threads. `stop()` joins those threads,
 /// so it must never be called synchronously from their status sinks.
-fn expire_server_connection<R: tauri::Runtime>(app: &AppHandle<R>, observed: Credentials) {
+fn expire_server_connection<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    observed: Credentials,
+    revision: u64,
+) {
     let app = app.clone();
     drop(tauri::async_runtime::spawn_blocking(move || {
-        let _ = handle_server_unauthorized(&app, observed);
+        let _ = handle_server_unauthorized(&app, observed, revision);
     }));
 }
 
+enum Adoption {
+    Pair,
+    Rotate,
+    Login(SignedIn),
+}
+
+/// Caller holds connection. Commit the device and its account before a new
+/// uploader can capture the generation (including its very first heartbeat).
 fn adopt_locked<R: tauri::Runtime>(
     app: &AppHandle<R>,
     next: Credentials,
-    rotating: bool,
+    change: Adoption,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
+    match &change {
+        Adoption::Pair => {
+            if state.account_session().is_some() {
+                return Err(CommandError::new("account_mismatch"));
+            }
+            // Also retire a leftover entry not loaded into memory at startup.
+            state.keychain.delete_session()?;
+        }
+        Adoption::Login(signed) => state.keychain.save_session(&next, &signed.session)?,
+        Adoption::Rotate => {}
+    }
     let saved = state
-        .save_server_credentials(&next)
+        .keychain
+        .device
+        .save(&next)
         .map_err(|_| CommandError::new("keychain"));
-    // Rotation already invalidated the old credentials on the server: keep the
-    // replacement in memory even when the keychain cannot persist it.
-    if saved.is_err() && !rotating {
+    if saved.is_err() && !matches!(change, Adoption::Rotate) {
+        if matches!(change, Adoption::Login(_)) {
+            // Roll back only the *live* pair, never a pre-request snapshot
+            // that may since have expired.
+            if let (Some(old), Some(session)) =
+                (state.server_credentials(), state.account_session())
+            {
+                let _ = state.keychain.save_session(&old, &session);
+            } else {
+                let _ = state.keychain.delete_session();
+            }
+        }
         return saved;
     }
     state.collector.stop();
     state.collector.reset();
     *lock(&state.server_credentials) = Some(next);
+    if let Adoption::Login(signed) = change {
+        set_signed_in_account(&state, signed);
+    } else {
+        state.login_revision.fetch_add(1, Ordering::AcqRel);
+        state.set_account_expired(false);
+    }
+    // Rotation already invalidated the old credentials on the server.
     if saved.is_err() {
         state.collector.set_error(Some(KEYCHAIN_ERROR));
     }
@@ -545,25 +589,14 @@ fn adopt_locked<R: tauri::Runtime>(
     saved
 }
 
-fn adopt<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    next: Credentials,
-    rotating: bool,
-) -> CmdResult<()> {
-    let saved = {
+fn adopt<R: tauri::Runtime>(app: &AppHandle<R>, next: Credentials) -> CmdResult<()> {
+    {
         let state = app.state::<AppState>();
         let _connection = lock(&state.connection);
-        // A device-only pairing must not inherit an account session, including
-        // one established while the pairing request was in flight.
-        if !rotating && state.account_session().is_some() {
-            return Err(CommandError::new("account_mismatch"));
-        }
-        adopt_locked(app, next, rotating)
-    };
-    if saved.is_ok() || rotating {
-        changed(app, Poke::Paired);
+        adopt_locked(app, next, Adoption::Pair)?;
     }
-    saved
+    changed(app, Poke::Paired);
+    Ok(())
 }
 
 fn legacy_queue_required(state_dir: &std::path::Path) -> bool {
@@ -662,24 +695,13 @@ pub fn finish_update_and_resume<R: tauri::Runtime>(app: &AppHandle<R>) {
 }
 
 /// Restarting runs a full scan, an upload round and a heartbeat right away.
-pub fn restart_collector(app: &AppHandle) -> CmdResult<AppStatus> {
+pub fn restart_collector<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<AppStatus> {
     let state = app.state::<AppState>();
     let _connection = lock(&state.connection);
     if !state.is_paused() {
         let _ = ensure_local_initialized(&state);
     }
-    if state.collector.live().last_error.as_deref() == Some(KEYCHAIN_ERROR) {
-        match load_saved_server(&state.paths) {
-            Ok(None) => state.collector.set_error(None),
-            Ok(Some(credentials)) => {
-                if state.server_credentials().is_none() {
-                    *lock(&state.server_credentials) = Some(credentials);
-                }
-                state.collector.set_error(None);
-            }
-            Err(_) => {}
-        }
-    }
+    state.retry_restore_locked()?;
     state.require_credentials()?;
     if !state.is_paused() {
         state.collector.stop();
@@ -702,12 +724,12 @@ pub fn autostart_enabled<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<bool> 
 }
 
 #[cfg(debug_assertions)]
-fn write_autostart(_app: &AppHandle, _enabled: bool) -> CmdResult<()> {
+fn write_autostart<R: tauri::Runtime>(_app: &AppHandle<R>, _enabled: bool) -> CmdResult<()> {
     Ok(())
 }
 
 #[cfg(not(debug_assertions))]
-fn write_autostart(app: &AppHandle, enabled: bool) -> CmdResult<()> {
+fn write_autostart<R: tauri::Runtime>(app: &AppHandle<R>, enabled: bool) -> CmdResult<()> {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
     let result = if enabled {
@@ -810,10 +832,11 @@ pub async fn dashboard_get(
     let url = remote::dashboard_path(&path, &query.unwrap_or_default())?;
     blocking(app, move |app| {
         let state = app.state::<AppState>();
+        let revision = state.login_revision();
         let credentials = state.require_credentials()?;
         match state.remote.get(&credentials, &url) {
             Err(error) if !local::is_local(&credentials) && error.kind == "unauthorized" => {
-                handle_server_unauthorized(app, credentials)?;
+                handle_server_unauthorized(app, credentials, revision)?;
                 unreachable!("a rejected connection always returns its original error")
             }
             Ok(value) => {
@@ -854,12 +877,12 @@ pub async fn pair_device(
     };
     blocking(app, move |app| {
         let state = app.state::<AppState>();
-        if state.account_session().is_some() {
+        if LoginAttempt::begin(app)?.session.is_some() {
             return Err(CommandError::new("account_mismatch"));
         }
         let next = credentials::claim(state.remote.transport(), &server, &code, form_factor, &name)
             .map_err(pair_error)?;
-        adopt(app, next, false)?;
+        adopt(app, next)?;
         if autostart {
             let _ = write_autostart(app, true);
         }
@@ -883,33 +906,83 @@ pub async fn request_login_code(
     .await
 }
 
-/// Existing cloud credentials already identify this computer. Account login
-/// and device pairing are deliberately separate: refreshing a session must not
-/// create another device, change its tenant or replace its queue.
-fn reusable_server_credentials(state: &AppState, server: &str) -> CmdResult<Option<Credentials>> {
-    let Some(existing) = state.server_credentials() else {
-        return Ok(None);
-    };
-    if existing.server_url.trim_end_matches('/') != server.trim_end_matches('/') {
-        return Ok(None);
-    }
-    // A normal re-login keeps the connection without any network writes. Only
-    // an actually revoked server device is explicitly rebound, so both sides
-    // cannot keep different ideas of the current device after an outage.
-    match state.remote.get(&existing, "dashboard/health") {
-        Ok(_) => Ok(Some(existing)),
-        Err(error) if error.kind == "unauthorized" => {
-            // The health check does not mutate anything. Complete sign-in will
-            // clear the old session below and replace the revoked connection.
-            Ok(None)
+/// Capture the user's connection before exchanging a code or polling OAuth.
+/// No connection lock is held over a network request.
+struct LoginAttempt {
+    revision: u64,
+    device: Option<Credentials>,
+    session: Option<String>,
+    email: Option<String>,
+}
+
+impl LoginAttempt {
+    fn begin<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<Self> {
+        let state = app.state::<AppState>();
+        if state.restore_pending.load(Ordering::Acquire) {
+            restart_collector(app)?;
         }
-        Err(error) => Err(error),
+        let _connection = lock(&state.connection);
+        Ok(Self {
+            revision: state.login_revision(),
+            device: state.server_credentials(),
+            session: state.account_session(),
+            email: state.account_email(),
+        })
+    }
+
+    /// The *only* permissible change is automatic removal of this exact
+    /// connection. A subsequent pair, logout or even same-device login wins.
+    fn check_locked(&self, state: &AppState) -> CmdResult<bool> {
+        if state.login_revision() != self.revision {
+            return Err(CommandError::new("account_mismatch"));
+        }
+        let current = state.server_credentials();
+        if current.is_none() && state.account_session().is_none() {
+            return Ok(false);
+        }
+        if current != self.device || state.account_session() != self.session {
+            return Err(CommandError::new("account_mismatch"));
+        }
+        Ok(true)
+    }
+
+    fn same_server(&self, server: &str) -> Option<&Credentials> {
+        self.device
+            .as_ref()
+            .filter(|old| old.server_url.trim_end_matches('/') == server)
+    }
+
+    fn check_reuse(&self, state: &AppState, existing: &Credentials, email: &str) -> CmdResult<()> {
+        state.remote.get(existing, "dashboard/health")?;
+        let Some(session) = &self.session else {
+            return Err(CommandError::new("account_mismatch"));
+        };
+        let owner = match &self.email {
+            Some(cached) => cached.clone(),
+            // After offline startup distinguish a rejected session from an
+            // inconclusive network error and from a different, valid owner.
+            None => {
+                {
+                    let _guard = lock(&state.connection);
+                    if !self.check_locked(state)? {
+                        // The caller will rebind instead of using this result.
+                        return Ok(());
+                    }
+                }
+                crate::account::account_info(&existing.server_url, session)?.email
+            }
+        };
+        if owner != email {
+            return Err(CommandError::new("account_mismatch"));
+        }
+        Ok(())
     }
 }
 
-/// Clears any signed-in profile after switching or revoking an account,
-/// while preserving `server_credentials` updates for the caller.
+/// Publish a new login even when it reuses this device's current binding.
 fn set_signed_in_account(state: &AppState, signed: crate::account::SignedIn) {
+    state.login_revision.fetch_add(1, Ordering::AcqRel);
+    state.set_account_expired(false);
     *lock(&state.account_session) = Some(signed.session);
     *lock(&state.account_email) = Some(signed.email);
     *lock(&state.account_provider) = signed.provider;
@@ -924,95 +997,88 @@ fn spawn_logout(server: String, session: String) {
     }));
 }
 
-/// Finishes any sign-in: reuses this computer's existing cloud connection, or
-/// pairs exactly once for a new server. The account session never selects a
-/// tenant, and only Rust sees either credential.
-fn complete_account_sign_in(
-    app: &AppHandle,
-    state: &AppState,
+/// Finish email and both OAuth flows identically. Only a confirmed rejection
+/// retires an old connection. Never re-use an expired device or roll back to it.
+fn complete_account_sign_in<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    attempt: LoginAttempt,
     server: &str,
-    signed: crate::account::SignedIn,
+    signed: SignedIn,
     form_factor: FormFactor,
     name: &str,
     autostart: bool,
 ) -> CmdResult<AppStatus> {
+    let state = app.state::<AppState>();
     let server = collector_core::transport::validate_server_url(server)
         .map_err(|_| CommandError::new("bad_request"))?;
-    let previous_session = state.account_session().map(|session| {
-        let prev_server = state
-            .server_credentials()
-            .map_or_else(|| server.clone(), |c| c.server_url);
-        (prev_server, session)
-    });
     let new_session = signed.session.clone();
-    let mut replaced_device = None;
-    let next = if let Some(existing) = reusable_server_credentials(state, &server)? {
-        // A previous session belongs to this exact device. If the account is
-        // different or unverified, do not silently retain another space.
-        let bound_email = match state.account_email() {
-            Some(email) => Some(email),
-            None => previous_session
-                .as_ref()
-                .filter(|(prev_server, _)| {
-                    prev_server.trim_end_matches('/') == server.trim_end_matches('/')
-                })
-                .and_then(|(_, old_session)| {
-                    crate::account::account_info(&server, old_session)
-                        .ok()
-                        .map(|profile| profile.email)
-                }),
+    let commit = || -> CmdResult<()> {
+        let connected = {
+            let _connection = lock(&state.connection);
+            attempt.check_locked(&state)?
         };
-        if bound_email.as_deref() != Some(signed.email.as_str()) {
-            // Do not silently connect a different or unverified account to this
-            // space. Keep the working device untouched until explicitly reset.
-            return Err(CommandError::new("account_mismatch"));
+        if connected && let Some(old) = attempt.same_server(&server) {
+            let check = attempt.check_reuse(&state, old, &signed.email);
+            let guard = lock(&state.connection);
+            // If a concurrent 401 already disconnected this device, even a
+            // successful (but stale) health response cannot make it reusable.
+            if attempt.check_locked(&state)? {
+                match check {
+                    Ok(()) => {
+                        state.keychain.save_session(old, &signed.session)?;
+                        set_signed_in_account(&state, signed);
+                        return Ok(());
+                    }
+                    Err(error) if error.kind == "unauthorized" => {
+                        expire_connection_locked(app)?;
+                        drop(guard);
+                        changed(app, Poke::Expired);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
-        let _connection = lock(&state.connection);
-        if state.server_credentials().as_ref() != Some(&existing) {
-            return Err(CommandError::new("server"));
-        }
-        state.save_account_session(&signed.session)?;
-        set_signed_in_account(state, signed);
-        existing
-    } else {
-        // Persist the random id before asking for a device. A crash or a lost
-        // response can then safely retry without creating a second identity.
+        let _issuing = lock(&state.issuing_device);
         let binding = crate::device::client_binding_id(&state.paths.state_dir)
             .map_err(|_| CommandError::new("server"))?;
-        let next =
-            crate::account::create_device(&server, &signed.session, form_factor, name, &binding)?;
         {
             let _connection = lock(&state.connection);
-            let replaced = state.server_credentials();
-            state.save_account_session(&signed.session)?;
-            if let Err(error) = adopt_locked(app, next.clone(), false) {
-                if let Some((_, ref prev)) = previous_session {
-                    let _ = state.save_account_session(prev);
-                } else {
-                    let _ = state.delete_account_session();
-                }
-                return Err(error);
-            }
-            set_signed_in_account(state, signed);
-            replaced_device = replaced;
+            attempt.check_locked(&state)?;
         }
-        next
+        let next =
+            crate::account::create_device(&server, &signed.session, form_factor, name, &binding)?;
+        let replaced = {
+            let _connection = lock(&state.connection);
+            attempt.check_locked(&state)?;
+            let replaced = state
+                .server_credentials()
+                .filter(|old| old.device_id != next.device_id);
+            adopt_locked(app, next, Adoption::Login(signed))?;
+            replaced
+        };
+        drop(_issuing);
+        if let Some(previous) = replaced {
+            let path = format!("dashboard/devices/{}/revoke", previous.device_id);
+            let _ = state.remote.post(&previous, &path, &json!({}));
+        }
+        Ok(())
     };
-    if let Some(previous) = replaced_device.filter(|old| old.device_id != next.device_id) {
-        let path = format!("dashboard/devices/{}/revoke", previous.device_id);
-        let _ = state.remote.post(&previous, &path, &json!({}));
+    if let Err(error) = commit() {
+        // Dispose only the abandoned issuance, at its issuing server. The
+        // winner may have published the same session in the meantime.
+        if attempt.session.as_ref() != Some(&new_session)
+            && !state
+                .account_connection()
+                .is_some_and(|(active, _)| active == new_session)
+        {
+            spawn_logout(server, new_session);
+        }
+        return Err(error);
     }
-    debug_assert_eq!(
-        next.server_url.trim_end_matches('/'),
-        server.trim_end_matches('/')
-    );
-    // Only after the replacement session is safely persisted do we retire the
-    // captured old session on its original server. Never revoke the new one,
-    // and do not block sign-in if the old server is unreachable.
-    if let Some((prev_server, old_session)) = previous_session
-        && old_session != new_session
+    if let (Some(previous), Some(session)) = (attempt.device, attempt.session)
+        && session != new_session
     {
-        spawn_logout(prev_server, old_session);
+        spawn_logout(previous.server_url, session);
     }
     if autostart {
         let _ = write_autostart(app, true);
@@ -1042,20 +1108,42 @@ pub async fn login_account(
         name
     };
     blocking(app, move |app| {
-        let state = app.state::<AppState>();
+        let attempt = LoginAttempt::begin(app)?;
         let signed = crate::account::login(&server, &email, &code)?;
-        complete_account_sign_in(app, &state, &server, signed, form_factor, &name, autostart)
+        complete_account_sign_in(app, attempt, &server, signed, form_factor, &name, autostart)
     })
     .await
 }
 
-fn clear_account_memory(state: &AppState) {
+fn clear_account_memory(state: &AppState, expired: bool) {
+    state.set_account_expired(expired);
     lock(&state.account_session).take();
     lock(&state.account_email).take();
     lock(&state.account_provider).take();
     lock(&state.account_display_name).take();
     lock(&state.account_avatar_url).take();
     lock(&state.account_space).take();
+}
+
+/// Caller holds the connection lock and has matched the request snapshot.
+fn expire_connection_locked<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let signed_in = state.account_session().is_some();
+    // Persist the rejection before deleting either independent keychain item.
+    // A partial deletion, a locked keychain or a restart cannot undo it.
+    if signed_in {
+        state.set_account_expired(true);
+    }
+    let device_failed = state.keychain.device.delete().is_err();
+    if device_failed && !(signed_in && state.paths.state_dir.join("account-expired").is_file()) {
+        return Err(CommandError::new("keychain"));
+    }
+    let session_failed = signed_in && state.keychain.delete_session().is_err();
+    disconnect_locked(app, signed_in);
+    if device_failed || session_failed {
+        state.collector.set_error(Some(KEYCHAIN_ERROR));
+    }
+    Ok(())
 }
 
 /// Handles a revoked account session and its matching old cloud connection
@@ -1067,43 +1155,11 @@ fn handle_account_refresh<R: tauri::Runtime>(
     reply: CmdResult<crate::account::AccountProfile>,
 ) -> CmdResult<Option<String>> {
     let state = app.state::<AppState>();
-    if reply
-        .as_ref()
-        .is_err_and(|error| error.kind == "unauthorized")
-        && server.as_ref().is_some_and(|old| {
-            !local::is_local(old) && state.server_credentials().as_ref() == Some(old)
-        })
-    {
-        let _connection = lock(&state.connection);
-        if state.account_session().as_deref() == Some(session)
-            && state.server_credentials() == server
-        {
-            let result = forget_pairing_locked(app);
-            if result.is_ok() {
-                let _ = state.delete_account_session();
-                clear_account_memory(&state);
-            }
-            drop(_connection);
-            result?;
-            changed(app, Poke::Paired);
-            return Ok(None);
-        }
+    let guard = lock(&state.connection);
+    if state.account_session().as_deref() != Some(session) || state.server_credentials() != server {
+        return Ok(state.account_email());
     }
-    Ok(apply_account_refresh(&state, session, reply))
-}
-
-/// Applies a response only while its session is still current. Account writes
-/// share the connection lock, but the network request never holds it.
-fn apply_account_refresh(
-    state: &AppState,
-    session: &str,
-    reply: CmdResult<crate::account::AccountProfile>,
-) -> Option<String> {
-    let _connection = lock(&state.connection);
-    if state.account_session().as_deref() != Some(session) {
-        return state.account_email();
-    }
-    match reply {
+    Ok(match reply {
         Ok(profile) => {
             *lock(&state.account_email) = Some(profile.email.clone());
             *lock(&state.account_provider) = profile.provider;
@@ -1116,12 +1172,13 @@ fn apply_account_refresh(
         }
         // A revoked or expired session must not linger as "signed in".
         Err(error) if error.kind == "unauthorized" => {
-            let _ = state.delete_account_session();
-            clear_account_memory(state);
+            expire_connection_locked(app)?;
+            drop(guard);
+            changed(app, Poke::Expired);
             None
         }
         Err(_) => state.account_email(),
-    }
+    })
 }
 
 /// Confirms the saved account session still works and caches its public profile.
@@ -1131,16 +1188,11 @@ pub async fn refresh_account(caller: WebviewWindow) -> CmdResult<Option<String>>
     let app = caller.app_handle().clone();
     blocking(app, |app| {
         let state = app.state::<AppState>();
-        let Some(session) = state.account_session() else {
+        let Some((session, connection)) = state.account_connection() else {
             return Ok(None);
         };
-        let connection = state.server_credentials();
-        let server = connection.as_ref().map_or_else(
-            || crate::account::CLOUD_URL.to_owned(),
-            |c| c.server_url.clone(),
-        );
-        let reply = crate::account::account_info(&server, &session);
-        handle_account_refresh(app, &session, connection, reply)
+        let reply = crate::account::account_info(&connection.server_url, &session);
+        handle_account_refresh(app, &session, Some(connection), reply)
     })
     .await
 }
@@ -1191,6 +1243,7 @@ pub async fn poll_github_login(
     };
     blocking(app, move |app| {
         let state = app.state::<AppState>();
+        let attempt = LoginAttempt::begin(app)?;
         let device = lock(&state.github_device)
             .clone()
             .ok_or(CommandError::new("bad_request"))?;
@@ -1214,7 +1267,7 @@ pub async fn poll_github_login(
             crate::account::GitHubPoll::SignedIn(signed) => {
                 let next = complete_account_sign_in(
                     app,
-                    &state,
+                    attempt,
                     &server,
                     signed,
                     form_factor,
@@ -1370,6 +1423,7 @@ pub async fn poll_google_login(
     };
     blocking(app, move |app| {
         let state = app.state::<AppState>();
+        let attempt = LoginAttempt::begin(app)?;
         let flow = lock(&state.google_flow)
             .clone()
             .ok_or(CommandError::new("bad_request"))?;
@@ -1390,7 +1444,7 @@ pub async fn poll_google_login(
             crate::account::GooglePoll::SignedIn(signed) => {
                 let next = complete_account_sign_in(
                     app,
-                    &state,
+                    attempt,
                     &server,
                     signed,
                     form_factor,
@@ -1510,6 +1564,8 @@ pub async fn leaderboard_preview(
     leaderboard_request(caller, source, crate::account::leaderboard_preview).await
 }
 
+/// Tool sharing travels inside the identity change so a single account-bound
+/// request confirms both choices against the same membership.
 #[tauri::command]
 pub async fn set_leaderboard_joined(
     caller: WebviewWindow,
@@ -1530,16 +1586,52 @@ pub async fn account_pair_code(caller: WebviewWindow, rotate: bool) -> CmdResult
     let app = caller.app_handle().clone();
     blocking(app, move |app| {
         let state = app.state::<AppState>();
-        let session = state
-            .account_session()
+        let (session, connection) = state
+            .account_connection()
             .ok_or(CommandError::new("not_signed_in"))?;
-        let server = state
-            .server_credentials()
-            .map_or_else(|| crate::account::CLOUD_URL.to_owned(), |c| c.server_url);
-        let code = crate::account::pair_code(&server, &session, rotate)?;
+        let reply = crate::account::pair_code(&connection.server_url, &session, rotate);
+        if let Err(error) = &reply
+            && error.kind == "unauthorized"
+        {
+            handle_account_refresh(app, &session, Some(connection), Err(error.clone()))?;
+            return Err(error.clone());
+        }
+        if state.account_connection() != Some((session, connection)) {
+            return Err(CommandError::new("account_mismatch"));
+        }
+        let code = reply?;
         Ok(json!({ "code": code, "replaceable": true }))
     })
     .await
+}
+
+fn sign_out_locked<R: tauri::Runtime>(app: &AppHandle<R>) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    // Cancel any pending sign-in, including one whose old connection
+    // automatically expired just before this explicit action.
+    state.login_revision.fetch_add(1, Ordering::AcqRel);
+    let device = state.server_credentials();
+    let session = state.account_session();
+    // Remove orphans as well. Never guess a server for a lone session.
+    state.keychain.delete_session()?;
+    if state.keychain.device.delete().is_err() {
+        if let (Some(previous), Some(old)) = (&device, &session) {
+            let _ = state.keychain.save_session(previous, old);
+        }
+        return Err(CommandError::new("keychain"));
+    }
+    state.restore_pending.store(false, Ordering::Release);
+    if device.is_some() {
+        disconnect_locked(app, false);
+    } else {
+        clear_account_memory(&state, false);
+        if state.collector.live().last_error.as_deref() == Some(KEYCHAIN_ERROR) {
+            state.collector.set_error(None);
+        }
+    }
+    lock(&state.github_device).take();
+    lock(&state.google_flow).take();
+    Ok(())
 }
 
 /// Signs out of the account and disconnects this computer from its cloud space.
@@ -1554,24 +1646,11 @@ fn logout_account_with<R: tauri::Runtime>(
     let state = app.state::<AppState>();
     let (signed_out, disconnected) = {
         let _connection = lock(&state.connection);
-        let server = state
-            .server_credentials()
-            .map_or_else(|| crate::account::CLOUD_URL.to_owned(), |c| c.server_url);
-        let session = state.account_session();
-        let disconnected = state.server_credentials().is_some();
-        // If either keychain credential cannot be removed, leave the connection
-        // intact rather than pretending sign-out succeeded.
-        if session.is_some() {
-            state.delete_account_session()?;
-        }
-        if disconnected && let Err(error) = forget_pairing_locked(app) {
-            if let Some(ref previous) = session {
-                let _ = state.save_account_session(previous);
-            }
-            return Err(error);
-        }
-        clear_account_memory(&state);
-        (session.map(|session| (server, session)), disconnected)
+        let device = state.server_credentials();
+        let disconnected = device.is_some();
+        let signed_out = device.map(|c| c.server_url).zip(state.account_session());
+        sign_out_locked(app)?;
+        (signed_out, disconnected)
     };
     if let Some((server, session)) = signed_out {
         revoke_session(&server, &session);
@@ -1728,14 +1807,29 @@ pub async fn set_menu_bar_total(caller: WebviewWindow, enabled: bool) -> CmdResu
     blocking(app, move |app| apply_menu_bar_total(app, enabled)).await
 }
 
+fn device_post<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    credentials: &Credentials,
+    revision: u64,
+    path: &str,
+    body: &Value,
+) -> CmdResult<Value> {
+    let reply = app.state::<AppState>().remote.post(credentials, path, body);
+    if !local::is_local(credentials) && reply.as_ref().is_err_and(|e| e.kind == "unauthorized") {
+        handle_server_unauthorized(app, credentials.clone(), revision)?;
+    }
+    reply
+}
+
 #[tauri::command]
 pub async fn create_pair_code(caller: WebviewWindow) -> CmdResult<Value> {
     require_main(&caller)?;
     let app = caller.app_handle().clone();
     blocking(app, |app| {
         let state = app.state::<AppState>();
+        let revision = state.login_revision();
         let credentials = state.require_server()?;
-        let reply = state.remote.post(&credentials, "pair/codes", &json!({}))?;
+        let reply = device_post(app, &credentials, revision, "pair/codes", &json!({}))?;
         pair_code_reply(reply).ok_or(CommandError::new("server"))
     })
     .await
@@ -1765,11 +1859,16 @@ pub async fn rename_device(
         .ok_or(CommandError::new("bad_request"))?;
     blocking(app, move |app| {
         let state = app.state::<AppState>();
+        let revision = state.login_revision();
         let credentials = state.require_credentials()?;
         let path = format!("dashboard/devices/{device_id}/rename");
-        let reply = state
-            .remote
-            .post(&credentials, &path, &json!({ "displayName": name }))?;
+        let reply = device_post(
+            app,
+            &credentials,
+            revision,
+            &path,
+            &json!({ "displayName": name }),
+        )?;
         changed(app, Poke::Status);
         Ok(reply)
     })
@@ -1785,10 +1884,13 @@ fn save_device_form_factor<R: tauri::Runtime>(
         return Err(CommandError::new("not_found"));
     }
     let state = app.state::<AppState>();
+    let revision = state.login_revision();
     let credentials = state.require_credentials()?;
     let path = format!("dashboard/devices/{device_id}/form-factor");
-    let reply = state.remote.post(
+    let reply = device_post(
+        app,
         &credentials,
+        revision,
         &path,
         &json!({ "formFactor": form_factor.as_str() }),
     )?;
@@ -1820,7 +1922,15 @@ pub async fn rotate_credentials(caller: WebviewWindow) -> CmdResult<AppStatus> {
             let _connection = lock(&state.connection);
             let current = state.require_server()?;
             let path = format!("dashboard/devices/{}/rotate", current.device_id);
-            let reply = state.remote.post(&current, &path, &json!({}))?;
+            let reply = match state.remote.post(&current, &path, &json!({})) {
+                Err(error) if error.kind == "unauthorized" => {
+                    expire_connection_locked(app)?;
+                    drop(_connection);
+                    changed(app, Poke::Expired);
+                    return Err(error);
+                }
+                result => result?,
+            };
             let rotated: PairClaimResponse =
                 serde_json::from_value(reply).map_err(|_| CommandError::new("server"))?;
             if rotated.device_id != current.device_id
@@ -1837,13 +1947,33 @@ pub async fn rotate_credentials(caller: WebviewWindow) -> CmdResult<AppStatus> {
                     ingest_token: rotated.ingest_token,
                     read_token: rotated.read_token,
                 },
-                true,
+                Adoption::Rotate,
             )?;
         }
         changed(app, Poke::Paired);
         Ok(status(app))
     })
     .await
+}
+
+/// A successful self-removal is deliberate, even if a concurrent uploader
+/// saw the resulting 401 before the revoke reply arrived.
+fn finish_self_removal<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    revision: u64,
+    credentials: &Credentials,
+) -> CmdResult<bool> {
+    let state = app.state::<AppState>();
+    let _connection = lock(&state.connection);
+    if state.login_revision() != revision
+        || state
+            .server_credentials()
+            .is_some_and(|current| current != *credentials)
+    {
+        return Ok(false);
+    }
+    sign_out_locked(app)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -1855,24 +1985,22 @@ pub async fn revoke_device(caller: WebviewWindow, device_id: String) -> CmdResul
     }
     blocking(app, move |app| {
         let state = app.state::<AppState>();
-        let credentials = state.require_server()?;
+        let (revision, credentials, session) = {
+            let _connection = lock(&state.connection);
+            (
+                state.login_revision(),
+                state.require_server()?,
+                state.account_session(),
+            )
+        };
         let path = format!("dashboard/devices/{device_id}/revoke");
-        state.remote.post(&credentials, &path, &json!({}))?;
+        device_post(app, &credentials, revision, &path, &json!({}))?;
         if device_id == credentials.device_id {
-            let signed_out = {
-                let _connection = lock(&state.connection);
-                if state.server_credentials().as_ref() != Some(&credentials) {
-                    return Ok(status(app));
-                }
-                let session = state.account_session();
-                let server = credentials.server_url;
-                forget_pairing_locked(app)?;
-                let _ = state.delete_account_session();
-                clear_account_memory(&state);
-                session.map(|session| (server, session))
-            };
-            if let Some((server, session)) = signed_out {
-                spawn_logout(server, session);
+            if !finish_self_removal(app, revision, &credentials)? {
+                return Ok(status(app));
+            }
+            if let Some(session) = session {
+                spawn_logout(credentials.server_url, session);
             }
             changed(app, Poke::Paired);
         } else {
@@ -1913,11 +2041,15 @@ mod tests {
     #[test]
     fn leaderboard_actions_are_bound_to_the_displayed_account_and_server() {
         let dir = tempfile::tempdir().unwrap();
-        let state = AppState::load(Paths {
-            keychain_service: "unused-test-store".into(),
-            state_dir: dir.path().to_path_buf(),
-            home: None,
-        });
+        let app = tauri::test::mock_builder()
+            .manage(AppState::load(Paths {
+                keychain_service: "unused-test-store".into(),
+                state_dir: dir.path().to_path_buf(),
+                home: None,
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<AppState>();
         let mut credentials = lock(&state.local_credentials).clone().unwrap();
         credentials.server_url = "https://fixture.example".into();
         let source = LeaderboardSource {
@@ -1935,7 +2067,11 @@ mod tests {
             source.check(&state, "session1").unwrap().server_url,
             source.server
         );
-        *lock(&state.account_session) = Some("session2".into());
+        let stale = source.send(app.handle(), "session1", |_, _| {
+            *lock(&state.account_session) = Some("session2".into());
+            Ok(serde_json::json!({"shareTools":false, "me":{"toolTokens":{"codex":123}}}))
+        });
+        assert_eq!(stale.unwrap_err().kind, "account_mismatch");
         assert_eq!(
             source.check(&state, "session1").unwrap_err().kind,
             "account_mismatch"
@@ -1954,21 +2090,96 @@ mod tests {
         );
     }
 
+    fn account_test_app(dir: &std::path::Path) -> tauri::App<tauri::test::MockRuntime> {
+        std::fs::write(dir.join("app-paused"), b"").unwrap();
+        tauri::test::mock_builder()
+            .manage(AppState::load(Paths {
+                keychain_service: "unused-test-store".into(),
+                state_dir: dir.to_path_buf(),
+                home: Some(dir.join("empty-home")),
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    #[test]
+    fn expiry_survives_reopening_and_only_follows_an_automatic_account_disconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let app = account_test_app(dir.path());
+            let app = app.handle();
+            let state = app.state::<AppState>();
+            let cloud = Credentials {
+                server_url: "https://fixture.example".into(),
+                ..state.credentials().unwrap()
+            };
+            assert!(!status(app).account_expired);
+            adopt(app, cloud.clone()).unwrap();
+            let _ = handle_server_unauthorized(app, cloud.clone(), state.login_revision());
+            assert!(!status(app).account_expired, "device-only pairing");
+            adopt(app, cloud.clone()).unwrap();
+            let login = |session: &str| {
+                set_signed_in_account(
+                    &state,
+                    crate::account::SignedIn {
+                        session: session.into(),
+                        email: "member@example.test".into(),
+                        provider: None,
+                        display_name: None,
+                        avatar_url: None,
+                        space_name: "Fixture".into(),
+                    },
+                )
+            };
+            login("first");
+            let revision = state.login_revision();
+            login("second");
+            let _ = handle_server_unauthorized(app, cloud.clone(), revision);
+            assert_eq!(state.account_session().as_deref(), Some("second"));
+            assert!(!status(app).account_expired);
+            let _ = handle_server_unauthorized(app, cloud, state.login_revision());
+            assert!(status(app).account_expired);
+            assert_eq!(
+                serde_json::to_value(status(app)).unwrap()["accountExpired"],
+                true
+            );
+            // The mock runtime can outlive its handle and hold the database lock.
+            state.remote.set_local(None);
+        }
+        let app = account_test_app(dir.path());
+        let app = app.handle();
+        let state = app.state::<AppState>();
+        assert!(status(app).account_expired);
+        assert_eq!(status(app).mode, Some("local"));
+        assert!(status(app).collector.paused);
+        assert!(
+            !logout_account_with(app, |_, _| panic!("already disconnected"))
+                .unwrap()
+                .account_expired
+        );
+        state.set_account_expired(true);
+        let cloud = Credentials {
+            server_url: "https://fixture.example".into(),
+            ..state.credentials().unwrap()
+        };
+        adopt(app, cloud).unwrap();
+        assert!(!status(app).account_expired);
+        assert!(!dir.path().join("account-expired").exists());
+    }
+
     #[test]
     fn account_refresh_updates_the_current_profile_and_keeps_it_when_offline() {
         let dir = tempfile::tempdir().unwrap();
-        let state = AppState::load(Paths {
-            keychain_service: "unused-test-store".into(),
-            state_dir: dir.path().to_path_buf(),
-            home: None,
-        });
+        let app = account_test_app(dir.path());
+        let state = app.state::<AppState>();
         *lock(&state.account_session) = Some("tls_fixture_current".into());
         let email = "current@example.test".to_owned();
         let avatar = "data:image/png;base64,fixture".to_owned();
         assert_eq!(
-            apply_account_refresh(
-                &state,
+            handle_account_refresh(
+                app.handle(),
                 "tls_fixture_current",
+                None,
                 Ok(crate::account::AccountProfile {
                     email: email.clone(),
                     provider: Some("google".into()),
@@ -1976,7 +2187,8 @@ mod tests {
                     avatar_url: Some(avatar.clone()),
                     space_name: Some("Refreshed space".into()),
                 })
-            ),
+            )
+            .unwrap(),
             Some(email.clone())
         );
         assert_eq!(lock(&state.account_provider).as_deref(), Some("google"));
@@ -1993,11 +2205,13 @@ mod tests {
             Some("Refreshed space")
         );
         assert_eq!(
-            apply_account_refresh(
-                &state,
+            handle_account_refresh(
+                app.handle(),
                 "tls_fixture_current",
+                None,
                 Err(CommandError::new("network"))
-            ),
+            )
+            .unwrap(),
             Some(email)
         );
         assert_eq!(
@@ -2011,18 +2225,15 @@ mod tests {
         for signed_in in [false, true] {
             for unauthorized in [false, true] {
                 let dir = tempfile::tempdir().unwrap();
-                let state = AppState::load(Paths {
-                    keychain_service: "unused-test-store".into(),
-                    state_dir: dir.path().to_path_buf(),
-                    home: None,
-                });
+                let app = account_test_app(dir.path());
+                let state = app.state::<AppState>();
                 *lock(&state.account_session) = Some("tls_fixture_old".into());
                 let (started, request_started) = std::sync::mpsc::channel();
                 let (respond, response) = std::sync::mpsc::channel();
                 std::thread::scope(|scope| {
-                    let pending_state = &state;
+                    let pending_app = app.handle();
                     let pending = scope.spawn(move || {
-                        let session = pending_state.account_session().unwrap();
+                        let session = pending_app.state::<AppState>().account_session().unwrap();
                         started.send(()).unwrap();
                         response.recv().unwrap();
                         let reply = if unauthorized {
@@ -2036,7 +2247,7 @@ mod tests {
                                 space_name: Some("Old space".into()),
                             })
                         };
-                        apply_account_refresh(pending_state, &session, reply)
+                        handle_account_refresh(pending_app, &session, None, reply).unwrap()
                     });
                     request_started.recv().unwrap();
                     let expected_email = signed_in.then(|| "new@example.test".to_owned());
@@ -2084,12 +2295,13 @@ mod tests {
             .unwrap()
             .pair(FormFactor::Desktop, "Mac mini")
             .unwrap();
-        adopt(&app, credentials.clone(), false).unwrap();
-        assert!(
-            reusable_server_credentials(&state, &credentials.server_url)
-                .unwrap()
-                .is_some()
-        );
+        adopt(&app, credentials.clone()).unwrap();
+        let email = "owner@example.test";
+        *lock(&state.account_session) = Some("tls_fixture".into());
+        *lock(&state.account_email) = Some(email.into());
+        let attempt = LoginAttempt::begin(&app).unwrap();
+        let same = attempt.same_server(&credentials.server_url).unwrap();
+        attempt.check_reuse(&state, same, email).unwrap();
         assert_eq!(
             state.server_credentials().unwrap().device_id,
             credentials.device_id
@@ -2099,16 +2311,11 @@ mod tests {
             devices["devices"].as_array().unwrap().len(),
             1 + usize::from(lock(&state.local_credentials).is_some())
         );
-        assert!(
-            reusable_server_credentials(&state, "https://another.example")
-                .unwrap()
-                .is_none()
-        );
+        assert!(attempt.same_server("https://another.example").is_none());
         state.remote.local().unwrap().revoke(&credentials.device_id);
-        assert!(
-            reusable_server_credentials(&state, &credentials.server_url)
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            attempt.check_reuse(&state, same, email).unwrap_err().kind,
+            "unauthorized"
         );
     }
 
@@ -2360,33 +2567,10 @@ mod tests {
             state_dir: dir.path().to_path_buf(),
             home: None,
         };
-        let remote = Remote::new();
-        remote.set_local(Some(LocalServer::open_with(dir.path(), None).unwrap()));
-        let local =
-            initialize_local(&paths, &remote, FormFactor::Laptop, "Fixture computer").unwrap();
+        let initial = AppState::load(paths);
+        let local = initial.credentials().unwrap();
         let app = tauri::test::mock_builder()
-            .manage(AppState {
-                paths,
-                collector: Collector::new(),
-                remote,
-                new_install: false,
-                legacy_local_queue: false,
-                local_credentials: Mutex::new(Some(local.clone())),
-                server_credentials: Mutex::new(None),
-                credential_override: Some(std::sync::Arc::new(
-                    collector_core::credentials::MemoryStore::default(),
-                )),
-                account_session: Mutex::new(None),
-                account_email: Mutex::new(None),
-                account_provider: Mutex::new(None),
-                account_display_name: Mutex::new(None),
-                account_avatar_url: Mutex::new(None),
-                account_space: Mutex::new(None),
-                github_device: Mutex::new(None),
-                google_flow: Mutex::new(None),
-                menu_bar_total: AtomicBool::new(true),
-                connection: Mutex::new(()),
-            })
+            .manage(initial)
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         let app = app.handle().clone();
@@ -2397,7 +2581,7 @@ mod tests {
             server_url: "http://127.0.0.1:18787".to_owned(),
             ..credentials
         };
-        let adopted = adopt(&app, credentials.clone(), false);
+        let adopted = adopt(&app, credentials.clone());
         assert!(
             adopted.is_ok(),
             "test pairing should use the in-memory store: {adopted:?}"
@@ -2408,7 +2592,7 @@ mod tests {
         assert!(local::load_credentials(&state.paths.state_dir).is_some());
         // Disconnect uses the same state transition even when the platform
         // keychain is unavailable; production still returns its keychain error.
-        let _ = forget_pairing(&app);
+        logout_account_with(&app, |_, _| unreachable!()).unwrap();
         assert!(state.server_credentials().is_none());
         assert_eq!(status(&app).mode, Some("local"));
         assert_eq!(status(&app).device_id, Some(local.device_id));
@@ -2438,7 +2622,7 @@ mod tests {
             server_url: "https://old.example".into(),
             ..server
         };
-        adopt(&app, server.clone(), false).unwrap();
+        adopt(&app, server.clone()).unwrap();
         prepare_queue(dir.path(), &server.device_id);
         std::fs::write(dir.path().join("account-device-binding"), b"binding").unwrap();
         *lock(&state.account_session) = Some("tls_old".into());
@@ -2451,18 +2635,10 @@ mod tests {
         assert!(local_queue.exists());
         assert!(local_database.exists());
 
-        let error = handle_server_unauthorized(&app, server).unwrap_err();
+        let error = handle_server_unauthorized(&app, server, state.login_revision()).unwrap_err();
         assert_eq!(error.kind, "unauthorized");
         assert!(state.server_credentials().is_none());
-        assert!(
-            state
-                .credential_override
-                .as_ref()
-                .unwrap()
-                .load()
-                .unwrap()
-                .is_none()
-        );
+        assert!(state.keychain.device.load().unwrap().is_none());
         assert!(!State::exists_in(dir.path()));
         assert!(local_queue.exists());
         assert!(local_database.exists());
@@ -2514,7 +2690,7 @@ mod tests {
         let other = cloud_server
             .pair(FormFactor::Laptop, "Another computer")
             .unwrap();
-        adopt(&app, cloud.clone(), false).unwrap();
+        adopt(&app, cloud.clone()).unwrap();
         *lock(&state.account_session) = Some("tls_fixture_logout".into());
         *lock(&state.account_email) = Some("member@example.test".into());
         *lock(&state.account_provider) = Some("github".into());
@@ -2568,6 +2744,7 @@ mod tests {
         assert_eq!(result.mode, Some("local"));
         assert_eq!(result.device_id, Some(local.device_id.clone()));
         assert_eq!(result.account_email, None);
+        assert!(!result.account_expired);
         assert_eq!(result.account_display_name, None);
         assert_eq!(result.account_space, None);
         assert!(state.server_credentials().is_none());
@@ -2622,7 +2799,7 @@ mod tests {
             }
         };
         let old = pair("Old cloud");
-        adopt(&app, old.clone(), false).unwrap();
+        adopt(&app, old.clone()).unwrap();
         let mut queue = State::open(dir.path()).unwrap();
         queue.prepare(&old.device_id, "generation-test").unwrap();
         drop(queue);
@@ -2632,11 +2809,11 @@ mod tests {
             ingest_token: "tdi_rotated_fixture".into(),
             ..old.clone()
         };
-        adopt(&app, newer.clone(), false).unwrap();
+        adopt(&app, newer.clone()).unwrap();
         *lock(&state.account_session) = Some("tls_new".into());
         *lock(&state.account_email) = Some("new@example.test".into());
 
-        assert!(handle_server_unauthorized(&app, old).is_err());
+        assert!(handle_server_unauthorized(&app, old, state.login_revision()).is_err());
         assert_eq!(state.server_credentials(), Some(newer));
         assert!(State::exists_in(dir.path()));
         assert_eq!(state.account_session().as_deref(), Some("tls_new"));
@@ -2646,14 +2823,7 @@ mod tests {
     #[test]
     fn only_a_current_leaderboard_rejection_clears_the_account() {
         let dir = tempfile::tempdir().unwrap();
-        let app = tauri::test::mock_builder()
-            .manage(AppState::load(Paths {
-                keychain_service: "unused-test-store".into(),
-                state_dir: dir.path().to_path_buf(),
-                home: None,
-            }))
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
+        let app = account_test_app(dir.path());
         let app = app.handle();
         let state = app.state::<AppState>();
         let original = Credentials {
@@ -2669,7 +2839,7 @@ mod tests {
             server: original.server_url.clone(),
             email: "fixture@example.test".into(),
         };
-        adopt(app, original.clone(), false).unwrap();
+        adopt(app, original.clone()).unwrap();
         *lock(&state.account_session) = Some("first".into());
         *lock(&state.account_email) = Some(source.email.clone());
         let replacement = Credentials {
@@ -2677,37 +2847,37 @@ mod tests {
             ..original.clone()
         };
         assert_eq!(
-            adopt(app, replacement, false).unwrap_err().kind,
+            adopt(app, replacement).unwrap_err().kind,
             "account_mismatch"
         );
         let stale = source.send(app, "first", |_, _| {
             *lock(&state.account_session) = Some("second".into());
-            Err::<(), _>(CommandError::from_status(401))
+            Err::<(), _>(CommandError::from_http(401, br#"{"error":"unauthorized"}"#))
         });
         assert_eq!(stale.unwrap_err().kind, "account_mismatch");
         assert_eq!(state.account_session().as_deref(), Some("second"));
         assert_eq!(state.server_credentials(), Some(original));
+        let proxy = source.send(app, "second", |_, _| {
+            Err::<(), _>(CommandError::from_http(401, b"Proxy login required"))
+        });
+        assert_eq!(proxy.unwrap_err().kind, "server");
+        assert_eq!(state.account_session().as_deref(), Some("second"));
+        assert!(!status(app).account_expired);
         let current = source.send(app, "second", |_, _| {
-            Err::<(), _>(CommandError::from_status(401))
+            Err::<(), _>(CommandError::from_http(401, br#"{"error":"unauthorized"}"#))
         });
         assert_eq!(current.unwrap_err().kind, "unauthorized");
         assert!(state.account_session().is_none());
         assert!(state.account_email().is_none());
         assert!(state.server_credentials().is_none());
         assert_eq!(status(app).mode, Some("local"));
+        assert!(status(app).account_expired);
     }
 
     #[test]
     fn only_a_current_revoked_account_session_also_disconnects_its_cloud() {
         let dir = tempfile::tempdir().unwrap();
-        let app = tauri::test::mock_builder()
-            .manage(AppState::load(Paths {
-                keychain_service: "unused-test-store".into(),
-                state_dir: dir.path().to_path_buf(),
-                home: None,
-            }))
-            .build(tauri::test::mock_context(tauri::test::noop_assets()))
-            .unwrap();
+        let app = account_test_app(dir.path());
         let app = app.handle().clone();
         let state = app.state::<AppState>();
         let old = Credentials {
@@ -2719,7 +2889,7 @@ mod tests {
                 .pair(FormFactor::Desktop, "Old cloud")
                 .unwrap()
         };
-        adopt(&app, old.clone(), false).unwrap();
+        adopt(&app, old.clone()).unwrap();
         *lock(&state.account_session) = Some("tls_new".into());
         *lock(&state.account_email) = Some("new@example.test".into());
         let rejected = Err(CommandError::new("unauthorized"));
@@ -2729,18 +2899,31 @@ mod tests {
         );
         assert_eq!(state.server_credentials(), Some(old.clone()));
 
-        for kind in ["network", "server"] {
+        let rotated = Credentials {
+            read_token: "rotated".into(),
+            ..old.clone()
+        };
+        handle_account_refresh(
+            &app,
+            "tls_new",
+            Some(rotated),
+            Err(CommandError::new("unauthorized")),
+        )
+        .unwrap();
+        assert_eq!(state.account_session().as_deref(), Some("tls_new"));
+        for error in [
+            CommandError::new("network"),
+            CommandError::from_http(401, b"<html>Proxy</html>"),
+            CommandError::from_status(408),
+            CommandError::from_status(429),
+            CommandError::from_status(503),
+        ] {
             assert_eq!(
-                handle_account_refresh(
-                    &app,
-                    "tls_new",
-                    Some(old.clone()),
-                    Err(CommandError::new(kind)),
-                )
-                .unwrap(),
+                handle_account_refresh(&app, "tls_new", Some(old.clone()), Err(error),).unwrap(),
                 Some("new@example.test".into())
             );
             assert_eq!(state.server_credentials(), Some(old.clone()));
+            assert!(!status(&app).account_expired);
         }
         assert_eq!(
             handle_account_refresh(
@@ -2754,6 +2937,7 @@ mod tests {
         );
         assert!(state.server_credentials().is_none());
         assert_eq!(status(&app).mode, Some("local"));
+        assert!(status(&app).account_expired);
     }
 
     #[test]
@@ -2963,7 +3147,7 @@ mod tests {
                 .pair(FormFactor::Desktop, "Cloud")
                 .unwrap()
         };
-        adopt(&app, server, false).unwrap();
+        adopt(&app, server).unwrap();
         set_signed_in_account(
             &state,
             crate::account::SignedIn {
@@ -2983,3 +3167,6 @@ mod tests {
         assert!(state.server_credentials().is_none());
     }
 }
+
+#[cfg(test)]
+mod session_tests;
