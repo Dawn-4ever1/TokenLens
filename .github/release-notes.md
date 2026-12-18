@@ -2,23 +2,15 @@
 
 ## 本版变化
 
-- 常用看板时登录自动续期，连续 30 天不用才过期
-- 登录过期时顶部提示，可一键重新登录
-- 代理或网络异常不再导致退出云端
-- 排行榜新增 9 个工具用量列，可左右滑动
-- 各工具用量默认仅自己可见，可选择分享
-- 生成速度改为从首个输出到完成计算
-- 会话详情新增首段延迟、模型与工具用时
+- 排行的「身份设置」和「分享设置」合并为「隐私设置」
+- 公开身份和工具用量分享在一处修改，一次保存
+- 已公开身份时，点「更新资料」才会刷新头像和名称
 
 ## What's new
 
-- Sign-in renews while you use the dashboard; expires after 30 idle days
-- A top banner shows when sign-in expires, with one-click re-login
-- Proxy or network errors no longer sign you out of the cloud
-- The leaderboard adds nine per-tool usage columns with horizontal scroll
-- Per-tool usage is private by default; you can choose to share it
-- Generation speed is now measured from first output to completion
-- Session details add first-token latency and model and tool time
+- Identity and sharing settings are merged into Privacy settings
+- Change your public identity and per-tool sharing, then save once
+- A public profile only refreshes after you click Update profile
 
 ## 下载
 
@@ -31,9 +23,9 @@
 
 ## 自建服务器升级
 
-请先备份数据库并在副本上验证恢复，再升级服务端，最后更新已连接的桌面应用。服务端会依次将数据库从 v16 升至 v17、v18。原有参榜状态和公开身份不变，工具用量分享默认关闭。旧版服务端不能直接打开 v18 数据库。
+本版无服务端变更，v0.5.57 服务端（数据库 v18）可直接使用。从 v0.5.56 或更早版本升级的自建服务器，仍需先按 v0.5.57 说明升级服务端。
 
-Back up the database and test a restore on a copy. Upgrade the server before connected apps. The server migrates v16 to v17 and then v18, keeping leaderboard membership and public profiles unchanged. Per-tool sharing starts off. The previous server cannot open a v18 database.
+This release has no server changes. You can continue using the v0.5.57 server (database v18) as is. If you self-host v0.5.56 or earlier, upgrade the server first by following the v0.5.57 instructions.
 
 ## 第一次打开
 

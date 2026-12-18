@@ -117,8 +117,9 @@ function AccountBoard({ server, email }: LeaderboardSource) {
       board => {
         if (!active) return;
         if (pendingTarget.current !== null) {
-          setNotice(pendingChangeNotice(board, pendingTarget.current));
-          pendingTarget.current = null;
+          const result = pendingChangeNotice(board, pendingTarget.current);
+          setNotice(result);
+          if (result !== "unconfirmed") pendingTarget.current = null;
         }
         setData(board);
       },
@@ -190,29 +191,47 @@ function AccountBoard({ server, email }: LeaderboardSource) {
           ...(payload.shareTools !== undefined ? { shareTools: payload.shareTools } : {}),
         });
         break;
-      case "edit-anonymous":
+      case "edit-privacy": {
         if (!data.joined) return;
-        target = { joined: true, mode: "anonymous" };
-        request = app.setLeaderboardJoined(source, true, { profile: null, expectedAlias });
+        const nextShareTools =
+          payload.shareTools !== undefined
+            ? payload.shareTools
+            : data.supportsToolUsage
+              ? Boolean(data.shareTools)
+              : undefined;
+        if (payload.profile === undefined) {
+          if (payload.shareTools === undefined) return;
+          target = {
+            joined: true,
+            mode: "keep",
+            profile: boardProfileOf(data),
+            shareTools: payload.shareTools,
+          };
+          request = app.setLeaderboardJoined(source, true, {
+            expectedAlias,
+            shareTools: payload.shareTools,
+          });
+        } else {
+          target = payload.profile === null
+            ? {
+                joined: true,
+                mode: "anonymous",
+                ...(nextShareTools !== undefined ? { shareTools: nextShareTools } : {}),
+              }
+            : {
+                joined: true,
+                mode: "public",
+                profile: payload.profile,
+                ...(nextShareTools !== undefined ? { shareTools: nextShareTools } : {}),
+              };
+          request = app.setLeaderboardJoined(source, true, {
+            profile: payload.profile,
+            expectedAlias,
+            ...(payload.shareTools !== undefined ? { shareTools: payload.shareTools } : {}),
+          });
+        }
         break;
-      case "edit-public":
-        if (!data.joined) return;
-        target = { joined: true, mode: "public", profile: payload.profile };
-        request = app.setLeaderboardJoined(source, true, { profile: payload.profile, expectedAlias });
-        break;
-      case "edit-share-tools":
-        if (!data.joined) return;
-        target = {
-          joined: true,
-          mode: "keep",
-          profile: boardProfileOf(data),
-          shareTools: payload.shareTools,
-        };
-        request = app.setLeaderboardJoined(source, true, {
-          expectedAlias,
-          shareTools: payload.shareTools,
-        });
-        break;
+      }
       case "leave":
         if (!data.joined) return;
         target = { joined: false };
@@ -220,6 +239,8 @@ function AccountBoard({ server, email }: LeaderboardSource) {
         break;
     }
 
+    // A later write supersedes any target left pending by an incomplete read.
+    pendingTarget.current = null;
     setToggling(true);
     setNotice(null);
     setLinkError(null);
@@ -245,7 +266,9 @@ function AccountBoard({ server, email }: LeaderboardSource) {
       } else if (reason instanceof ApiError && reason.status === 409) {
         return "expired";
       } else if (reason instanceof ApiError && reason.kind === "bad_request") {
-        const isPublicProfileWrite = payload.kind === "join-public" || payload.kind === "edit-public";
+        const isPublicProfileWrite =
+          payload.kind === "join-public" ||
+          (payload.kind === "edit-privacy" && Boolean(payload.profile));
         setActionError(() => isPublicProfileWrite ? leaderboardText().invalidProfile : errorMessage(reason));
       } else if (reason instanceof ApiError && reason.kind === "rate_limited") {
         setActionError(() => errorMessage(reason));
@@ -319,13 +342,9 @@ function AccountBoard({ server, email }: LeaderboardSource) {
               setActionError(null);
               setDialog("join");
             }}
-            onEditIdentity={() => {
+            onEditPrivacy={() => {
               setActionError(null);
-              setDialog("identity");
-            }}
-            onEditSharing={() => {
-              setActionError(null);
-              setDialog("sharing");
+              setDialog("privacy");
             }}
             onLeave={() => {
               setActionError(null);
@@ -383,8 +402,7 @@ function PersonalStatusCard({
   meInTable,
   toggling,
   onJoin,
-  onEditIdentity,
-  onEditSharing,
+  onEditPrivacy,
   onLeave,
   onOpenGitHub,
 }: {
@@ -393,8 +411,7 @@ function PersonalStatusCard({
   meInTable: boolean;
   toggling: boolean;
   onJoin: () => void;
-  onEditIdentity: () => void;
-  onEditSharing: () => void;
+  onEditPrivacy: () => void;
   onLeave: () => void;
   onOpenGitHub: (login: string) => void;
 }) {
@@ -420,14 +437,9 @@ function PersonalStatusCard({
       action={
         data.joined ? (
           <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {supportsProfiles && (
-              <Button variant="outline" size="sm" disabled={toggling} onClick={onEditIdentity}>
-                {t.identitySettings}
-              </Button>
-            )}
-            {supportsToolUsage && (
-              <Button variant="outline" size="sm" disabled={toggling} onClick={onEditSharing}>
-                {t.toolUsageSettings}
+            {(supportsProfiles || supportsToolUsage) && (
+              <Button variant="outline" size="sm" disabled={toggling} onClick={onEditPrivacy}>
+                {t.privacySettings}
               </Button>
             )}
             <Button variant="outline" size="sm" disabled={toggling} onClick={onLeave}>

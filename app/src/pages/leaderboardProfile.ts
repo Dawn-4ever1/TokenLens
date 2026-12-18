@@ -239,11 +239,12 @@ export function profilesEqual(
   );
 }
 
-export function pendingChangeNotice(board: Leaderboard, target: PendingMembershipTarget): "notApplied" | "checkAvatar" | null {
+export function pendingChangeNotice(board: Leaderboard, target: PendingMembershipTarget): "unconfirmed" | "notApplied" | "checkAvatar" | null {
   if (!target.joined) return board.joined ? "notApplied" : null;
   if (!board.joined) return "notApplied";
-  if (target.shareTools !== undefined && Boolean(board.shareTools) !== target.shareTools) {
-    return "notApplied";
+  if (target.shareTools !== undefined && board.shareTools !== target.shareTools) {
+    // A legacy response does not say whether the user's sharing choice was saved.
+    return board.shareTools === undefined ? "unconfirmed" : "notApplied";
   }
   const actual = boardProfileOf(board);
   if (target.mode === "keep") return profilesEqual(actual, target.profile) ? null : "notApplied";

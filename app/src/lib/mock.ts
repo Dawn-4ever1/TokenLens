@@ -1097,8 +1097,8 @@ function mockLeaderboard(email: string, period: LeaderboardPeriod): Leaderboard 
   const to = todayIn(TZ);
   const from = period === "today" ? to : period === "week" ? weekStart(to) : to.slice(0, 8) + "01";
   const alias = boardAliases.get(email) ?? null;
-  const supportsProfiles = !params.has("anonymous-only");
-  const supportsToolUsage = supportsProfiles && !params.has("no-tool-usage");
+  const supportsProfiles = !params.has("anonymous-only") && !params.has("tools-only");
+  const supportsToolUsage = params.has("tools-only") || (supportsProfiles && !params.has("no-tool-usage"));
   const profile = boardProfiles.get(email) ?? null;
   const shareTools = Boolean(alias && boardShareTools.get(email));
   const examples: LeaderboardProfile[] = supportsProfiles ? [
@@ -1651,8 +1651,8 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       }
       if (params.has("board-write-error")) throw new ApiError("network");
       const email = state.accountEmail;
-      const supportsProfiles = !params.has("anonymous-only");
-      const supportsToolUsage = supportsProfiles && !params.has("no-tool-usage");
+      const supportsProfiles = !params.has("anonymous-only") && !params.has("tools-only");
+      const supportsToolUsage = params.has("tools-only") || (supportsProfiles && !params.has("no-tool-usage"));
       const identity = args.identity as {
         profile?: LeaderboardProfile | null;
         expectedAlias?: string;
@@ -1664,7 +1664,7 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       if (!args.joined && identity != null) {
         throw new ApiError("bad_request", 400);
       }
-      if (!supportsProfiles && hasProfileField) {
+      if (!supportsProfiles && (identity?.profile != null || (!supportsToolUsage && hasProfileField))) {
         throw new ApiError("bad_request", 400);
       }
       const shareTools = identity?.shareTools;

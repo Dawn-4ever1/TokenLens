@@ -16,14 +16,12 @@ import {
   validateCustomDisplayName,
 } from "./leaderboardProfile";
 
-export type LeaderboardDialogAction = "join" | "identity" | "sharing" | "leave";
+export type LeaderboardDialogAction = "join" | "privacy" | "leave";
 
 export type MembershipSubmitPayload =
   | { kind: "join-anonymous"; shareTools?: boolean }
   | { kind: "join-public"; profile: LeaderboardProfile; shareTools?: boolean }
-  | { kind: "edit-anonymous" }
-  | { kind: "edit-public"; profile: LeaderboardProfile }
-  | { kind: "edit-share-tools"; shareTools: boolean }
+  | { kind: "edit-privacy"; profile?: LeaderboardProfile | null; shareTools?: boolean }
   | { kind: "leave" };
 
 type IdentityMode = "anonymous" | "public";
@@ -256,11 +254,9 @@ export function LeaderboardActionDialog({
   const title =
     action === "leave"
       ? t.leaveDialogTitle
-      : action === "sharing"
-        ? t.toolUsageSettings
-        : action === "identity"
-          ? t.identityDialogTitle
-          : t.joinDialogTitle;
+      : action === "privacy"
+        ? t.privacySettings
+        : t.joinDialogTitle;
 
   return (
     <Dialog
@@ -294,7 +290,7 @@ export function LeaderboardActionDialog({
 
 function LeaderboardActionDialogBody({
   action,
-  source,
+  source: { server, email },
   supportsProfiles,
   supportsToolUsage,
   currentAlias,
@@ -330,12 +326,16 @@ function LeaderboardActionDialogBody({
   const onRequireAuthRef = useRef(onRequireAuth);
   onRequireAuthRef.current = onRequireAuth;
 
-  const canConfigurePublic = supportsProfiles && (action === "join" || action === "identity");
+  const isJoin = action === "join";
+  const isPrivacy = action === "privacy";
+  const canConfigurePublic = supportsProfiles && (isJoin || isPrivacy);
+  const hasPublishedProfile = isPrivacy && supportsProfiles && currentProfile !== null;
   const [mode, setMode] = useState<IdentityMode>(() =>
-    action === "identity" && supportsProfiles && currentProfile ? "public" : "anonymous",
+    hasPublishedProfile ? "public" : "anonymous",
   );
+  const [updatingProfile, setUpdatingProfile] = useState(false);
   const [shareTools, setShareTools] = useState<boolean>(() =>
-    action === "sharing" ? currentShareTools : false,
+    isPrivacy ? currentShareTools : false,
   );
   const [preview, setPreview] = useState<LeaderboardProfile | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -350,6 +350,11 @@ function LeaderboardActionDialogBody({
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useNotice(null);
 
+  const needsPublicPreview =
+    canConfigurePublic &&
+    mode === "public" &&
+    (isJoin || !hasPublishedProfile || updatingProfile);
+
   useEffect(() => {
     return () => {
       previewSeqRef.current += 1;
@@ -358,11 +363,13 @@ function LeaderboardActionDialogBody({
   }, []);
 
   useEffect(() => {
-    if (!canConfigurePublic || mode !== "public" || preview !== null) return;
+    if (!needsPublicPreview || preview !== null) return;
     const seq = ++previewSeqRef.current;
     setPreviewLoading(true);
     setPreviewError(null);
-    void app.leaderboardPreview(source).then(
+    // Status refreshes recreate the source object. Only a different account or
+    // an explicit retry should supersede a pending or failed preview.
+    void app.leaderboardPreview({ server, email }).then(
       (loaded) => {
         if (seq !== previewSeqRef.current) return;
         setPreview(loaded);
@@ -400,7 +407,7 @@ function LeaderboardActionDialogBody({
     return () => {
       previewSeqRef.current += 1;
     };
-  }, [action, canConfigurePublic, currentProfile, mode, preview, previewAttempt, setAvatarError, setPreviewError, source]);
+  }, [needsPublicPreview, preview, previewAttempt, setAvatarError, setPreviewError, server, email]);
 
   if (action === "leave") {
     return (
@@ -419,63 +426,7 @@ function LeaderboardActionDialogBody({
     );
   }
 
-  if (action === "sharing") {
-    const shareToolsChanged = shareTools !== currentShareTools;
-    return (
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy && shareToolsChanged) {
-            void onConfirm({ kind: "edit-share-tools", shareTools });
-          }
-        }}
-        className="space-y-3"
-      >
-        <div className="space-y-2.5">
-          <div
-            data-testid="leaderboard-share-tools-control"
-            className="rounded-[var(--radius-control)] border border-line/70 bg-surface p-3"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <div className="text-[13px] font-medium text-ink">{t.shareToolsLabel}</div>
-                <p className="text-xs leading-5 text-ink-2">
-                  {shareTools ? t.shareToolsOnHint : t.shareToolsEditOffHint}
-                </p>
-              </div>
-              <div className="pt-0.5">
-                <Switch
-                  checked={shareTools}
-                  onChange={(next) => {
-                    setShareTools(next);
-                    onClearError();
-                  }}
-                  label={t.shareToolsLabel}
-                  disabled={busy}
-                />
-              </div>
-            </div>
-          </div>
-          <p className="text-xs leading-5 text-ink-3">
-            {currentProfile ? t.shareToolsKeepPublicNote : t.shareToolsAnonymousNote}
-          </p>
-          {!shareToolsChanged && (
-            <p className="text-xs leading-5 text-ink-3">{t.sharingUpToDate}</p>
-          )}
-        </div>
-        {error && <p role="alert" className="text-xs leading-5 text-bad">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
-          <Button disabled={busy} onClick={onClose}>{t.cancel}</Button>
-          <Button type="submit" variant="primary" disabled={busy || !shareToolsChanged}>
-            {busy ? t.saving : t.save}
-          </Button>
-        </div>
-      </form>
-    );
-  }
-
-  const isJoin = action === "join";
-  const isCustomPreview = preview?.provider === "custom";
+  const isCustomPreview = needsPublicPreview && preview?.provider === "custom";
   const nameValidation = validateCustomDisplayName(customName);
   const trimmedNameLength = countUnicodeChars(customName.trim());
   const showNameError = isCustomPreview && !nameValidation.ok && (customNameTouched || customName.length > 0);
@@ -493,7 +444,7 @@ function LeaderboardActionDialogBody({
     : null;
 
   const candidateProfile: LeaderboardProfile | null = (() => {
-    if (mode !== "public" || !preview || previewLoading || avatarBusy) return null;
+    if (!needsPublicPreview || !preview || previewLoading || avatarBusy) return null;
     if (preview.provider === "custom") {
       if (!nameValidation.ok) return null;
       return {
@@ -508,21 +459,25 @@ function LeaderboardActionDialogBody({
   })();
 
   const submitShareTools = isJoin && supportsToolUsage ? shareTools : undefined;
+  const shareToolsChanged = isPrivacy && supportsToolUsage && shareTools !== currentShareTools;
 
-  const identityUnchanged =
-    action === "identity" &&
-    (mode === "anonymous"
-      ? currentProfile === null
-      : candidateProfile !== null && profilesEqual(candidateProfile, currentProfile));
+  const identityInvalid = needsPublicPreview && (candidateProfile === null || expired);
+  const identityChanged = (() => {
+    if (!isPrivacy || !supportsProfiles) return false;
+    if (mode === "anonymous") return currentProfile !== null;
+    if (hasPublishedProfile && !updatingProfile) return false;
+    if (identityInvalid || !candidateProfile) return false;
+    return !profilesEqual(candidateProfile, currentProfile);
+  })();
+  const hasAnyChange = identityChanged || shareToolsChanged;
 
   const canSubmit = (() => {
-    if (busy || avatarBusy || (expired && mode === "public")) return false;
+    if (busy || avatarBusy) return false;
     if (isJoin) {
-      if (!supportsProfiles || mode === "anonymous") return true;
-      return candidateProfile !== null;
+      if (!needsPublicPreview) return true;
+      return !identityInvalid;
     }
-    if (mode === "anonymous") return currentProfile !== null;
-    return candidateProfile !== null && !profilesEqual(candidateProfile, currentProfile);
+    return !identityInvalid && hasAnyChange;
   })();
 
   function handleModeChange(next: IdentityMode) {
@@ -530,8 +485,39 @@ function LeaderboardActionDialogBody({
     if (next === "anonymous") {
       previewSeqRef.current += 1;
       setPreviewLoading(false);
+      // Joining retains the draft, including an avatar still being processed.
+      if (isPrivacy) {
+        avatarSeqRef.current += 1;
+        setAvatarBusy(false);
+      }
     }
     setMode(next);
+    onClearError();
+  }
+
+  function handleStartUpdateProfile() {
+    if (busy) return;
+    setUpdatingProfile(true);
+    setExpired(false);
+    setPreviewError(null);
+    onClearError();
+  }
+
+  function handleKeepCurrentProfile() {
+    if (busy) return;
+    previewSeqRef.current += 1;
+    avatarSeqRef.current += 1;
+    draftId.current = null;
+    setUpdatingProfile(false);
+    setPreview(null);
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setExpired(false);
+    setCustomName("");
+    setCustomNameTouched(false);
+    setCustomAvatar(null);
+    setAvatarBusy(false);
+    setAvatarError(null);
     onClearError();
   }
 
@@ -575,19 +561,26 @@ function LeaderboardActionDialogBody({
       }
       return;
     }
-    if (mode === "anonymous") {
-      await onConfirm({ kind: "edit-anonymous" });
-    } else if (candidateProfile) {
-      if (await onConfirm({ kind: "edit-public", profile: candidateProfile }) === "expired") setExpired(true);
-    }
+    const nextProfile = identityChanged
+      ? mode === "anonymous"
+        ? null
+        : candidateProfile!
+      : undefined;
+    const nextShareTools = shareToolsChanged ? shareTools : undefined;
+    const payload: MembershipSubmitPayload = {
+      kind: "edit-privacy",
+      ...(nextProfile !== undefined ? { profile: nextProfile } : {}),
+      ...(nextShareTools !== undefined ? { shareTools: nextShareTools } : {}),
+    };
+    if (await onConfirm(payload) === "expired") setExpired(true);
   }
 
-  const sharingToolsActive = supportsToolUsage && (isJoin ? shareTools : currentShareTools);
+  const sharingToolsActive = supportsToolUsage && shareTools;
   const scopePoints = isJoin
     ? sharingToolsActive ? t.joinPublicPointsWithTools : t.joinPublicPoints
     : sharingToolsActive ? t.editPublicPointsWithTools : t.editPublicPoints;
   const previewProviderChanged =
-    !isJoin && currentProfile !== null && preview !== null && preview.provider !== currentProfile.provider;
+    isPrivacy && currentProfile !== null && preview !== null && preview.provider !== currentProfile.provider;
   const providerSourceNote =
     preview?.provider === "github"
       ? t.previewSourceGitHub
@@ -597,6 +590,18 @@ function LeaderboardActionDialogBody({
           ? t.previewSourceCustom
           : null;
 
+  const privacyEffectNote = (() => {
+    if (!isPrivacy || !supportsToolUsage) return null;
+    if (!supportsProfiles) return t.shareToolsAnonymousNote;
+    if (!identityInvalid && !identityChanged && shareToolsChanged) {
+      return currentProfile ? t.shareToolsKeepPublicNote : t.shareToolsAnonymousNote;
+    }
+    return null;
+  })();
+
+  const showIdentityBlock = isJoin || supportsProfiles;
+  const showShareToolsBlock = supportsToolUsage;
+
   return (
     <form
       onSubmit={(event) => {
@@ -605,225 +610,272 @@ function LeaderboardActionDialogBody({
       }}
       className="space-y-3"
     >
-      <div className={`${expired || error ? "max-h-[calc(100vh-14rem)]" : "max-h-[calc(100vh-10rem)]"} space-y-2.5 overflow-y-auto pr-1 -mr-1`}>
-        {canConfigurePublic && (
-          <fieldset disabled={busy} className="flex items-center justify-between gap-3">
-            <span className="text-xs font-medium text-ink-2">{t.identityModeLabel}</span>
-            <Segmented
-              size="sm"
-              label={t.identityModeLabel}
-              value={mode}
-              options={IDENTITY_MODES}
-              onChange={handleModeChange}
-            />
-          </fieldset>
-        )}
+      <div className={`${(expired && needsPublicPreview) || error ? "max-h-[calc(100vh-14rem)]" : "max-h-[calc(100vh-10rem)]"} space-y-2.5 overflow-y-auto pr-1 -mr-1`}>
+        {showIdentityBlock && (
+          <div className="space-y-2.5" data-testid={isPrivacy ? "leaderboard-identity-section" : undefined}>
+            {canConfigurePublic && (
+              <fieldset disabled={busy} className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-ink-2">{t.identityModeLabel}</span>
+                <Segmented
+                  size="sm"
+                  label={t.identityModeLabel}
+                  value={mode}
+                  options={IDENTITY_MODES}
+                  onChange={handleModeChange}
+                />
+              </fieldset>
+            )}
 
-        {mode === "anonymous" ? (
-          isJoin ? (
-            <div className="space-y-3">
-              <p className="text-[13px] leading-6 text-ink-2">{t.joinDialogLead}</p>
-              <ul className="space-y-2 rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3">
-                {t.joinDialogPoints.map((point) => (
-                  <li key={point} className="flex items-start gap-2 text-xs leading-5 text-ink-2">
-                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-                    <span>{point}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : currentProfile ? (
-            <div className="space-y-2 rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3">
-              <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
-                <Info className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
-                <span>{t.switchToAnonymousTitle}</span>
-              </p>
-              <p className="text-xs leading-5 text-ink-2">
-                {supportsToolUsage && currentShareTools ? t.switchToAnonymousBodyWithTools : t.switchToAnonymousBody}
-              </p>
-            </div>
-          ) : (
-            <p className="rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3 text-xs leading-5 text-ink-2">
-              {currentAlias ? t.identityCurrentAnonymous({ alias: currentAlias }) : t.identityCurrentAnonymousFallback}
-            </p>
-          )
-        ) : (
-          <div className="space-y-2.5">
-            <div
-              data-testid="leaderboard-profile-preview"
-              className="rounded-[var(--radius-control)] border border-line/80 bg-surface-2/50 p-2.5"
-            >
-              <div className="mb-1.5 text-[11px] font-medium text-ink-3">{t.previewHeading}</div>
-              {previewLoading ? (
-                <div className="flex items-center gap-2.5" aria-busy="true">
-                  <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <Skeleton className="h-3.5 w-32" />
-                    <Skeleton className="h-3 w-20" />
-                  </div>
-                  <span className="sr-only">{t.previewLoading}</span>
+            {mode === "anonymous" ? (
+              isJoin ? (
+                <div className="space-y-3">
+                  <p className="text-[13px] leading-6 text-ink-2">{t.joinDialogLead}</p>
+                  <ul className="space-y-2 rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3">
+                    {t.joinDialogPoints.map((point) => (
+                      <li key={point} className="flex items-start gap-2 text-xs leading-5 text-ink-2">
+                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
+                        <span>{point}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-              ) : previewError ? (
-                <div className="space-y-2">
-                  <p role="alert" className="text-xs leading-5 text-bad">{previewError}</p>
+              ) : currentProfile ? (
+                <div className="space-y-2 rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3">
+                  <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                    <Info className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden />
+                    <span>{t.switchToAnonymousTitle}</span>
+                  </p>
+                  <p className="text-xs leading-5 text-ink-2">
+                    {sharingToolsActive ? t.switchToAnonymousBodyWithTools : t.switchToAnonymousBody}
+                  </p>
+                </div>
+              ) : (
+                <p className="rounded-[var(--radius-control)] border border-line/70 bg-surface-2/50 p-3 text-xs leading-5 text-ink-2">
+                  {currentAlias ? t.identityCurrentAnonymous({ alias: currentAlias }) : t.identityCurrentAnonymousFallback}
+                </p>
+              )
+            ) : hasPublishedProfile && !updatingProfile ? (
+              <div
+                data-testid="leaderboard-profile-current"
+                className="rounded-[var(--radius-control)] border border-line/80 bg-surface-2/50 p-2.5"
+              >
+                <div className="mb-1.5 text-[11px] font-medium text-ink-3">{t.previewHeading}</div>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <PublicProfileIdentity profile={currentProfile} size="md" emphasized />
+                  </div>
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={busy}
-                    onClick={() => setPreviewAttempt((value) => value + 1)}
+                    onClick={handleStartUpdateProfile}
+                    className="shrink-0"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-                    {t.retry}
+                    {t.updateProfile}
                   </Button>
                 </div>
-              ) : livePreviewProfile ? (
-                <div className="space-y-1.5">
-                  <PublicProfileIdentity
-                    profile={livePreviewProfile}
-                    size="md"
-                    emphasized
-                    emptyNamePlaceholder={t.customNamePreviewEmpty}
-                  />
-                  {providerSourceNote && (
-                    <p className="text-[11px] leading-4 text-ink-3">{providerSourceNote}</p>
-                  )}
-                  {previewProviderChanged && (
-                    <p className="text-[11px] leading-4 text-ink-2">{t.previewReplaceProviderNote}</p>
-                  )}
-                </div>
-              ) : null}
-            </div>
-
-            {isCustomPreview && (
-              <div className="space-y-2.5 rounded-[var(--radius-control)] border border-line/70 bg-surface p-2.5">
-                <Field
-                  label={t.customNameLabel}
-                  hint={
-                    <span id={nameHintId}>
-                      {t.customNameHint({ count: trimmedNameLength, max: MAX_DISPLAY_NAME_LENGTH })}
-                    </span>
-                  }
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div
+                  data-testid="leaderboard-profile-preview"
+                  className="rounded-[var(--radius-control)] border border-line/80 bg-surface-2/50 p-2.5"
                 >
-                  <input
-                    type="text"
-                    value={customName}
-                    disabled={busy}
-                    autoComplete="nickname"
-                    placeholder={t.customNamePlaceholder}
-                    aria-invalid={showNameError || undefined}
-                    aria-describedby={nameErrorMessage ? `${nameErrorId} ${nameHintId}` : nameHintId}
-                    onChange={(event) => {
-                      setCustomName(event.currentTarget.value);
-                      if (!customNameTouched) setCustomNameTouched(true);
-                      onClearError();
-                    }}
-                    onBlur={() => setCustomNameTouched(true)}
-                    className={cn(inputClass, showNameError && "border-bad focus:border-bad")}
-                  />
-                </Field>
-                {nameErrorMessage && (
-                  <p id={nameErrorId} role="alert" className="-mt-1 text-xs leading-5 text-bad">
-                    {nameErrorMessage}
-                  </p>
-                )}
-
-                <div className="space-y-1 border-t border-line/60 pt-2">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    aria-label={t.avatarFileLabel}
-                    data-testid="leaderboard-avatar-input"
-                    className="hidden"
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0];
-                      event.currentTarget.value = "";
-                      if (file) handleSelectAvatar(file);
-                    }}
-                  />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium text-ink">{t.avatarLabel}</span>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <div className="text-[11px] font-medium text-ink-3">{t.previewHeading}</div>
+                    {hasPublishedProfile && updatingProfile && (
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={busy || avatarBusy}
-                        onClick={() => fileInputRef.current?.click()}
+                        disabled={busy}
+                        onClick={handleKeepCurrentProfile}
+                        className="h-6 px-2 text-[11px]"
                       >
-                        <Upload className="h-3.5 w-3.5" aria-hidden />
-                        {avatarBusy
-                          ? t.avatarProcessing
-                          : customAvatar
-                            ? t.avatarChange
-                            : t.avatarChoose}
+                        {t.keepCurrentProfile}
                       </Button>
-                      {customAvatar && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy || avatarBusy}
-                          onClick={handleClearAvatar}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                          {t.avatarClear}
-                        </Button>
+                    )}
+                  </div>
+                  {previewLoading ? (
+                    <div className="flex items-center gap-2.5" aria-busy="true">
+                      <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <Skeleton className="h-3.5 w-32" />
+                        <Skeleton className="h-3 w-20" />
+                      </div>
+                      <span className="sr-only">{t.previewLoading}</span>
+                    </div>
+                  ) : previewError ? (
+                    <div className="space-y-2">
+                      <p role="alert" className="text-xs leading-5 text-bad">{previewError}</p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => setPreviewAttempt((value) => value + 1)}
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+                        {t.retry}
+                      </Button>
+                    </div>
+                  ) : livePreviewProfile ? (
+                    <div className="space-y-1.5">
+                      <PublicProfileIdentity
+                        profile={livePreviewProfile}
+                        size="md"
+                        emphasized
+                        emptyNamePlaceholder={t.customNamePreviewEmpty}
+                      />
+                      {providerSourceNote && (
+                        <p className="text-[11px] leading-4 text-ink-3">{providerSourceNote}</p>
+                      )}
+                      {previewProviderChanged && (
+                        <p className="text-[11px] leading-4 text-ink-2">{t.previewReplaceProviderNote}</p>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+
+                {isCustomPreview && (
+                  <div className="space-y-2.5 rounded-[var(--radius-control)] border border-line/70 bg-surface p-2.5">
+                    <Field
+                      label={t.customNameLabel}
+                      hint={
+                        <span id={nameHintId}>
+                          {t.customNameHint({ count: trimmedNameLength, max: MAX_DISPLAY_NAME_LENGTH })}
+                        </span>
+                      }
+                    >
+                      <input
+                        type="text"
+                        value={customName}
+                        disabled={busy}
+                        autoComplete="nickname"
+                        placeholder={t.customNamePlaceholder}
+                        aria-invalid={showNameError || undefined}
+                        aria-describedby={nameErrorMessage ? `${nameErrorId} ${nameHintId}` : nameHintId}
+                        onChange={(event) => {
+                          setCustomName(event.currentTarget.value);
+                          if (!customNameTouched) setCustomNameTouched(true);
+                          onClearError();
+                        }}
+                        onBlur={() => setCustomNameTouched(true)}
+                        className={cn(inputClass, showNameError && "border-bad focus:border-bad")}
+                      />
+                    </Field>
+                    {nameErrorMessage && (
+                      <p id={nameErrorId} role="alert" className="-mt-1 text-xs leading-5 text-bad">
+                        {nameErrorMessage}
+                      </p>
+                    )}
+
+                    <div className="space-y-1 border-t border-line/60 pt-2">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        aria-label={t.avatarFileLabel}
+                        data-testid="leaderboard-avatar-input"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          event.currentTarget.value = "";
+                          if (file) handleSelectAvatar(file);
+                        }}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium text-ink">{t.avatarLabel}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || avatarBusy}
+                            onClick={() => fileInputRef.current?.click()}
+                          >
+                            <Upload className="h-3.5 w-3.5" aria-hidden />
+                            {avatarBusy
+                              ? t.avatarProcessing
+                              : customAvatar
+                                ? t.avatarChange
+                                : t.avatarChoose}
+                          </Button>
+                          {customAvatar && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy || avatarBusy}
+                              onClick={handleClearAvatar}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                              {t.avatarClear}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] leading-4 text-ink-3">{t.avatarHint}</p>
+                      {avatarError && (
+                        <p role="alert" className="text-xs leading-5 text-bad">{avatarError}</p>
                       )}
                     </div>
                   </div>
-                  <p className="text-[11px] leading-4 text-ink-3">{t.avatarHint}</p>
-                  {avatarError && (
-                    <p role="alert" className="text-xs leading-5 text-bad">{avatarError}</p>
-                  )}
-                </div>
+                )}
+
+                <ul className="space-y-1 rounded-[var(--radius-control)] border border-line/70 bg-surface-2/40 p-2.5">
+                  {scopePoints.map((point) => (
+                    <li key={point} className="flex items-start gap-2 text-[11px] leading-4 text-ink-2">
+                      <Check className="mt-0.5 h-3 w-3 shrink-0 text-primary" aria-hidden />
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
-
-            <ul className="space-y-1 rounded-[var(--radius-control)] border border-line/70 bg-surface-2/40 p-2.5">
-              {scopePoints.map((point) => (
-                <li key={point} className="flex items-start gap-2 text-[11px] leading-4 text-ink-2">
-                  <Check className="mt-0.5 h-3 w-3 shrink-0 text-primary" aria-hidden />
-                  <span>{point}</span>
-                </li>
-              ))}
-            </ul>
           </div>
         )}
 
-        {isJoin && supportsToolUsage && (
-          <div
-            data-testid="leaderboard-share-tools-control"
-            className="rounded-[var(--radius-control)] border border-line/70 bg-surface p-3"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <div className="text-[13px] font-medium text-ink">{t.shareToolsLabel}</div>
-                <p className="text-xs leading-5 text-ink-2">
-                  {shareTools ? t.shareToolsOnHint : t.shareToolsJoinOffHint}
-                </p>
-              </div>
-              <div className="pt-0.5">
-                <Switch
-                  checked={shareTools}
-                  onChange={(next) => {
-                    setShareTools(next);
-                    onClearError();
-                  }}
-                  label={t.shareToolsLabel}
-                  disabled={busy}
-                />
+        {showShareToolsBlock && (
+          <div className={cn("space-y-2", isPrivacy && showIdentityBlock && "border-t border-line/60 pt-2.5")}>
+            <div
+              data-testid="leaderboard-share-tools-control"
+              className="rounded-[var(--radius-control)] border border-line/70 bg-surface p-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="text-[13px] font-medium text-ink">{t.shareToolsLabel}</div>
+                  <p className="text-xs leading-5 text-ink-2">
+                    {shareTools
+                      ? t.shareToolsOnHint
+                      : isJoin
+                        ? t.shareToolsJoinOffHint
+                        : t.shareToolsEditOffHint}
+                  </p>
+                </div>
+                <div className="pt-0.5">
+                  <Switch
+                    checked={shareTools}
+                    onChange={(next) => {
+                      setShareTools(next);
+                      onClearError();
+                    }}
+                    label={t.shareToolsLabel}
+                    disabled={busy}
+                  />
+                </div>
               </div>
             </div>
+            {privacyEffectNote && (
+              <p className="text-xs leading-5 text-ink-3">{privacyEffectNote}</p>
+            )}
           </div>
         )}
 
-        {mode === "public" && identityUnchanged && (
-          <p className="text-xs leading-5 text-ink-3">{t.identityUpToDate}</p>
+        {isPrivacy && !identityInvalid && !hasAnyChange && (
+          <p className="text-xs leading-5 text-ink-3">{t.privacyUpToDate}</p>
         )}
       </div>
 
       {error && <p role="alert" className="text-xs leading-5 text-bad">{error}</p>}
 
-      {expired && mode === "public" && (
+      {expired && needsPublicPreview && (
         <div className="flex items-center gap-2">
           <p role="alert" className="flex-1 text-xs leading-5 text-bad">{t.previewExpired}</p>
           <Button type="button" size="sm" disabled={busy || avatarBusy} onClick={() => {

@@ -52,8 +52,17 @@ describe("leaderboard identity", () => {
     expect(pendingChangeNotice({ ...board, profile: { ...profile, provider: "google", displayName: "G User" }, shareTools: false }, { joined: true, mode: "keep", profile, shareTools: false })).toBe("notApplied");
     expect(pendingChangeNotice({ ...board, profile: null, shareTools: true }, { joined: true, mode: "keep", profile: null, shareTools: true })).toBeNull();
     expect(pendingChangeNotice({ ...board, joined: false, profile: null, shareTools: false }, { joined: true, mode: "keep", profile, shareTools: false })).toBe("notApplied");
-    // Legacy servers without shareTools still confirm when shareTools was omitted from the target.
-    expect(pendingChangeNotice({ ...board, supportsToolUsage: undefined, shareTools: undefined, profile: null }, { joined: true, mode: "anonymous" })).toBeNull();
+    // Combined privacy edits (identity + shareTools) confirm only when both changes took effect.
+    const reencoded = { ...profile, avatar: "data:image/jpeg;base64,BBBB" };
+    expect(pendingChangeNotice({ ...board, profile: reencoded, shareTools: true }, { joined: true, mode: "public", profile, shareTools: true })).toBe("checkAvatar");
+    expect(pendingChangeNotice({ ...board, profile: reencoded, shareTools: false }, { joined: true, mode: "public", profile, shareTools: true })).toBe("notApplied");
+    expect(pendingChangeNotice({ ...board, profile: null, shareTools: false }, { joined: true, mode: "anonymous", shareTools: false })).toBeNull();
+    expect(pendingChangeNotice({ ...board, profile: null, shareTools: true }, { joined: true, mode: "anonymous", shareTools: false })).toBe("notApplied");
+    // A legacy read can confirm an identity, but cannot confirm an explicit sharing choice.
+    const legacy = { ...board, supportsToolUsage: undefined, shareTools: undefined, profile: null };
+    expect(pendingChangeNotice(legacy, { joined: true, mode: "anonymous" })).toBeNull();
+    expect(pendingChangeNotice(legacy, { joined: true, mode: "anonymous", shareTools: false })).toBe("unconfirmed");
+    expect(pendingChangeNotice(legacy, { joined: true, mode: "keep", profile: null, shareTools: true })).toBe("unconfirmed");
   });
 
   it("rejects address separators and control characters before trimming", () => {

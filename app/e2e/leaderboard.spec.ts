@@ -17,6 +17,7 @@ async function openBoard(
     localStorage.setItem("tokenlens.page.v1", JSON.stringify("leaderboard"));
     // Track operations and safe boolean flags without storing account data.
     const calls: string[] = [];
+    let currentAlias: string | null = null;
     const membershipCalls: {
       joined: boolean;
       hasIdentity: boolean;
@@ -50,12 +51,25 @@ async function openBoard(
               hasIdentity: identity !== null && identity !== undefined,
               hasProfileKey: Boolean(identity && Object.prototype.hasOwnProperty.call(identity, "profile")),
               hasProfile: Boolean(identity && identity.profile),
-              hasExpectedAlias: Boolean(identity && typeof identity.expectedAlias === "string"),
+              hasExpectedAlias: currentAlias !== null && identity?.expectedAlias === currentAlias,
               hasShareTools: Boolean(identity && "shareTools" in identity && identity.shareTools !== undefined),
               shareTools: typeof identity?.shareTools === "boolean" ? identity.shareTools : undefined,
             });
+            const mock = window as Window & { nextWriteError?: { kind: string; status: number } };
+            const error = mock.nextWriteError;
+            delete mock.nextWriteError;
+            if (error) throw error;
           }
-          return (await import(new URL("/src/lib/mock.ts", location.href).href)).command(command, args);
+          const result = await (await import(new URL("/src/lib/mock.ts", location.href).href)).command(command, args);
+          if (command === "leaderboard") {
+            currentAlias = result.alias ?? result.me?.alias ?? null;
+            const mock = window as Window & { nextReadWithoutTools?: boolean };
+            if (mock.nextReadWithoutTools) {
+              delete mock.nextReadWithoutTools;
+              return { ...result, supportsToolUsage: undefined, shareTools: undefined };
+            }
+          }
+          return result;
         },
       },
     });
@@ -113,7 +127,9 @@ test("an anonymous member can publish a GitHub profile and return under a differ
   await join(page);
   const me = page.locator("tr[data-me]");
   const oldAlias = (await me.innerText()).match(/TL-[A-Z0-9]+/)![0];
-  await button(page, "身份设置").click();
+  await button(page, "隐私设置").click();
+  await expect(button(page, "保存")).toBeDisabled();
+  await expect(page.getByRole("dialog")).toContainText("当前设置未变化");
   await visibility(page, /公开/).click();
   await expect(page.getByRole("dialog")).toContainText(publicId);
   await button(page, "保存").click();
@@ -124,7 +140,8 @@ test("an anonymous member can publish a GitHub profile and return under a differ
   await expect.poll(() => calls(page)).toContain("open_github_profile");
   await page.getByRole("radio", { name: "本月" }).click();
   await expect(me).toContainText(publicId);
-  await button(page, "身份设置").click();
+  await button(page, "隐私设置").click();
+  await expect(page.getByTestId("leaderboard-profile-current")).toContainText("octocat");
   await visibility(page, /匿名/).click();
   await button(page, "保存").click();
   await expect(me).toContainText("TL-");
@@ -185,7 +202,7 @@ test("custom profile rejects an email and uses a small cropped thumbnail", async
 test("a stale identity edit never restores membership after another device left", async ({ page }) => {
   await openBoard(page, "?server&left-elsewhere");
   await join(page);
-  await button(page, "身份设置").click();
+  await button(page, "隐私设置").click();
   await visibility(page, /公开/).click();
   await expect(page.getByRole("dialog")).toContainText(publicId);
   await button(page, "保存").click();
@@ -227,6 +244,7 @@ test("an anonymous-only server keeps the existing confirmation and never request
   await expect(page.locator("thead th")).toHaveCount(3);
   await join(page);
   await expect(page.locator("tr[data-me]")).toContainText("TL-");
+  await expect(button(page, "隐私设置")).toHaveCount(0);
   await expect(button(page, "身份设置")).toHaveCount(0);
   await expect(button(page, "分享设置")).toHaveCount(0);
   await expect(page.getByTestId("leaderboard-tool-scroll-controls")).toHaveCount(0);
@@ -242,11 +260,57 @@ test("a server with profiles but without tool usage shows only totals without ba
   await expect(page.getByTestId("leaderboard-share-tools-control")).toHaveCount(0);
   await button(page, "确认加入").click();
   await expect(page.getByTestId("leaderboard-tool-sharing")).toHaveCount(0);
+  await expect(button(page, "身份设置")).toHaveCount(0);
   await expect(button(page, "分享设置")).toHaveCount(0);
-  await button(page, "身份设置").click();
-  await expect(page.getByTestId("leaderboard-share-tools-control")).toHaveCount(0);
+  await button(page, "隐私设置").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByTestId("leaderboard-identity-section")).toBeVisible();
+  await expect(dialog.getByTestId("leaderboard-share-tools-control")).toHaveCount(0);
+  await expect(dialog).toContainText("当前设置未变化");
+  await expect(button(page, "保存")).toBeDisabled();
   await button(page, "取消").click();
   expect((await membershipCalls(page)).every((item) => !item.hasShareTools)).toBe(true);
+});
+
+test("a server with tool usage but without profiles shows only the sharing block and alias note", async ({ page }) => {
+  await openBoard(page, "?server&tools-only");
+  await button(page, "加入排行榜").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
+  await expect(dialog.getByTestId("leaderboard-share-tools-control")).toBeVisible();
+  await button(page, "确认加入").click();
+
+  const me = page.locator("tr[data-me]");
+  const alias = (await me.locator('td[data-col="participant"]').innerText()).match(/TL-[A-Z0-9]+/)![0];
+  await expect(button(page, "隐私设置")).toBeVisible();
+  await expect(button(page, "身份设置")).toHaveCount(0);
+  await expect(button(page, "分享设置")).toHaveCount(0);
+
+  await button(page, "隐私设置").click();
+  await expect(dialog.getByTestId("leaderboard-identity-section")).toHaveCount(0);
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
+  await expect(dialog.getByTestId("leaderboard-share-tools-control")).toBeVisible();
+  await expect(dialog).toContainText("新的随机代号");
+  await expect(dialog).toContainText("当前设置未变化");
+  await expect(button(page, "保存")).toBeDisabled();
+
+  await shareToolsSwitch(page).click();
+  await expect(button(page, "保存")).toBeEnabled();
+  await button(page, "保存").click();
+
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+  await expect(me).toContainText("TL-");
+  await expect(me).not.toContainText(alias);
+  expect(await calls(page)).not.toContain("leaderboard_preview");
+  expect((await membershipCalls(page)).at(-1)).toEqual({
+    joined: true,
+    hasIdentity: true,
+    hasProfileKey: false,
+    hasProfile: false,
+    hasExpectedAlias: true,
+    hasShareTools: true,
+    shareTools: true,
+  });
 });
 
 test("nav uses two-character 排行, tool columns appear in order without bars, and shareTools toggles independently", async ({ page }) => {
@@ -292,10 +356,16 @@ test("nav uses two-character 排行, tool columns appear in order without bars, 
   await expect(me.locator('td[data-col="antigravity"]')).toHaveText("0");
   await expect(me.locator('td[data-col="antigravity"]')).toHaveAttribute("data-tool-state", "zero");
 
-  // Edit ONLY shareTools while staying anonymous via Sharing settings:
+  // Joined status card shows a single Privacy settings button plus Leave leaderboard.
+  await expect(button(page, "隐私设置")).toBeVisible();
+  await expect(button(page, "身份设置")).toHaveCount(0);
+  await expect(button(page, "分享设置")).toHaveCount(0);
+
+  // Edit ONLY shareTools while staying anonymous via Privacy settings:
   // No preview call; omit `profile`, send expectedAlias and receive a fresh alias.
-  await button(page, "分享设置").click();
+  await button(page, "隐私设置").click();
   await expect(button(page, "保存")).toBeDisabled();
+  await expect(dialog).toContainText("当前设置未变化");
   await shareToolsSwitch(page).click();
   await expect(shareToolsSwitch(page)).toHaveAttribute("aria-checked", "true");
   await expect(dialog).toContainText("新的随机代号");
@@ -306,24 +376,30 @@ test("nav uses two-character 排行, tool columns appear in order without bars, 
   await expect(me).not.toContainText(alias);
   expect(await calls(page)).not.toContain("leaderboard_preview");
 
-  // Switch to public via Identity settings (requires preview, preserves shareTools),
-  // then toggle ONLY shareTools off via Sharing settings while staying public.
-  await button(page, "身份设置").click();
-  await expect(page.getByTestId("leaderboard-share-tools-control")).toHaveCount(0);
+  // Switch to public via Privacy settings (requires preview, preserves shareTools),
+  // then toggle ONLY shareTools off via Privacy settings while staying public (zero preview calls).
+  await button(page, "隐私设置").click();
+  await expect(dialog.getByTestId("leaderboard-share-tools-control")).toBeVisible();
   await visibility(page, /公开/).click();
   await expect(dialog).toContainText("octocat");
   await button(page, "保存").click();
   await expect(me).toContainText("octocat");
   await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+  const previewCallsAfterPublish = (await calls(page)).filter((name) => name === "leaderboard_preview").length;
 
-  await button(page, "分享设置").click();
+  await button(page, "隐私设置").click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("octocat");
+  await expect(button(page, "更新资料")).toBeVisible();
+  await expect(dialog).toContainText("当前设置未变化");
   await expect(button(page, "保存")).toBeDisabled();
   await shareToolsSwitch(page).click();
+  await expect(dialog).toContainText("不会修改你已发布的公开身份或头像");
   await expect(button(page, "保存")).toBeEnabled();
   await button(page, "保存").click();
   await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("仅自己可见");
   await expect(me).toContainText("octocat");
   await expect(me.locator('td[data-col="claude"]')).toHaveAttribute("data-tool-state", "value");
+  expect((await calls(page)).filter((name) => name === "leaderboard_preview")).toHaveLength(previewCallsAfterPublish);
 
   const writes = await membershipCalls(page);
   expect(writes).toEqual([
@@ -332,6 +408,170 @@ test("nav uses two-character 排行, tool columns appear in order without bars, 
     { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: true, hasShareTools: false, shareTools: undefined },
     { joined: true, hasIdentity: true, hasProfileKey: false, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: false },
   ]);
+});
+
+test("saving identity and tool sharing together sends a single atomic request", async ({ page }) => {
+  await openBoard(page, "?server&email-board&expired-preview");
+  await join(page);
+  const dialog = page.getByRole("dialog");
+  const me = page.locator("tr[data-me]");
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("仅自己可见");
+
+  // Anonymous -> public + shareTools ON in one save, surviving a 409 expired preview.
+  await button(page, "隐私设置").click();
+  await visibility(page, /公开/).click();
+  const nickname = dialog.getByRole("textbox");
+  await nickname.fill("Oak Leaf");
+  await shareToolsSwitch(page).click();
+  await expect(button(page, "保存")).toBeEnabled();
+  await button(page, "保存").click();
+
+  await expect(dialog.getByRole("alert")).toContainText("预览已过期");
+  await expect(button(page, "保存")).toBeDisabled();
+  await button(page, "重新预览").click();
+  await expect(nickname).toHaveValue("Oak Leaf");
+  await expect(shareToolsSwitch(page)).toHaveAttribute("aria-checked", "true");
+  await expect(button(page, "保存")).toBeEnabled();
+  await button(page, "保存").click();
+
+  await expect(me).toContainText("Oak Leaf");
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+
+  // Opening Privacy settings while public does not fetch preview until "更新资料" is clicked.
+  const previewCountBefore = (await calls(page)).filter((name) => name === "leaderboard_preview").length;
+  await button(page, "隐私设置").click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("Oak Leaf");
+  await expect(button(page, "保存")).toBeDisabled();
+  expect((await calls(page)).filter((name) => name === "leaderboard_preview")).toHaveLength(previewCountBefore);
+
+  // Enter update flow: invalid nickname disables Save even when shareTools changes;
+  // "保留现有身份" discards the draft and restores saving shareTools alone.
+  await button(page, "更新资料").click();
+  await expect(dialog.getByTestId("leaderboard-profile-preview")).toContainText("Oak Leaf");
+  expect((await calls(page)).filter((name) => name === "leaderboard_preview")).toHaveLength(previewCountBefore + 1);
+  await expect(dialog).toContainText("当前设置未变化");
+  await expect(button(page, "保存")).toBeDisabled();
+  await shareToolsSwitch(page).click();
+  await nickname.fill("bad@example.test");
+  await expect(button(page, "保存")).toBeDisabled();
+  await button(page, "保留现有身份").click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("Oak Leaf");
+  await expect(shareToolsSwitch(page)).toHaveAttribute("aria-checked", "false");
+  await expect(button(page, "保存")).toBeEnabled();
+
+  // Re-enter update flow (draft was discarded -> starts from "Oak Leaf" again) and save both nickname + shareTools OFF together.
+  await button(page, "更新资料").click();
+  await expect(dialog.getByRole("textbox")).toHaveValue("Oak Leaf");
+  await dialog.getByRole("textbox").fill("Maple");
+  await expect(button(page, "保存")).toBeEnabled();
+  await button(page, "保存").click();
+  await expect(me).toContainText("Maple");
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("仅自己可见");
+
+  // Switch from public -> anonymous AND turn shareTools ON in one atomic save.
+  await button(page, "隐私设置").click();
+  await visibility(page, /匿名/).click();
+  await shareToolsSwitch(page).click();
+  await expect(dialog).toContainText("各工具分项");
+  await expect(dialog).not.toContainText("当前已开启各工具用量分享");
+  await button(page, "保存").click();
+  await expect(me).toContainText("TL-");
+  await expect(page.getByRole("main")).not.toContainText("Maple");
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+
+  const writes = await membershipCalls(page);
+  expect(writes).toEqual([
+    { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: false, hasExpectedAlias: false, hasShareTools: true, shareTools: false },
+    { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: true, hasShareTools: true, shareTools: true },
+    { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: true, hasShareTools: true, shareTools: true },
+    { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: true, hasShareTools: true, shareTools: false },
+    { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: true },
+  ]);
+});
+
+test("matching previews and visibility round trips save only sharing, even after discarding an expired edit", async ({ page }) => {
+  await openBoard(page, "?server&email-board&board-lost-reply");
+  const dialog = page.getByRole("dialog", { name: "隐私设置" });
+  const status = page.getByTestId("leaderboard-status");
+  await button(page, "加入排行榜").click();
+  await visibility(page, /公开/).click();
+  await page.getByRole("textbox").fill("Oak");
+  await button(page, "确认加入").click();
+  await expect(status).toContainText("Oak");
+
+  await button(page, "隐私设置").click();
+  const group = dialog.getByRole("radiogroup", { name: "榜单显示方式" });
+  await group.getByRole("radio", { name: "匿名" }).click();
+  await group.getByRole("radio", { name: "公开" }).click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("Oak");
+  await expect(button(page, "保存")).toBeDisabled();
+  expect((await calls(page)).filter(name => name === "leaderboard_preview")).toHaveLength(1);
+  await button(page, "更新资料").click();
+  await expect(dialog.getByRole("textbox")).toHaveValue("Oak");
+  await shareToolsSwitch(page).click();
+  await expect(dialog).toContainText("不会修改你已发布的公开身份或头像");
+  await button(page, "保存").click();
+  await expect(status).toContainText("已分享");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await button(page, "隐私设置").click();
+  await shareToolsSwitch(page).click();
+  await button(page, "更新资料").click();
+  await dialog.getByRole("textbox").fill("Maple");
+  await page.evaluate(() => { Object.assign(window, { nextWriteError: { kind: "server", status: 409 } }); });
+  await button(page, "保存").click();
+  await expect(dialog.getByRole("alert")).toContainText("预览已过期");
+  await expect(button(page, "保存")).toBeDisabled();
+  await button(page, "保留现有身份").click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("Oak");
+  await button(page, "保存").click();
+  await expect(status).toContainText("仅自己可见");
+  await expect(status).toContainText("Oak");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect((await membershipCalls(page)).slice(1)).toEqual([
+    { joined: true, hasIdentity: true, hasProfileKey: false, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: true },
+    { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: true, hasShareTools: true, shareTools: false },
+    { joined: true, hasIdentity: true, hasProfileKey: false, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: false },
+  ]);
+});
+
+test("a lost combined edit needs explicit confirmation of sharing off, not just the new profile", async ({ page }) => {
+  await openBoard(page, "?server&empty-board&board-lost-reply");
+  await button(page, "加入排行榜").click();
+  await shareToolsSwitch(page).click();
+  await button(page, "确认加入").click();
+  await expect(page.getByTestId("leaderboard-status")).toContainText("已分享");
+  await button(page, "隐私设置").click();
+  await visibility(page, /公开/).click();
+  await expect(page.getByRole("dialog")).toContainText("octocat");
+  await shareToolsSwitch(page).click();
+  // A response with the legacy capabilities cannot confirm that the opt-out was stored.
+  await page.evaluate(() => { Object.assign(window, { nextReadWithoutTools: true }); });
+  await button(page, "保存").click();
+  await expect(page.getByTestId("leaderboard-status")).toContainText("octocat");
+  await expect(page.getByRole("alert")).toContainText("暂时无法确认");
+  await button(page, "刷新").click();
+  await expect(page.getByTestId("leaderboard-status")).toContainText("仅自己可见");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await membershipCalls(page)).toHaveLength(2);
+});
+
+test("sharing-only errors keep the dialog on a shared space and request sign-in on expiry", async ({ page }) => {
+  await openBoard(page);
+  await join(page);
+  await button(page, "隐私设置").click();
+  await shareToolsSwitch(page).click();
+  await page.evaluate(() => { Object.assign(window, { nextWriteError: { kind: "forbidden", status: 403 } }); });
+  await button(page, "保存").click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("共用的空间无法参榜");
+  await expect(shareToolsSwitch(page)).toBeChecked();
+
+  await page.evaluate(() => { Object.assign(window, { nextWriteError: { kind: "unauthorized", status: 401 } }); });
+  await button(page, "保存").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByTestId("leaderboard-not-signed-in")).toBeVisible();
+  await expect(button(page, "重新登录")).toBeVisible();
+  expect((await membershipCalls(page)).slice(1).map(call => call.hasProfileKey)).toEqual([false, false]);
 });
 
 test("toggling tool sharing after changing login method or preview failure never mutates published profile", async ({ page }) => {
@@ -353,9 +593,13 @@ test("toggling tool sharing after changing login method or preview failure never
     Object.assign(window, { boardPreviewOverride: { kind: "error", error: { kind: "bad_request", status: 422 } } });
   });
 
+  // Opening Privacy settings in public mode does NOT request preview.
   // Turning off shareTools still works with omitted `profile`, zero preview calls, and confirmed lost reply.
-  await button(page, "分享设置").click();
+  await button(page, "隐私设置").click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("octocat");
+  await expect(button(page, "保存")).toBeDisabled();
   await shareToolsSwitch(page).click();
+  await expect(dialog).toContainText("不会修改你已发布的公开身份或头像");
   await expect(button(page, "保存")).toBeEnabled();
   await button(page, "保存").click();
   await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("仅自己可见");
@@ -364,11 +608,19 @@ test("toggling tool sharing after changing login method or preview failure never
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect((await calls(page)).filter((name) => name === "leaderboard_preview")).toHaveLength(previewCountBefore);
 
-  // Identity settings with a failing preview cannot submit a profile replacement.
-  await button(page, "身份设置").click();
+  // Entering "更新资料" with a failing preview disables Save even if shareTools was toggled;
+  // clicking "保留现有身份" lets the user exit update mode and save shareTools alone.
+  await button(page, "隐私设置").click();
+  await shareToolsSwitch(page).click();
+  await button(page, "更新资料").click();
   await expect(dialog.getByRole("alert")).toContainText("没有可公开的名称");
   await expect(button(page, "保存")).toBeDisabled();
-  await button(page, "取消").click();
+  await button(page, "保留现有身份").click();
+  await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("octocat");
+  await expect(button(page, "保存")).toBeEnabled();
+  await button(page, "保存").click();
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+  await expect(me).toContainText("octocat");
 
   // Simulate switching login method to Google so preview returns a different provider.
   await page.evaluate((id) => {
@@ -380,34 +632,66 @@ test("toggling tool sharing after changing login method or preview failure never
     });
   }, publicId);
 
-  // Turning shareTools back ON via Sharing settings never replaces GitHub octocat with Google G User.
-  await button(page, "分享设置").click();
+  const previewCountBeforeShareOnly = (await calls(page)).filter((name) => name === "leaderboard_preview").length;
+  // Turning sharing off without clicking "更新资料" never fetches a preview or replaces GitHub with Google.
+  await button(page, "隐私设置").click();
   await shareToolsSwitch(page).click();
   await button(page, "保存").click();
-  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("仅自己可见");
   await expect(me).toContainText("octocat");
   await expect(me).not.toContainText("G User");
+  expect((await calls(page)).filter((name) => name === "leaderboard_preview")).toHaveLength(previewCountBeforeShareOnly);
 
-  // Only explicit preview and confirmation in Identity settings replaces the published profile.
-  await button(page, "身份设置").click();
+  // Only explicit "更新资料" preview and confirmation replaces the published profile.
+  await button(page, "隐私设置").click();
+  await button(page, "更新资料").click();
   await expect(dialog).toContainText("G User");
   await expect(dialog).toContainText("仅在你确认保存上方预览后才会替换原身份");
   await button(page, "取消").click();
   await expect(me).toContainText("octocat");
 
-  await button(page, "身份设置").click();
+  await button(page, "隐私设置").click();
+  await button(page, "更新资料").click();
   await expect(dialog).toContainText("G User");
   await button(page, "保存").click();
   await expect(me).toContainText("G User");
-  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("仅自己可见");
 
   const writes = await membershipCalls(page);
   expect(writes).toEqual([
     { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: false, hasShareTools: true, shareTools: true },
     { joined: true, hasIdentity: true, hasProfileKey: false, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: false },
     { joined: true, hasIdentity: true, hasProfileKey: false, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: true },
+    { joined: true, hasIdentity: true, hasProfileKey: false, hasProfile: false, hasExpectedAlias: true, hasShareTools: true, shareTools: false },
     { joined: true, hasIdentity: true, hasProfileKey: true, hasProfile: true, hasExpectedAlias: true, hasShareTools: false, shareTools: undefined },
   ]);
+});
+
+test("anonymous user blocked by preview failure can switch back to anonymous and save sharing only", async ({ page }) => {
+  await openBoard(page, "?server&profile-unavailable");
+  await join(page);
+  const dialog = page.getByRole("dialog");
+
+  await button(page, "隐私设置").click();
+  await shareToolsSwitch(page).click();
+  await visibility(page, /公开/).click();
+  await expect(dialog.getByRole("alert")).toContainText("没有可公开的名称");
+  await expect(button(page, "保存")).toBeDisabled();
+
+  await visibility(page, /匿名/).click();
+  await expect(button(page, "保存")).toBeEnabled();
+  await expect(dialog).toContainText("新的随机代号");
+  await button(page, "保存").click();
+  await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("已分享");
+  expect((await membershipCalls(page)).at(-1)).toEqual({
+    joined: true,
+    hasIdentity: true,
+    hasProfileKey: false,
+    hasProfile: false,
+    hasExpectedAlias: true,
+    hasShareTools: true,
+    shareTools: true,
+  });
 });
 
 test("switching back to anonymous describes per-tool sharing scope accurately in zh-CN", async ({ page }) => {
@@ -419,20 +703,15 @@ test("switching back to anonymous describes per-tool sharing scope accurately in
   await shareToolsSwitch(page).click();
   await button(page, "确认加入").click();
 
-  // With shareTools ON, zh-CN switch-to-anonymous must not claim totals-only visibility.
-  await button(page, "身份设置").click();
+  // With shareTools ON, zh-CN switch-to-anonymous must not claim totals-only visibility or mention 分享设置.
+  await button(page, "隐私设置").click();
   await visibility(page, /匿名/).click();
   await expect(dialog).not.toContainText("只能看到新代号、名次和总用量");
   await expect(dialog).toContainText("各工具分项");
-  await expect(dialog).toContainText("分享设置");
-  await button(page, "取消").click();
+  await expect(dialog).not.toContainText("分享设置");
 
-  // Turn shareTools OFF -> switch-to-anonymous reflects totals-only visibility.
-  await button(page, "分享设置").click();
+  // Turning shareTools OFF in the same dialog dynamically updates the anonymous visibility note.
   await shareToolsSwitch(page).click();
-  await button(page, "保存").click();
-  await button(page, "身份设置").click();
-  await visibility(page, /匿名/).click();
   await expect(dialog).toContainText("只能看到新代号、名次和总用量");
   await button(page, "取消").click();
 });
@@ -443,24 +722,21 @@ test("switching back to anonymous describes per-tool sharing scope accurately in
   await button(page, "Join leaderboard").click();
   await visibility(page, /Public/).click();
   await expect(dialog).toContainText("octocat");
-  await dialog.getByRole("switch", { name: "Share per-tool usage" }).click();
   await button(page, "Confirm and join").click();
 
-  // With shareTools ON, English switch-to-anonymous must not claim totals-only visibility.
-  await button(page, "Identity settings").click();
+  // Drafting an opt-in does not mean usage has already been shared.
+  await button(page, "Privacy settings").click();
+  await expect(dialog.getByRole("radiogroup", { name: "Leaderboard identity" })).toBeVisible();
   await visibility(page, /Anonymous/).click();
-  await expect(dialog).not.toContainText("only see your new alias, rank and token totals");
-  await expect(dialog).toContainText("per-tool usage");
-  await expect(dialog).toContainText("Sharing settings");
-  expect(await page.evaluate(() => /[\p{Script=Han}]/u.test(document.body.innerText))).toBe(false);
-  await button(page, "Cancel").click();
-
-  // Turn shareTools OFF -> English switch-to-anonymous reflects totals-only visibility.
-  await button(page, "Sharing settings").click();
   await dialog.getByRole("switch", { name: "Share per-tool usage" }).click();
-  await button(page, "Save").click();
-  await button(page, "Identity settings").click();
-  await visibility(page, /Anonymous/).click();
+  await expect(dialog).not.toContainText("only see your new alias, rank and token totals");
+  await expect(dialog).toContainText("total tokens, and per-tool usage");
+  await expect(dialog).not.toContainText("will still see your new alias");
+  await expect(dialog).not.toContainText("Sharing settings");
+  expect(await page.evaluate(() => /[\p{Script=Han}]/u.test(document.body.innerText))).toBe(false);
+
+  // Turning shareTools OFF in the same dialog updates the note to totals-only.
+  await dialog.getByRole("switch", { name: "Share per-tool usage" }).click();
   await expect(dialog).toContainText("only see your new alias, rank and token totals");
   await button(page, "Cancel").click();
 });
@@ -738,8 +1014,14 @@ test("English leaderboard renders tool columns, scroll controls, and sharing tog
   expect(hasCjk).toBe(false);
   await button(page, "Confirm and join").click();
   await expect(page.getByTestId("leaderboard-tool-sharing")).toContainText("Private to you");
-  await expect(button(page, "Identity settings")).toBeVisible();
-  await expect(button(page, "Sharing settings")).toBeVisible();
+  await expect(button(page, "Privacy settings")).toBeVisible();
+  await expect(button(page, "Identity settings")).toHaveCount(0);
+  await expect(button(page, "Sharing settings")).toHaveCount(0);
+  await button(page, "Privacy settings").click();
+  await expect(dialog).toContainText("Current settings are unchanged.");
+  await expect(button(page, "Save")).toBeDisabled();
+  expect(await page.evaluate(() => /[\p{Script=Han}]/u.test(document.body.innerText))).toBe(false);
+  await button(page, "Cancel").click();
   const outerOverflow = await page.evaluate(() =>
     [document.documentElement, document.querySelector("main")!, document.querySelector('[data-testid="leaderboard-status"]')!]
       .some((el) => el.scrollWidth > el.clientWidth + 1),
@@ -908,6 +1190,60 @@ for (const direction of ["editorial", "graphite", "paper"]) {
           });
         }
       }
+    });
+  }
+}
+
+for (const direction of ["editorial", "graphite", "paper"]) {
+  for (const theme of ["light", "dark"]) {
+    test(`privacy settings dialog fits 900x640 and 1440x900 without overflow · ${direction} ${theme}`, async ({ page }) => {
+      await openBoard(page, "?server&email-board", direction, theme);
+      await button(page, "加入排行榜").click();
+      await visibility(page, /公开/).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("textbox").fill("Green Tea");
+      await button(page, "确认加入").click();
+      await expect(page.locator("tr[data-me]")).toContainText("Green Tea");
+
+      await button(page, "隐私设置").click();
+      await expect(dialog.getByTestId("leaderboard-profile-current")).toContainText("Green Tea");
+      await button(page, "更新资料").click();
+      await expect(dialog.getByRole("textbox")).toHaveValue("Green Tea");
+      await expect(dialog.getByTestId("leaderboard-share-tools-control")).toBeVisible();
+
+      for (const size of [{ width: 900, height: 640 }, { width: 1440, height: 900 }]) {
+        await page.setViewportSize(size);
+        const geom = await page.evaluate(() => {
+          const dlg = document.querySelector<HTMLElement>('[role="dialog"]')!;
+          const scroller = dlg.querySelector<HTMLElement>("form .overflow-y-auto")!;
+          const status = document.querySelector<HTMLElement>('[data-testid="leaderboard-status"]')!;
+          const saveBtn = Array.from(dlg.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === "保存")!;
+          const cancelBtn = Array.from(dlg.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === "取消")!;
+          const d = dlg.getBoundingClientRect();
+          const footer = [saveBtn, cancelBtn];
+          const before = footer.map(btn => btn.getBoundingClientRect().top);
+          scroller.scrollTop = scroller.scrollHeight;
+          const fits = (btn: HTMLElement, box: DOMRect) => {
+            const r = btn.getBoundingClientRect();
+            return r.left >= box.left - 1 && r.right <= box.right + 1 &&
+              r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && r.bottom <= innerHeight + 1;
+          };
+          const actions = Array.from(status.querySelectorAll("header button")) as HTMLButtonElement[];
+          return {
+            inViewport: d.top >= -1 && d.left >= -1 && d.bottom <= window.innerHeight + 1 && d.right <= window.innerWidth + 1,
+            noHorizOverflow: [dlg, scroller, status].every(el => el.scrollWidth <= el.clientWidth + 1),
+            actionsVisible: actions.length === 2 && actions.every(btn => fits(btn, status.getBoundingClientRect())),
+            footerVisible: footer.every((btn, i) => fits(btn, d) && Math.abs(btn.getBoundingClientRect().top - before[i]!) <= 1),
+          };
+        });
+        expect(geom, `${direction} ${theme} ${size.width}x${size.height}`).toEqual({
+          inViewport: true,
+          noHorizOverflow: true,
+          actionsVisible: true,
+          footerVisible: true,
+        });
+      }
+      await button(page, "取消").click();
     });
   }
 }
