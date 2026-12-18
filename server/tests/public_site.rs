@@ -61,6 +61,7 @@ async fn pages_and_their_assets_are_public_static_and_csp_restricted() {
         assert!(response.headers().get(header::SET_COOKIE).is_none());
         let body = response.text().await.expect("body");
         if path == "/" {
+            assert!(body.contains(r#"id="faq""#));
             let (_, tail) = body.split_once("<script>").expect("homepage animation");
             let (script, _) = tail.split_once("</script>").expect("closed script");
             let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
@@ -73,6 +74,9 @@ async fn pages_and_their_assets_are_public_static_and_csp_restricted() {
         } else {
             assert!(script_policy.is_none());
             assert!(!body.contains("<script"));
+        }
+        if path == "/privacy" {
+            assert!(body.contains(r#"id="accounts""#));
         }
         assert!(body.contains(expected), "{path}");
         if path == "/assets/tokenlens.svg" {
@@ -92,6 +96,108 @@ async fn pages_and_their_assets_are_public_static_and_csp_restricted() {
         }
         assert!(!body.contains("tls_"), "{path}");
     }
+}
+
+async fn search_document(h: &Harness, path: &str, content_type: &str) -> String {
+    let url = format!("{}{path}", h.base);
+    let get = h.http.get(&url).send().await.expect("GET");
+    let head = h.http.head(&url).send().await.expect("HEAD");
+    for response in [&get, &head] {
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], content_type, "{path}");
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=300");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            headers[header::REFERRER_POLICY],
+            "strict-origin-when-cross-origin"
+        );
+        let csp = headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .expect("CSP");
+        assert!(csp.contains("default-src 'none'") && !csp.contains("script-src"));
+        assert!(csp.contains("frame-ancestors 'none'"), "{path}: {csp}");
+        assert!(!headers.contains_key(header::SET_COOKIE));
+    }
+    assert!(head.bytes().await.expect("HEAD body").is_empty(), "{path}");
+    get.text().await.expect("document")
+}
+
+#[tokio::test]
+async fn search_documents_are_public_and_do_not_count_as_visits() {
+    let h = Harness::start().await;
+    let plain = "text/plain; charset=utf-8";
+    let robots = search_document(&h, "/robots.txt", plain).await;
+    assert_eq!(
+        robots
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>(),
+        [
+            "User-agent: *",
+            "Disallow: /api/",
+            "Disallow: /downloads/",
+            "Allow: /",
+            "Sitemap: https://tokenlens.online/sitemap.xml",
+        ]
+    );
+    assert!(!robots.to_ascii_lowercase().contains("stats"));
+
+    let llms = search_document(&h, "/llms.txt", plain).await;
+    assert!(llms.starts_with("# TokenLens"));
+    assert!(llms.contains("## 简体中文"));
+    for link in [
+        "https://tokenlens.online/",
+        "https://tokenlens.online/privacy",
+        "https://tokenlens.online/privacy#accounts",
+        "https://tokenlens.online/#faq",
+        "https://github.com/Dawn-4ever1/TokenLens",
+        "https://github.com/Dawn-4ever1/TokenLens/releases",
+        "https://github.com/Dawn-4ever1/TokenLens/blob/main/README.md",
+        "https://github.com/Dawn-4ever1/TokenLens/blob/main/README.zh-CN.md",
+        "https://github.com/Dawn-4ever1/TokenLens/blob/main/deploy/README.md",
+    ] {
+        assert!(llms.contains(&format!("]({link})")), "{link}");
+    }
+    for forbidden in ["D0", "TokenLens-", "/downloads/", "/stats"] {
+        assert!(!llms.contains(forbidden), "{forbidden}");
+    }
+
+    let sitemap = search_document(&h, "/sitemap.xml", "application/xml; charset=utf-8").await;
+    assert_public_sitemap(&sitemap);
+
+    // Flush the in-memory buffer before checking every metric, including downloads.
+    h.state.flush_site_metrics().await;
+    assert_eq!(h.count("SELECT COUNT(*) FROM site_daily_counts"), 0);
+}
+
+fn assert_public_sitemap(xml: &str) {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    enum Sitemap {
+        #[serde(rename = "urlset")]
+        UrlSet {
+            #[serde(rename = "@xmlns")]
+            namespace: String,
+            #[serde(rename = "url")]
+            urls: Vec<Entry>,
+        },
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Entry {
+        loc: String,
+    }
+
+    let Sitemap::UrlSet { namespace, urls } = quick_xml::de::from_str(xml).expect("sitemap XML");
+    assert_eq!(namespace, "http://www.sitemaps.org/schemas/sitemap/0.9");
+    assert_eq!(
+        urls.into_iter().map(|url| url.loc).collect::<Vec<_>>(),
+        [
+            "https://tokenlens.online/",
+            "https://tokenlens.online/privacy"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -343,6 +449,9 @@ async fn public_routes_do_not_expose_files_or_relax_private_api_authentication()
         .expect("client");
     for path in [
         "/index.html",
+        "/public/llms.txt",
+        "/robots.txt/extra",
+        "/sitemap.xml.bak",
         "/assets/../public/privacy.html",
         "/assets/not-found",
         "/privacy/../data/tokenlens.sqlite",
@@ -353,8 +462,19 @@ async fn public_routes_do_not_expose_files_or_relax_private_api_authentication()
             .await
             .expect("unknown path");
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            response.bytes().await.expect("404 body").is_empty(),
+            "{path}"
+        );
     }
-    for path in ["/", "/privacy", "/assets/site.css"] {
+    for path in [
+        "/",
+        "/privacy",
+        "/assets/site.css",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/llms.txt",
+    ] {
         let response = h
             .http
             .request(Method::POST, format!("{}{path}", h.base))

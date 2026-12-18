@@ -1,0 +1,28 @@
+# TokenLens
+
+> TokenLens is a free, open-source desktop app (MIT license) for Windows 10/11 (x64) and macOS 11+ on Apple silicon. It reads local AI coding tool logs and shows token usage by tool, model, session, and computer.
+
+Supported tools include Claude Code, Codex, Gemini CLI, Qoder, OpenCode, Kimi, Qwen Code, Antigravity, Cline, Roo Code, GitHub Copilot, Trae, Kiro, and more.
+
+The dashboard separates input, output, cache read, cache write, and reasoning tokens. Cache reads usually account for most of the total, so raw token counts do not tell you what you paid. The API-equivalent cost estimate uses public price lists from LiteLLM, OpenRouter, and models.dev. It is not an invoice.
+
+Usage stays local by default, with no account required. For multi-computer sync, sign in to the official cloud service with GitHub, Google, or an email code. You can also pair with a self-hosted server.
+
+## Using TokenLens
+
+- [Homepage](https://tokenlens.online/): Product overview and downloads. The desktop app shows usage trends, per-session and per-turn token breakdowns, and output speed in tokens per second (TPS) when timing data is available.
+- [English README](https://github.com/Dawn-4ever1/TokenLens/blob/main/README.md): The app has an English and Simplified Chinese interface and an optional desktop pet. The Limits page reads Codex and Claude Code quotas from local records without network queries or uploads.
+- [Privacy policy](https://tokenlens.online/privacy): Cloud sync includes usage counts and metadata such as tool-provided session titles, project names, one-way hashes of workspace IDs, and device status. TokenLens does not upload prompts, AI responses, code, file contents, or full file paths as usage data.
+- [Leaderboard privacy](https://tokenlens.online/privacy#accounts): The leaderboard is opt-in. If you join, you appear anonymously by default: signed-in users on the same server see a random alias, your rank, and synced totals. Sharing a profile and sharing per-tool totals are separate choices.
+
+## Installation and source
+
+- [GitHub Releases](https://github.com/Dawn-4ever1/TokenLens/releases): Windows and Mac installers.
+- [Homepage FAQ](https://tokenlens.online/#faq): Installers are not commercially code-signed, so the operating system may show a warning on first launch.
+- [GitHub repository](https://github.com/Dawn-4ever1/TokenLens): Source code, license, and build instructions.
+- [Self-hosting guide](https://github.com/Dawn-4ever1/TokenLens/blob/main/deploy/README.md): Connect to your own server with a one-time pairing code. Its operator controls how data is handled.
+
+## 简体中文
+
+- [中文说明](https://github.com/Dawn-4ever1/TokenLens/blob/main/README.zh-CN.md): TokenLens 是免费开源的桌面应用，从本机 AI 编程工具日志统计 Token 用量。可查看趋势、逐轮用量与输出速度，按公开价格估算的 API 等价成本不是实际账单。
+- [隐私政策](https://tokenlens.online/privacy): 默认只在本机使用，无需注册，不上传用量。可选择云端同步或自建服务器。用量榜自愿加入，加入时默认匿名。

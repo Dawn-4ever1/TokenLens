@@ -17,6 +17,9 @@ use crate::site_stats::{self, DailyCounts, DayRow};
 
 const INDEX: &str = include_str!("../public/index.html");
 const PRIVACY: &str = include_str!("../public/privacy.html");
+const ROBOTS: &str = include_str!("../public/robots.txt");
+const SITEMAP: &str = include_str!("../public/sitemap.xml");
+const LLMS: &str = include_str!("../public/llms.txt");
 const STYLES: &str = include_str!("../public/site.css");
 const LOGO: &str = include_str!("../public/assets/tokenlens.svg");
 const OVERVIEW: &[u8] = include_bytes!("../public/assets/overview.webp");
@@ -319,6 +322,22 @@ fn render_stats_page(rows: &[DayRow], updated: &str, time_zone: &str) -> String 
         month_clicks = month.download_clicks(),
         month_downloads = month.downloads(),
     )
+}
+
+pub async fn robots() -> Response {
+    page(ROBOTS, "text/plain; charset=utf-8", "public, max-age=300")
+}
+
+pub async fn sitemap() -> Response {
+    page(
+        SITEMAP,
+        "application/xml; charset=utf-8",
+        "public, max-age=300",
+    )
+}
+
+pub async fn llms() -> Response {
+    page(LLMS, "text/plain; charset=utf-8", "public, max-age=300")
 }
 
 pub async fn styles() -> Response {

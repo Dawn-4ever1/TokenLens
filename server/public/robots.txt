@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /api/
+Disallow: /downloads/
+Allow: /
+
+Sitemap: https://tokenlens.online/sitemap.xml
