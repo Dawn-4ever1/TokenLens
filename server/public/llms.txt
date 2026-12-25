@@ -11,8 +11,11 @@ Usage stays local by default, with no account required. For multi-computer sync,
 ## Using TokenLens
 
 - [Homepage](https://tokenlens.online/): Product overview and downloads. The desktop app shows usage trends, per-session and per-turn token breakdowns, and output speed in tokens per second (TPS) when timing data is available.
-- [English README](https://github.com/Dawn-4ever1/TokenLens/blob/main/README.md): The app has an English and Simplified Chinese interface and an optional desktop pet. The Limits page reads Codex and Claude Code quotas from local records without network queries or uploads.
+- [English README](https://github.com/Dawn-4ever1/TokenLens/blob/main/README.md): The app has an English and Simplified Chinese interface and an optional desktop pet. The Limits page reads Codex, Claude Code, Devin and JetBrains AI quotas from local records without network queries or uploads.
 - [Privacy policy](https://tokenlens.online/privacy): Cloud sync includes usage counts and metadata such as tool-provided session titles, project names, one-way hashes of workspace IDs, and device status. TokenLens does not upload prompts, AI responses, code, file contents, or full file paths as usage data.
+- [How to check Claude Code token usage](https://tokenlens.online/en/guides/claude-code-token-usage): Built-in commands, a short script for local logs, and why adding up every log line counts responses more than once.
+- [How to check Codex token usage](https://tokenlens.online/en/guides/codex-token-usage): Built-in commands, a short script for local logs, and which token fields already include each other.
+- [When Claude Code and Codex usage limits reset](https://tokenlens.online/en/guides/usage-limits): How the five-hour and weekly limits reset on each plan, where to check them, and a status line that keeps them visible.
 - [Leaderboard privacy](https://tokenlens.online/privacy#accounts): The leaderboard is opt-in. If you join, you appear anonymously by default: signed-in users on the same server see a random alias, your rank, and synced totals. Sharing a profile and sharing per-tool totals are separate choices.
 
 ## Installation and source
@@ -25,4 +28,7 @@ Usage stays local by default, with no account required. For multi-computer sync,
 ## 简体中文
 
 - [中文说明](https://github.com/Dawn-4ever1/TokenLens/blob/main/README.zh-CN.md): TokenLens 是免费开源的桌面应用，从本机 AI 编程工具日志统计 Token 用量。可查看趋势、逐轮用量与输出速度，按公开价格估算的 API 等价成本不是实际账单。
+- [怎么看 Claude Code 用了多少 Token](https://tokenlens.online/guides/claude-code-token-usage)
+- [怎么看 Codex 用了多少 Token](https://tokenlens.online/guides/codex-token-usage)
+- [Claude Code 和 Codex 的额度什么时候重置](https://tokenlens.online/guides/usage-limits)
 - [隐私政策](https://tokenlens.online/privacy): 默认只在本机使用，无需注册，不上传用量。可选择云端同步或自建服务器。用量榜自愿加入，加入时默认匿名。

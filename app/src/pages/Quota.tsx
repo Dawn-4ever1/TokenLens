@@ -133,6 +133,10 @@ function SubscriptionCard({ subscription, now }: { subscription: SubscriptionQuo
           <Tip content={quotaText().lastRead({ name, time: dateTime(subscription.updatedAt) })}>
             <span className="text-xs leading-6 text-ink-3">{updatedText(subscription.updatedAt, now)}</span>
           </Tip>
+        ) : subscription.status === "ok" ? (
+          <Tip content={quotaText().updatedUnknownHint({ name })}>
+            <span className="text-xs leading-6 text-ink-3">{quotaText().updatedUnknown}</span>
+          </Tip>
         ) : undefined
       }
     >

@@ -2,15 +2,15 @@
 
 ## 本版变化
 
-- 排行的「身份设置」和「分享设置」合并为「隐私设置」
-- 公开身份和工具用量分享在一处修改，一次保存
-- 已公开身份时，点「更新资料」才会刷新头像和名称
+- 额度页新增 Devin（原 Windsurf）和 JetBrains AI
+- 只读它们存在本机的记录，不联网，没装就不显示
+- 桌面宠物的额度提醒也包含这两个工具
 
 ## What's new
 
-- Identity and sharing settings are merged into Privacy settings
-- Change your public identity and per-tool sharing, then save once
-- A public profile only refreshes after you click Update profile
+- Usage limits now include Devin (formerly Windsurf) and JetBrains AI
+- Read from local records only, and hidden if you don't use them
+- Desktop pet limit alerts now cover both tools
 
 ## 下载
 
@@ -23,9 +23,9 @@
 
 ## 自建服务器升级
 
-本版无服务端变更，v0.5.57 服务端（数据库 v18）可直接使用。从 v0.5.56 或更早版本升级的自建服务器，仍需先按 v0.5.57 说明升级服务端。
+本版服务端只更新官网说明页面和隐私政策，接口和数据库不变，v0.5.57 服务端（数据库 v18）可继续使用。从 v0.5.56 或更早版本升级的自建服务器，仍需先按 v0.5.57 说明升级服务端。
 
-This release has no server changes. You can continue using the v0.5.57 server (database v18) as is. If you self-host v0.5.56 or earlier, upgrade the server first by following the v0.5.57 instructions.
+On the server side, this release only updates the public website pages and the privacy policy. The API and database are unchanged, so you can keep using the v0.5.57 server (database v18). If you self-host v0.5.56 or earlier, upgrade the server first by following the v0.5.57 instructions.
 
 ## 第一次打开
 

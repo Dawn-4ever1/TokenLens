@@ -5,6 +5,7 @@ export const en = {
   hours: ({ hours }: { hours: number }) => `${hours}-hour`,
   minutes: ({ minutes }: { minutes: number }) => `${minutes}-minute`,
   other: "Other limit",
+  messages: "Messages",
   resetMinutes: ({ minutes }: { minutes: number }) => `Resets in ${minutes} min`,
   resetDaysHours: ({ days, hours }: { days: number; hours: number }) => `Resets in ${days} ${days === 1 ? "day" : "days"} ${hours} hr`,
   resetDays: ({ days }: { days: number }) => `Resets in ${days} ${days === 1 ? "day" : "days"}`,

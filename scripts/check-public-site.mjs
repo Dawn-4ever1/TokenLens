@@ -41,7 +41,8 @@ for (const [name, type, options] of [
       const errors = [];
       page.on("request", (request) => requests.push(request.url()));
       page.on("pageerror", (error) => errors.push(error.message));
-      for (const path of ["/", "/privacy"]) {
+      const guides = ["/guides/claude-code-token-usage", "/en/guides/claude-code-token-usage", "/guides/codex-token-usage", "/en/guides/codex-token-usage", "/guides/usage-limits", "/en/guides/usage-limits"];
+      for (const path of ["/", "/privacy", ...guides]) {
         const response = await page.goto(`${base}${path}`, { waitUntil: "networkidle" });
         if (response?.status() !== 200) throw new Error(`${name} ${path}: HTTP ${response?.status()}`);
         const result = await page.evaluate(() => ({
@@ -104,7 +105,7 @@ for (const [name, type, options] of [
           if (await faq.evaluate((element) => element.open)) throw new Error(`${name} ${width}: FAQ did not close`);
         }
         if (screenshots && [1440, 390].includes(width)) {
-          const slug = path === "/" ? "index" : "privacy";
+          const slug = path === "/" ? "index" : path.slice(1).replaceAll("/", "-");
           await page.screenshot({ path: join(screenshots, `${name}-${width}-${slug}.png`), fullPage: true });
         }
         checks.push({ browser: name, width, path, ...result });

@@ -18,6 +18,7 @@ describe("windowLabel", () => {
 
   it("falls back to the scope or a neutral name without a length", () => {
     expect(windowLabel({ minutes: null, scope: "Fable" })).toBe("Fable");
+    expect(windowLabel({ minutes: null, scope: "Messages" })).toBe("消息条数");
     expect(windowLabel({ minutes: null, scope: null })).toBe("其他额度");
   });
 });

@@ -937,7 +937,8 @@ const params = typeof location !== "undefined" ? new URLSearchParams(location.se
 /**
  * Subscription quotas as the agents keep them locally (D082). ?quota=none
  * (no subscriptions), =alert (near and at the limit), =reset (a window
- * already renewed after the last reading), =unreadable (unknown format).
+ * already renewed after the last reading), =unreadable (unknown format),
+ * =more (Devin and JetBrains AI as well, T109).
  */
 export function mockQuotas(scenario: string | null, now = Date.now()): Quotas {
   if (scenario === "none") return { subscriptions: [] };
@@ -969,6 +970,27 @@ export function mockQuotas(scenario: string | null, now = Date.now()): Quotas {
               { minutes: 10080, scope: null, usedPercent: alert ? 42 : 62, resetsAt: at(4 * 24 * hour + 2 * hour) },
             ],
           },
+      ...(scenario === "more"
+        ? [
+            {
+              client: "devin-desktop" as const,
+              plan: "Pro",
+              updatedAt: null,
+              status: "ok" as const,
+              windows: [
+                { minutes: 1440, scope: null, usedPercent: 91, resetsAt: at(6 * hour) },
+                { minutes: 10080, scope: null, usedPercent: 46, resetsAt: at(3 * 24 * hour) },
+              ],
+            },
+            {
+              client: "jetbrains" as const,
+              plan: null,
+              updatedAt: at(-12 * 60_000),
+              status: "ok" as const,
+              windows: [{ minutes: 43200, scope: null, usedPercent: 34.6, resetsAt: at(18 * 24 * hour) }],
+            },
+          ]
+        : []),
     ],
   };
 }

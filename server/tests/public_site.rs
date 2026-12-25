@@ -165,6 +165,7 @@ async fn search_documents_are_public_and_do_not_count_as_visits() {
 
     let sitemap = search_document(&h, "/sitemap.xml", "application/xml; charset=utf-8").await;
     assert_public_sitemap(&sitemap);
+    search_document(&h, "/guides/codex-token-usage", "text/html; charset=utf-8").await;
 
     // Flush the in-memory buffer before checking every metric, including downloads.
     h.state.flush_site_metrics().await;
@@ -195,8 +196,75 @@ fn assert_public_sitemap(xml: &str) {
         urls.into_iter().map(|url| url.loc).collect::<Vec<_>>(),
         [
             "https://tokenlens.online/",
-            "https://tokenlens.online/privacy"
+            "https://tokenlens.online/privacy",
+            "https://tokenlens.online/guides/claude-code-token-usage",
+            "https://tokenlens.online/en/guides/claude-code-token-usage",
+            "https://tokenlens.online/guides/codex-token-usage",
+            "https://tokenlens.online/en/guides/codex-token-usage",
+            "https://tokenlens.online/guides/usage-limits",
+            "https://tokenlens.online/en/guides/usage-limits",
         ]
+    );
+}
+
+#[tokio::test]
+async fn guides_are_static_paired_by_language_and_not_counted() {
+    let h = Harness::start().await;
+    let html = "text/html; charset=utf-8";
+    let site = "https://tokenlens.online";
+    let home = h.http.get(&h.base).send().await.unwrap();
+    let home = home.text().await.unwrap();
+    let mut titles = std::collections::HashSet::new();
+    for topic in [
+        "claude-code-token-usage",
+        "codex-token-usage",
+        "usage-limits",
+    ] {
+        let chinese = format!("/guides/{topic}");
+        let english = format!("/en/guides/{topic}");
+        for (path, lang) in [(&chinese, "zh-CN"), (&english, "en")] {
+            let body = search_document(&h, path, html).await;
+            assert!(body.contains(&format!("<html lang=\"{lang}\">")), "{path}");
+            assert!(home.contains(&format!("href=\"{path}\"")), "{path}");
+            assert!(
+                body.contains(&format!("rel=\"canonical\" href=\"{site}{path}\"")),
+                "{path}"
+            );
+            // Search engines ignore language links that are not mutual.
+            for (other, code) in [(&chinese, "zh-CN"), (&english, "en")] {
+                assert!(
+                    body.contains(&format!("hreflang=\"{code}\" href=\"{site}{other}\"")),
+                    "{path}: {code}"
+                );
+            }
+            assert!(!body.contains("<script"), "{path}");
+            assert_eq!(body.matches("<h1").count(), 1, "{path}");
+            let title = body.split("<title>").nth(1).expect("title");
+            assert!(titles.insert(title.split('<').next().unwrap().to_owned()));
+            // Every local link has to lead somewhere.
+            for link in body.split("href=\"/").skip(1) {
+                let target = link.split(['"', '#']).next().unwrap();
+                if target.starts_with("downloads/") {
+                    continue;
+                }
+                let response = h.http.get(format!("{}/{target}", h.base)).send();
+                assert_eq!(response.await.unwrap().status(), StatusCode::OK, "{target}");
+            }
+            for anchor in body.split("href=\"#").skip(1) {
+                let id = anchor.split('"').next().unwrap();
+                assert!(body.contains(&format!("id=\"{id}\"")), "{path}#{id}");
+            }
+        }
+    }
+    let posted = h.http.post(format!("{}/guides/codex-token-usage", h.base));
+    assert_eq!(
+        posted.send().await.unwrap().status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let missing = h.http.get(format!("{}/guides/other", h.base));
+    assert_eq!(
+        missing.send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
     );
 }
 

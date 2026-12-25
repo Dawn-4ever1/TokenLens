@@ -17,6 +17,33 @@ use crate::site_stats::{self, DailyCounts, DayRow};
 
 const INDEX: &str = include_str!("../public/index.html");
 const PRIVACY: &str = include_str!("../public/privacy.html");
+/// Search landing pages: route and document, each language on its own address.
+pub const GUIDES: [(&str, &str); 6] = [
+    (
+        "/guides/claude-code-token-usage",
+        include_str!("../public/guides/claude-code-token-usage.html"),
+    ),
+    (
+        "/en/guides/claude-code-token-usage",
+        include_str!("../public/guides/claude-code-token-usage.en.html"),
+    ),
+    (
+        "/guides/codex-token-usage",
+        include_str!("../public/guides/codex-token-usage.html"),
+    ),
+    (
+        "/en/guides/codex-token-usage",
+        include_str!("../public/guides/codex-token-usage.en.html"),
+    ),
+    (
+        "/guides/usage-limits",
+        include_str!("../public/guides/usage-limits.html"),
+    ),
+    (
+        "/en/guides/usage-limits",
+        include_str!("../public/guides/usage-limits.en.html"),
+    ),
+];
 const ROBOTS: &str = include_str!("../public/robots.txt");
 const SITEMAP: &str = include_str!("../public/sitemap.xml");
 const LLMS: &str = include_str!("../public/llms.txt");
@@ -322,6 +349,11 @@ fn render_stats_page(rows: &[DayRow], updated: &str, time_zone: &str) -> String 
         month_clicks = month.download_clicks(),
         month_downloads = month.downloads(),
     )
+}
+
+/// Guides are not counted as visits: the policy names the pages that are.
+pub fn guide(content: &'static str) -> Response {
+    page(content, "text/html; charset=utf-8", "public, max-age=300")
 }
 
 pub async fn robots() -> Response {

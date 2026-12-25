@@ -59,7 +59,9 @@ export function forecastDuration(ms: number): string {
 
 /** "5 小时", "本周", "本周 · Opus": the names the agents' own /usage screens use. */
 export function windowLabel(window: Pick<QuotaWindow, "minutes" | "scope">): string {
-  const { minutes, scope } = window;
+  const { minutes } = window;
+  // Model names stay as they are; this one is a word.
+  const scope = window.scope === "Messages" ? quotaFormatText().messages : window.scope;
   let base: string;
   if (minutes === null) base = "";
   else if (minutes === WEEK_MINUTES) base = quotaFormatText().week;

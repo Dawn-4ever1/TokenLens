@@ -601,6 +601,12 @@ fn tool(q: &Quota) -> &str {
         "Codex"
     } else if q.tool.eq_ignore_ascii_case("claude") {
         "Claude"
+    } else if q.tool.eq_ignore_ascii_case("devin-desktop") {
+        "Devin"
+    } else if q.tool.eq_ignore_ascii_case("windsurf") {
+        "Windsurf"
+    } else if q.tool.eq_ignore_ascii_case("jetbrains") {
+        "JetBrains AI"
     } else {
         q.tool
     }

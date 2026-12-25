@@ -1,6 +1,6 @@
 [package]
 name = "tokenlens-app"
-version = "0.5.58"
+version = "0.5.59"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -25,6 +25,8 @@ getrandom = "0.4"
 iana-time-zone = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+# The version the collector and the server already build.
+rusqlite = { version = "0.32", features = ["bundled"] }
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true

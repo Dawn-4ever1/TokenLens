@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Three ways to see how many tokens Claude Code uses: the built-in /usage command, a short script over your local logs, and TokenLens for long-term trends. Covers cache reads and double counting.">
+    <meta name="theme-color" content="#f8f6f1">
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="How to check Claude Code token usage">
+    <meta property="og:description" content="Three ways to see how many tokens Claude Code uses: the built-in /usage command, a short script over your local logs, and TokenLens for long-term trends. Covers cache reads and double counting.">
+    <meta property="og:url" content="https://tokenlens.online/en/guides/claude-code-token-usage">
+    <meta property="og:image" content="https://tokenlens.online/assets/overview.webp">
+    <link rel="canonical" href="https://tokenlens.online/en/guides/claude-code-token-usage">
+    <link rel="alternate" hreflang="zh-CN" href="https://tokenlens.online/guides/claude-code-token-usage">
+    <link rel="alternate" hreflang="en" href="https://tokenlens.online/en/guides/claude-code-token-usage">
+    <link rel="alternate" hreflang="x-default" href="https://tokenlens.online/en/guides/claude-code-token-usage">
+    <link rel="icon" type="image/svg+xml" href="/assets/tokenlens.svg">
+    <link rel="stylesheet" href="/assets/site.css?v=guides-1">
+    <title>How to check Claude Code token usage · TokenLens</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/" aria-label="TokenLens home">
+          <img src="/assets/tokenlens.svg" alt="" width="36" height="36">
+          <span>TokenLens</span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a class="nav-section" href="/en/guides/codex-token-usage">Codex usage</a>
+          <a href="/guides/claude-code-token-usage" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+          <a class="nav-download" href="#tokenlens">Download</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="policy-main">
+      <article class="container policy guide">
+        <header class="policy-header">
+          <p class="eyebrow">TokenLens · Guides</p>
+          <h1>How to check Claude Code token usage</h1>
+          <p class="policy-updated">Checked on December 24, 2026</p>
+          <p class="policy-lead">Claude Code has a usage command and also writes the usage of every request to logs on your computer. This page covers when to use each, and the two mistakes that make home-made totals wrong.</p>
+          <div class="policy-summary">
+            <strong>Short answer</strong>
+            <p>For the current session or your plan limits, type <code>/usage</code> in Claude Code. For the last few days, run the script below. To keep history and drill down by project or session, use TokenLens.</p>
+          </div>
+        </header>
+
+        <nav class="policy-toc" aria-label="On this page">
+          <strong>On this page</strong>
+          <ol>
+            <li><a href="#builtin">Check the current session and limits</a></li>
+            <li><a href="#logs">Add up daily usage from local logs</a></li>
+            <li><a href="#mistakes">Two common mistakes</a></li>
+            <li><a href="#retention">Logs are deleted after 30 days by default</a></li>
+            <li><a href="#tokenlens">See long-term trends with TokenLens</a></li>
+            <li><a href="#sources">Sources</a></li>
+          </ol>
+        </nav>
+
+        <section id="builtin">
+          <h2>Check the current session and limits</h2>
+          <p>Type <code>/usage</code> in Claude Code. <code>/cost</code> and <code>/stats</code> are aliases; the second one opens the Stats tab.</p>
+          <ul>
+          <li>The <strong>Session</strong> block shows input, output, cache read, and cache write tokens for the current session. It resets when <code>/clear</code> starts a new one.</li>
+          <li>Subscribers also see their plan limits and reset times. For how the five-hour and weekly limits work, see <a href="/en/guides/usage-limits">when usage limits reset</a>.</li>
+          <li><strong>Estimated cost</strong> is calculated on your computer from list prices. The official docs say it isn't your bill on Pro, Max, and other subscription plans.</li>
+          </ul>
+          <p>To see what is filling the context window, use <code>/context</code>. It describes the current context, not your total usage.</p>
+        </section>
+
+        <section id="logs">
+          <h2>Add up daily usage from local logs</h2>
+          <p>Claude Code keeps session transcripts in <code>~/.claude/projects/</code>, one <code>.jsonl</code> file per session. Subagent transcripts are in <code>subagents/</code> below the session's folder. Each model response carries a <code>usage</code> field.</p>
+          <p>This script only reads those files and prints the last seven days that have records. It needs Python 3 and nothing else. Days are split at midnight UTC.</p>
+          <pre><code>import json, pathlib, collections
+last, day = {}, collections.defaultdict(collections.Counter)
+for f in (pathlib.Path.home() / ".claude/projects").rglob("*.jsonl"):
+    for line in f.open(encoding="utf-8", errors="ignore"):
+        if '"usage"' not in line: continue
+        try: row = json.loads(line)
+        except ValueError: continue
+        msg = row.get("message")
+        if not isinstance(msg, dict) or not msg.get("usage"): continue
+        last[msg.get("id"), row.get("requestId")] = row["timestamp"][:10], msg["usage"]
+for date, use in last.values():
+    for name in ("input_tokens", "output_tokens",
+                 "cache_read_input_tokens", "cache_creation_input_tokens"):
+        day[date][name] += use.get(name) or 0
+for d in sorted(day)[-7:]: print(d, dict(day[d]))</code></pre>
+          <p>Save it as <code>usage.py</code> and run <code>python3 usage.py</code>. If you set <code>CLAUDE_CONFIG_DIR</code>, change the folder in the script.</p>
+        </section>
+
+        <section id="mistakes">
+          <h2>Two common mistakes</h2>
+          <h3>One response is written as several lines</h3>
+          <p>When a response contains text, thinking, and tool calls, the log splits it into several lines, and each line carries the <code>usage</code> of that response. Adding up every line counts it several times. On one computer we tested, about two thirds of the usage lines were repeats, so a plain sum was nearly three times the real total. That is why the script matches lines by message ID and request ID and counts only the last one.</p>
+          <h3>Cache reads make up most of the total</h3>
+          <p>Claude Code sends the earlier context again on every turn. Most of it comes from the prompt cache and is counted as <code>cache_read_input_tokens</code>. It is common for cache reads to be more than 90% of all tokens. They cost much less than regular input, so a large total does not mean a large bill. Look at input, output, cache reads, and cache writes separately.</p>
+        </section>
+
+        <section id="retention">
+          <h2>Logs are deleted after 30 days by default</h2>
+          <p>Claude Code removes session transcripts older than 30 days unless you change <code>cleanupPeriodDays</code>. Once a log is gone, a script can no longer count it. To keep logs longer, raise the number in <code>~/.claude/settings.json</code>.</p>
+        </section>
+
+        <section id="tokenlens">
+          <h2>See long-term trends with TokenLens</h2>
+          <p>TokenLens is a free, open-source desktop app. It reads the same local logs and saves the results, so usage it has already recorded stays available after the logs are cleaned up.</p>
+          <ul>
+          <li>Input, output, cache read, cache write, and reasoning tokens are shown separately, with repeated lines removed.</li>
+          <li>View trends by hour, day, week, or month, filter by project, model, or session, and open individual turns.</li>
+          <li>See Codex, Gemini CLI, OpenCode, and other tools in the same dashboard.</li>
+          <li>It works on your computer without an account and does not upload prompts, responses, or code. The app has an English interface.</li>
+          </ul>
+          <p>It can only read logs that still exist. Usage that was cleaned up before you installed it can't be recovered.</p>
+          <div class="guide-downloads">
+            <a class="button button-primary" href="/downloads/latest/macos">Download for Mac · Apple silicon</a>
+            <a class="button" href="/downloads/latest/windows">Download for Windows</a>
+          </div>
+        </section>
+
+        <section id="sources">
+          <h2>Sources</h2>
+          <ul>
+          <li><a href="https://code.claude.com/docs/en/costs" rel="noopener noreferrer">Claude Code docs: Manage costs</a></li>
+          <li><a href="https://code.claude.com/docs/en/claude-directory" rel="noopener noreferrer">Claude Code docs: The .claude directory and automatic cleanup</a></li>
+          <li><a href="https://github.com/Dawn-4ever1/TokenLens" rel="noopener noreferrer">TokenLens source code</a></li>
+          </ul>
+        </section>
+
+        <footer class="policy-end">
+          <a class="text-link" href="/">← TokenLens home (Chinese)</a>
+        </footer>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>TokenLens · Guides</span>
+        <div class="footer-links">
+          <a href="/">Home (Chinese)</a>
+          <a href="/privacy">Privacy (Chinese)</a>
+          <a href="https://github.com/Dawn-4ever1/TokenLens" rel="noopener noreferrer">Source code</a>
+          <a href="https://github.com/Dawn-4ever1/TokenLens/issues" rel="noopener noreferrer">Issues</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

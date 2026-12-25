@@ -8,6 +8,7 @@ const zhCN = {
   hours: ({ hours }: { hours: number }) => `${hours} 小时`,
   minutes: ({ minutes }: { minutes: number }) => `${minutes} 分钟`,
   other: "其他额度",
+  messages: "消息条数",
   resetMinutes: ({ minutes }: { minutes: number }) => `${minutes} 分钟后重置`,
   resetDaysHours: ({ days, hours }: { days: number; hours: number }) => `${days} 天 ${hours} 小时后重置`,
   resetDays: ({ days }: { days: number }) => `${days} 天后重置`,

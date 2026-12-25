@@ -236,8 +236,26 @@ test("the quota page explains how to get a quota when no agent keeps one", async
   const errors = await open(page, { view: "quota", query: "?server&quota=none" });
   await settle(page, "额度");
   await expect(page.getByText("这台电脑上还没有订阅额度")).toBeVisible();
-  await expect(page.getByText(/用订阅账号登录 Codex 或 Claude Code 并使用一次后/)).toBeVisible();
+  await expect(page.getByText(/用订阅账号登录 Codex、Claude Code、Devin 或 JetBrains AI 并使用一次后/)).toBeVisible();
   await expect(page.getByRole("meter")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("Devin and JetBrains AI quotas name their windows and admit an unknown reading time", async ({ page }) => {
+  const errors = await open(page, { view: "quota", query: "?server&quota=more" });
+  await settle(page, "额度");
+  const devin = page.getByTestId("quota-devin-desktop");
+  await expect(devin.getByText("Devin", { exact: true })).toBeVisible();
+  await expect(devin.getByText("更新时间未知")).toBeVisible();
+  await expect(page.getByRole("meter", { name: "Devin 今天" })).toHaveAttribute("aria-valuenow", "91");
+  await expect(page.getByRole("meter", { name: "Devin 本周" })).toHaveAttribute("aria-valuenow", "46");
+  // Without a reading time there is nothing to extrapolate from.
+  await expect(devin.getByTestId("quota-forecast")).toHaveCount(0);
+  const jetbrains = page.getByTestId("quota-jetbrains");
+  await expect(jetbrains.getByText("JetBrains AI", { exact: true })).toBeVisible();
+  await expect(jetbrains.getByText("12 分钟前更新")).toBeVisible();
+  await expect(page.getByRole("meter", { name: "JetBrains AI 30 天" })).toHaveAttribute("aria-valuenow", "35");
+  expect(await overflow(page)).toEqual({ document: false, main: false, offenders: [] });
   expect(errors).toEqual([]);
 });
 

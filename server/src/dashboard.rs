@@ -886,7 +886,7 @@ impl Decode {
     }
 
     fn tps(&self) -> Option<f64> {
-        (self.millis > 0).then(|| self.tokens as f64 * 1000.0 / self.millis as f64)
+        (self.millis > 0).then_some(self.tokens as f64 * 1000.0 / self.millis as f64)
     }
 }
 

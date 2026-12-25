@@ -166,6 +166,8 @@ const NAMES: Record<string, string> = {
   kilo: "Kilo CLI",
   "devin-cli": "Devin CLI",
   "devin-desktop": "Devin",
+  windsurf: "Windsurf",
+  jetbrains: "JetBrains AI",
   lmstudio: "LM Studio",
   cherrystudio: "Cherry Studio",
   codebuff: "Codebuff",

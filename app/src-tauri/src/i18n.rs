@@ -99,6 +99,7 @@ impl Lang {
         sleepy: "困了，先睡会儿", "Feeling sleepy",
         five_hours: "5 小时", "5-hour",
         weekly: "本周", "Weekly",
+        daily: "今天", "Today",
         quota: "订阅额度", "Usage limits",
         sprout: "初见 · 幼苗", "Newcomer · Sprout",
         apprentice: "熟悉 · 学徒", "Familiar · Apprentice",
@@ -164,6 +165,12 @@ impl Lang {
         match self {
             Self::ZhCn => format!("{minutes} 分钟"),
             Self::En => format!("{minutes}-minute"),
+        }
+    }
+    pub fn days(self, days: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("{days} 天"),
+            Self::En => format!("{days}-day"),
         }
     }
     pub fn minutes_ago(self, count: impl Display) -> String {

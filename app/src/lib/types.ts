@@ -402,7 +402,7 @@ export interface QuotaWindow {
 }
 
 export interface SubscriptionQuota {
-  client: "claude" | "codex";
+  client: "claude" | "codex" | "devin-desktop" | "windsurf" | "jetbrains";
   plan: string | null;
   /** When the agent itself last read its quota. */
   updatedAt: string | null;

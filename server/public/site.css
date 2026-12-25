@@ -231,6 +231,11 @@ h2 { margin-bottom: 16px; font-size: clamp(31px, 3.2vw, 43px); font-weight: 650;
 .policy-note p:last-child { margin-bottom: 0; }
 .policy-contact { padding: 22px 24px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
 .policy-contact p:last-child { margin-bottom: 0; }
+.guide pre { margin: 18px 0; padding: 18px 20px; overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-size: 12.5px; line-height: 1.7; }
+.guide pre code { padding: 0; background: none; font-size: inherit; overflow-wrap: normal; }
+.guide-downloads { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+.guide-downloads a.button { color: var(--ink); text-decoration: none; }
+.guide-downloads a.button-primary { color: #fff; }
 .policy-end { margin-top: 44px; padding-top: 24px; border-top: 1px solid var(--line); }
 
 .stats { max-width: 960px; }
@@ -374,6 +379,9 @@ h2 { margin-bottom: 16px; font-size: clamp(31px, 3.2vw, 43px); font-weight: 650;
   .policy table:not(.stats-table) th, .policy table:not(.stats-table) td { display: block; width: 100%; }
   .policy table:not(.stats-table) th { padding-bottom: 6px; border-bottom: 0; }
   .policy table:not(.stats-table) td { padding-top: 6px; }
+  .guide table thead { display: none; }
+  .guide table td:first-child { padding-bottom: 0; border-bottom: 0; }
+  .guide table td:last-child { border-top: 0; }
 }
 
 @media (max-width: 370px) {

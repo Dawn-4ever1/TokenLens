@@ -211,6 +211,8 @@ pub(super) fn quota_windows(quotas: crate::quota::Quotas) -> Vec<Quota> {
                 let period = match window.minutes {
                     Some(300) => crate::i18n::current().five_hours().to_owned(),
                     Some(10080) => crate::i18n::current().weekly().to_owned(),
+                    Some(1440) => crate::i18n::current().daily().to_owned(),
+                    Some(n) if n % 1440 == 0 => crate::i18n::current().days(n / 1440),
                     Some(n) => crate::i18n::current().minutes(n),
                     None => crate::i18n::current().quota().to_owned(),
                 };
@@ -531,6 +533,27 @@ mod tests {
         assert_eq!(flags.state(), State::Idle);
         flags.inactive_for += Duration::from_millis(1);
         assert_eq!(flags.state(), State::Sleeping);
+    }
+
+    #[test]
+    fn quota_labels_name_days_instead_of_counting_minutes() {
+        let window = |minutes| crate::quota::Window {
+            minutes: Some(minutes),
+            scope: None,
+            used_percent: 1.0,
+            resets_at: None,
+        };
+        let quotas = crate::quota::Quotas {
+            subscriptions: vec![crate::quota::Subscription {
+                client: "jetbrains",
+                plan: None,
+                updated_at: None,
+                status: crate::quota::Status::Ok,
+                windows: [300, 1440, 10080, 43200, 90].map(window).into(),
+            }],
+        };
+        let labels: Vec<_> = quota_windows(quotas).into_iter().map(|q| q.label).collect();
+        assert_eq!(labels, ["5 小时", "今天", "本周", "30 天", "90 分钟"]);
     }
 
     #[test]

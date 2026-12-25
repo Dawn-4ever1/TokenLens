@@ -506,7 +506,16 @@ fn error_kind(error: &db::DbError) -> &'static str {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let guides =
+        crate::public_site::GUIDES
+            .iter()
+            .fold(Router::new(), |router, &(path, content)| {
+                router.route(
+                    path,
+                    get(move || async move { crate::public_site::guide(content) }),
+                )
+            });
+    guides
         .route("/", get(crate::public_site::index))
         .route("/privacy", get(crate::public_site::privacy))
         .route("/robots.txt", get(crate::public_site::robots))

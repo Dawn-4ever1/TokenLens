@@ -3,8 +3,8 @@
 //! Read on demand while the window asks for them: no background task, no
 //! network request and no credentials. Codex records `rate_limits` in the
 //! `token_count` events of its session logs; Claude Code caches its own usage
-//! lookup as `cachedUsageUtilization` in its global config file. Only
-//! percentages, window lengths, reset times and a plan name leave this
+//! lookup as `cachedUsageUtilization` in its global config file. The JetBrains
+//! IDEs and Devin Desktop have a module each (T109). Only percentages, window lengths, reset times and a plan name leave this
 //! module, never an account id, e-mail address, path or log content.
 
 use std::fs::File;
@@ -19,6 +19,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::commands::AppState;
 use crate::remote::{CmdResult, CommandError};
+
+mod devin;
+mod jetbrains;
 
 const SESSION_MINUTES: u32 = 5 * 60;
 const WEEK_MINUTES: u32 = 7 * 24 * 60;
@@ -74,6 +77,8 @@ pub struct Window {
 pub struct Sources {
     pub codex_home: PathBuf,
     pub claude_config: PathBuf,
+    pub devin: Vec<devin::Source>,
+    pub jetbrains: Vec<jetbrains::Root>,
 }
 
 impl Sources {
@@ -85,11 +90,46 @@ impl Sources {
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
         };
+        // Per user settings, and where the JetBrains IDEs put their logs.
+        let (settings, logs, log_file) = if cfg!(target_os = "macos") {
+            (
+                home.join("Library/Application Support"),
+                home.join("Library/Logs"),
+                "idea.log",
+            )
+        } else if cfg!(windows) {
+            (
+                env("APPDATA").unwrap_or_else(|| home.join("AppData/Roaming")),
+                env("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData/Local")),
+                "log/idea.log",
+            )
+        } else {
+            (
+                env("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
+                env("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
+                "log/idea.log",
+            )
+        };
+        let editor = |client, folder: &str| devin::Source {
+            client,
+            database: settings.join(folder).join("User/globalStorage/state.vscdb"),
+        };
+        let ides = |vendor: &str, prefix| jetbrains::Root {
+            config: settings.join(vendor),
+            logs: logs.join(vendor),
+            log_file,
+            prefix,
+        };
         Self {
             codex_home: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             claude_config: env("CLAUDE_CONFIG_DIR")
                 .unwrap_or_else(|| home.to_path_buf())
                 .join(".claude.json"),
+            devin: vec![
+                editor("devin-desktop", "Devin"),
+                editor("windsurf", "Windsurf"),
+            ],
+            jetbrains: vec![ides("JetBrains", ""), ides("Google", "AndroidStudio")],
         }
     }
 }
@@ -98,6 +138,8 @@ pub fn read(sources: &Sources) -> Quotas {
     let mut subscriptions = Vec::new();
     subscriptions.extend(claude(&sources.claude_config));
     subscriptions.extend(codex(&sources.codex_home));
+    subscriptions.extend(devin::read(&sources.devin));
+    subscriptions.extend(jetbrains::read(&sources.jetbrains));
     Quotas { subscriptions }
 }
 
@@ -866,6 +908,19 @@ mod tests {
         let sources = Sources::resolve(Path::new("/home/u"), false);
         assert_eq!(sources.codex_home, PathBuf::from("/home/u/.codex"));
         assert_eq!(sources.claude_config, PathBuf::from("/home/u/.claude.json"));
+        #[cfg(target_os = "macos")]
+        {
+            let settings = Path::new("/home/u/Library/Application Support");
+            assert_eq!(
+                sources.devin[0].database,
+                settings.join("Devin/User/globalStorage/state.vscdb")
+            );
+            assert_eq!(sources.jetbrains[0].config, settings.join("JetBrains"));
+            assert_eq!(
+                sources.jetbrains[1].logs,
+                PathBuf::from("/home/u/Library/Logs/Google")
+            );
+        }
     }
 
     /// `cargo test -p tokenlens-app real_machine_quotas -- --ignored --nocapture`

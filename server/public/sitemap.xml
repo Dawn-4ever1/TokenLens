@@ -6,4 +6,22 @@
   <url>
     <loc>https://tokenlens.online/privacy</loc>
   </url>
+  <url>
+    <loc>https://tokenlens.online/guides/claude-code-token-usage</loc>
+  </url>
+  <url>
+    <loc>https://tokenlens.online/en/guides/claude-code-token-usage</loc>
+  </url>
+  <url>
+    <loc>https://tokenlens.online/guides/codex-token-usage</loc>
+  </url>
+  <url>
+    <loc>https://tokenlens.online/en/guides/codex-token-usage</loc>
+  </url>
+  <url>
+    <loc>https://tokenlens.online/guides/usage-limits</loc>
+  </url>
+  <url>
+    <loc>https://tokenlens.online/en/guides/usage-limits</loc>
+  </url>
 </urlset>

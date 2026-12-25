@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Claude Code has a five-hour limit and a weekly limit; Codex depends on your plan. How each one resets, where to see what is left, and how to keep it visible in your terminal.">
+    <meta name="theme-color" content="#f8f6f1">
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="When do Claude Code and Codex usage limits reset?">
+    <meta property="og:description" content="Claude Code has a five-hour limit and a weekly limit; Codex depends on your plan. How each one resets, where to see what is left, and how to keep it visible in your terminal.">
+    <meta property="og:url" content="https://tokenlens.online/en/guides/usage-limits">
+    <meta property="og:image" content="https://tokenlens.online/assets/overview.webp">
+    <link rel="canonical" href="https://tokenlens.online/en/guides/usage-limits">
+    <link rel="alternate" hreflang="zh-CN" href="https://tokenlens.online/guides/usage-limits">
+    <link rel="alternate" hreflang="en" href="https://tokenlens.online/en/guides/usage-limits">
+    <link rel="alternate" hreflang="x-default" href="https://tokenlens.online/en/guides/usage-limits">
+    <link rel="icon" type="image/svg+xml" href="/assets/tokenlens.svg">
+    <link rel="stylesheet" href="/assets/site.css?v=guides-1">
+    <title>When do Claude Code and Codex usage limits reset? · TokenLens</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/" aria-label="TokenLens home">
+          <img src="/assets/tokenlens.svg" alt="" width="36" height="36">
+          <span>TokenLens</span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a class="nav-section" href="/en/guides/claude-code-token-usage">Token usage</a>
+          <a href="/guides/usage-limits" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+          <a class="nav-download" href="#tokenlens">Download</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="policy-main">
+      <article class="container policy guide">
+        <header class="policy-header">
+          <p class="eyebrow">TokenLens · Guides</p>
+          <h1>When do Claude Code and Codex usage limits reset?</h1>
+          <p class="policy-updated">Checked on December 24, 2026</p>
+          <p class="policy-lead">When you run out in the middle of a task, the first question is how long you have to wait. This page explains how each limit resets and where to look, based on the official docs. Both companies change the allowances often, so there are no numbers here.</p>
+          <div class="policy-summary">
+            <strong>Short answer</strong>
+            <p>Type <code>/usage</code> in Claude Code or <code>/status</code> in Codex. Claude's five-hour limit starts with your first message and resets in full five hours later. Its weekly limit resets at a fixed time assigned to your account.</p>
+          </div>
+        </header>
+
+        <nav class="policy-toc" aria-label="On this page">
+          <strong>On this page</strong>
+          <ol>
+            <li><a href="#claude">Claude Code: two limits run at once</a></li>
+            <li><a href="#codex">Codex: it depends on your plan</a></li>
+            <li><a href="#status-line">Keep your limits visible in the terminal</a></li>
+            <li><a href="#faster">Why limits run out sooner than expected</a></li>
+            <li><a href="#tokenlens">See both on one page with TokenLens</a></li>
+            <li><a href="#sources">Sources</a></li>
+          </ol>
+        </nav>
+
+        <section id="claude">
+          <h2>Claude Code: two limits run at once</h2>
+          <ul>
+          <li><strong>Five-hour limit.</strong> It starts when you send your first message and resets in full five hours later. It does not refill bit by bit. Verified Ultra accounts don't have this limit.</li>
+          <li><strong>Weekly limit.</strong> Your account has a fixed day and time each week. It stays the same no matter when you started using Claude or subscribed. Max and Ultra plans also have a separate weekly limit for Fable.</li>
+          <li><strong>Shared with the web app.</strong> claude.ai, Claude Desktop, and Claude Code all draw from the same allowance, so chatting on the web leaves less for the terminal.</li>
+          </ul>
+          <p>To see what is left, type <code>/usage</code> in Claude Code or open <strong>Settings &gt; Usage</strong> on claude.ai. The message you get at the limit also shows the time, for example <code>You've hit your session limit · resets 3:45pm</code>.</p>
+          <p>Both limits cover all models, so switching models doesn't bring them back. Only when the message names the Opus or Sonnet limit can you keep working by picking another model with <code>/model</code>.</p>
+        </section>
+
+        <section id="codex">
+          <h2>Codex: it depends on your plan</h2>
+          <ul>
+          <li><strong>Plus and Business Standard</strong> have a five-hour limit and a weekly limit.</li>
+          <li><strong>Pro and Business Premium</strong> currently have only a weekly limit.</li>
+          <li><strong>Shared with ChatGPT.</strong> On Pro, on Plus accounts with shared usage, and on eligible Business seats, ChatGPT and Codex draw from one allowance.</li>
+          </ul>
+          <p>Type <code>/status</code> in Codex to see your remaining limits. You can also open the <a href="https://chatgpt.com/codex/settings/usage" rel="noopener noreferrer">Codex usage page</a>, which shows which limit you reached, when it resets, and any credits you have.</p>
+          <p>Plan limits change from time to time, so trust what your own page shows.</p>
+        </section>
+
+        <section id="status-line">
+          <h2>Keep your limits visible in the terminal</h2>
+          <p><strong>Codex</strong>: type <code>/statusline</code> and turn on the limit items in the list.</p>
+          <p><strong>Claude Code</strong>: the easy way is to ask for it. Type <code>/statusline show 5-hour and weekly limit usage with reset times</code>. To set it up yourself, save this as <code>~/.claude/limits.py</code>. It needs Python 3.</p>
+          <pre><code>import json, sys, time
+limits = json.load(sys.stdin).get("rate_limits") or {}
+parts = []
+for key, name in (("five_hour", "5h"), ("seven_day", "week")):
+    window = limits.get(key) or {}
+    used, resets = window.get("used_percentage"), window.get("resets_at")
+    if used is not None and resets is not None:
+        when = time.strftime("%a %H:%M", time.localtime(resets))
+        parts.append(f"{name} {used:.0f}%, resets {when}")
+print(" | ".join(parts))</code></pre>
+          <p>Then add these lines to <code>~/.claude/settings.json</code>. If the file already has a <code>statusLine</code>, this replaces your current status line.</p>
+          <pre><code>{
+  "statusLine": {
+    "type": "command",
+    "command": "python3 ~/.claude/limits.py"
+  }
+}</code></pre>
+          <p>It looks like this: <code>5h 24%, resets Thu 15:45 | week 41%, resets Mon 00:00</code>. The data is there only when you are signed in with a Pro, Max, or Ultra plan, and only after the first reply in a session.</p>
+        </section>
+
+        <section id="faster">
+          <h2>Why limits run out sooner than expected</h2>
+          <ul>
+          <li><strong>Both limits count at the same time.</strong> Each request counts toward the five-hour limit and the weekly one. When the five-hour limit resets, the weekly one doesn't. Running many subagents at once can use up the week first.</li>
+          <li><strong>Something else is using the account.</strong> The web app, the desktop app, and your other computers all count.</li>
+          <li><strong>Long conversations cost more per turn.</strong> Every turn sends the earlier content again. Starting a new session for a new task uses less than carrying on in the old one.</li>
+          </ul>
+          <p>To find the session that used the most, see <a href="/en/guides/claude-code-token-usage">how to check Claude Code token usage</a> and <a href="/en/guides/codex-token-usage">how to check Codex token usage</a>.</p>
+        </section>
+
+        <section id="tokenlens">
+          <h2>See both on one page with TokenLens</h2>
+          <p>TokenLens is a free, open-source desktop app. Its Limits page puts Claude Code and Codex side by side, with the percentage used and the time until each reset.</p>
+          <ul>
+          <li>It reads only what the two tools have already saved on your computer. It doesn't query anything online, read your sign-in details, or upload the numbers.</li>
+          <li>Because of that, the numbers are as of the last time the tool recorded them, and the page says how many minutes ago that was. If you just used the web app or another computer, they change after the tool on this computer records them again.</li>
+          <li>With an API key or a relay service, the tools don't record a limit, so there is nothing to show.</li>
+          <li>The same app shows which project and session used the tokens.</li>
+          </ul>
+          <div class="guide-downloads">
+            <a class="button button-primary" href="/downloads/latest/macos">Download for Mac · Apple silicon</a>
+            <a class="button" href="/downloads/latest/windows">Download for Windows</a>
+          </div>
+        </section>
+
+        <section id="sources">
+          <h2>Sources</h2>
+          <ul>
+          <li><a href="https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work" rel="noopener noreferrer">Claude Help Center: How do usage and length limits work?</a></li>
+          <li><a href="https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan" rel="noopener noreferrer">Claude Help Center: Using Claude Code with your plan</a></li>
+          <li><a href="https://code.claude.com/docs/en/statusline" rel="noopener noreferrer">Claude Code docs: Status line</a></li>
+          <li><a href="https://code.claude.com/docs/en/errors" rel="noopener noreferrer">Claude Code docs: Error reference</a></li>
+          <li><a href="https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan" rel="noopener noreferrer">OpenAI Help Center: Using Codex with your ChatGPT plan</a></li>
+          <li><a href="https://developers.openai.com/codex/pricing" rel="noopener noreferrer">Codex docs: Pricing and usage limits</a></li>
+          <li><a href="https://github.com/Dawn-4ever1/TokenLens" rel="noopener noreferrer">TokenLens source code</a></li>
+          </ul>
+        </section>
+
+        <footer class="policy-end">
+          <a class="text-link" href="/">← TokenLens home (Chinese)</a>
+        </footer>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>TokenLens · Guides</span>
+        <div class="footer-links">
+          <a href="/">Home (Chinese)</a>
+          <a href="/privacy">Privacy (Chinese)</a>
+          <a href="https://github.com/Dawn-4ever1/TokenLens" rel="noopener noreferrer">Source code</a>
+          <a href="https://github.com/Dawn-4ever1/TokenLens/issues" rel="noopener noreferrer">Issues</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

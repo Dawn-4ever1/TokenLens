@@ -33,6 +33,9 @@ export function compactTokens(value: number): string {
 const TOOL_SHORT_NAMES: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
+  "devin-desktop": "Devin",
+  windsurf: "Windsurf",
+  jetbrains: "JetBrains AI",
 };
 
 function shortToolName(tool: string): string {

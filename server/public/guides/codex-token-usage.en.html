@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="See how many tokens Codex CLI uses with /status and /usage, a short script over ~/.codex/sessions, or TokenLens. Explains why cached input and reasoning tokens must not be added twice.">
+    <meta name="theme-color" content="#f8f6f1">
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="How to check Codex token usage">
+    <meta property="og:description" content="See how many tokens Codex CLI uses with /status and /usage, a short script over ~/.codex/sessions, or TokenLens. Explains why cached input and reasoning tokens must not be added twice.">
+    <meta property="og:url" content="https://tokenlens.online/en/guides/codex-token-usage">
+    <meta property="og:image" content="https://tokenlens.online/assets/overview.webp">
+    <link rel="canonical" href="https://tokenlens.online/en/guides/codex-token-usage">
+    <link rel="alternate" hreflang="zh-CN" href="https://tokenlens.online/guides/codex-token-usage">
+    <link rel="alternate" hreflang="en" href="https://tokenlens.online/en/guides/codex-token-usage">
+    <link rel="alternate" hreflang="x-default" href="https://tokenlens.online/en/guides/codex-token-usage">
+    <link rel="icon" type="image/svg+xml" href="/assets/tokenlens.svg">
+    <link rel="stylesheet" href="/assets/site.css?v=guides-1">
+    <title>How to check Codex token usage · TokenLens</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="/" aria-label="TokenLens home">
+          <img src="/assets/tokenlens.svg" alt="" width="36" height="36">
+          <span>TokenLens</span>
+        </a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a class="nav-section" href="/en/guides/claude-code-token-usage">Claude Code usage</a>
+          <a href="/guides/codex-token-usage" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+          <a class="nav-download" href="#tokenlens">Download</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="policy-main">
+      <article class="container policy guide">
+        <header class="policy-header">
+          <p class="eyebrow">TokenLens · Guides</p>
+          <h1>How to check Codex token usage</h1>
+          <p class="policy-updated">Checked on December 24, 2026</p>
+          <p class="policy-lead">Codex has commands that show usage, and it also writes running totals to logs on your computer. This page shows how to read both, and which numbers already include each other.</p>
+          <div class="policy-summary">
+            <strong>Short answer</strong>
+            <p>Use <code>/status</code> for the current session and <code>/usage</code> for daily or weekly activity on your ChatGPT account. To count by day on your own computer, run the script below. To track Codex next to other tools over time, use TokenLens.</p>
+          </div>
+        </header>
+
+        <nav class="policy-toc" aria-label="On this page">
+          <strong>On this page</strong>
+          <ol>
+            <li><a href="#builtin">Check session and account usage</a></li>
+            <li><a href="#logs">Add up daily usage from local logs</a></li>
+            <li><a href="#fields">Some numbers already include others</a></li>
+            <li><a href="#tokenlens">See long-term trends with TokenLens</a></li>
+            <li><a href="#sources">Sources</a></li>
+          </ol>
+        </nav>
+
+        <section id="builtin">
+          <h2>Check session and account usage</h2>
+          <ul>
+          <li><code>/status</code> shows the active model, permissions, and token usage for this session.</li>
+          <li><code>/usage daily</code>, <code>/usage weekly</code>, and <code>/usage cumulative</code> show token activity for your account. You need to be signed in with ChatGPT.</li>
+          <li><code>/statusline</code> keeps items such as limits and context in the footer. For how limits work on each plan, see <a href="/en/guides/usage-limits">when usage limits reset</a>.</li>
+          </ul>
+        </section>
+
+        <section id="logs">
+          <h2>Add up daily usage from local logs</h2>
+          <p>Codex keeps session records in <code>~/.codex/sessions/YYYY/MM/DD/</code>, in files that start with <code>rollout-</code>. It writes <code>token_count</code> records as it works, with two sets of numbers: <code>total_token_usage</code> is a <strong>running total</strong> for the session, and <code>last_token_usage</code> is the usage of the latest request.</p>
+          <p>Don't add up the running totals. The latest-request numbers can be added, but the same request is sometimes recorded twice, so this script counts one only when the running total has changed. It only reads files and needs Python 3. Days are split at midnight UTC.</p>
+          <pre><code>import json, pathlib, collections
+day = collections.defaultdict(collections.Counter)
+for f in (pathlib.Path.home() / ".codex/sessions").rglob("rollout-*.jsonl"):
+    before = None
+    for line in f.open(encoding="utf-8", errors="ignore"):
+        if '"token_count"' not in line: continue
+        try: row = json.loads(line)
+        except ValueError: continue
+        info = (row.get("payload") or {}).get("info") or {}
+        total, last = info.get("total_token_usage"), info.get("last_token_usage")
+        if not last or total == before: continue
+        before = total
+        for name, value in last.items(): day[row["timestamp"][:10]][name] += value
+for d in sorted(day)[-7:]: print(d, dict(day[d]))</code></pre>
+          <p>Save it as <code>usage.py</code> and run <code>python3 usage.py</code>. If you set <code>CODEX_HOME</code>, change the folder in the script.</p>
+          <p>Subtracting one running total from the next goes wrong too. When a session is forked from an older one, its first running total already includes the older session, so that usage is counted again.</p>
+        </section>
+
+        <section id="fields">
+          <h2>Some numbers already include others</h2>
+          <table>
+          <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+          <tbody>
+          <tr><td><code>input_tokens</code></td><td>All input, including the cached part</td></tr>
+          <tr><td><code>cached_input_tokens</code></td><td>The part of the input read from cache</td></tr>
+          <tr><td><code>output_tokens</code></td><td>All output, including reasoning</td></tr>
+          <tr><td><code>reasoning_output_tokens</code></td><td>The part of the output used for reasoning</td></tr>
+          <tr><td><code>total_tokens</code></td><td>Input plus output</td></tr>
+          </tbody>
+          </table>
+          <p>We checked more than 10,000 records from 60 session files, and <code>total_tokens</code> was input plus output in every one. Adding cached or reasoning tokens again makes the total too high.</p>
+          <p>Claude Code works differently: <code>input_tokens</code> in its logs does not include cache reads. Comparing the two “input” numbers directly gives the wrong answer.</p>
+        </section>
+
+        <section id="tokenlens">
+          <h2>See long-term trends with TokenLens</h2>
+          <p>TokenLens is a free, open-source desktop app. It reads the same local logs and converts both tools to five categories that don't overlap: input, output, cache read, cache write, and reasoning.</p>
+          <ul>
+          <li>Compare Codex and Claude Code side by side.</li>
+          <li>View trends by hour, day, week, or month, filter by project, model, or session, and open individual turns.</li>
+          <li>The Limits page shows the 5-hour and weekly limits that Codex saved on your computer, without a network request.</li>
+          <li>It works on your computer without an account and does not upload prompts, responses, or code. The app has an English interface.</li>
+          </ul>
+          <div class="guide-downloads">
+            <a class="button button-primary" href="/downloads/latest/macos">Download for Mac · Apple silicon</a>
+            <a class="button" href="/downloads/latest/windows">Download for Windows</a>
+          </div>
+        </section>
+
+        <section id="sources">
+          <h2>Sources</h2>
+          <ul>
+          <li><a href="https://developers.openai.com/codex/cli/slash-commands" rel="noopener noreferrer">Codex docs: Slash commands</a></li>
+          <li><a href="https://developers.openai.com/codex/config-advanced" rel="noopener noreferrer">Codex docs: CODEX_HOME and local records</a></li>
+          <li><a href="https://github.com/Dawn-4ever1/TokenLens" rel="noopener noreferrer">TokenLens source code</a></li>
+          </ul>
+        </section>
+
+        <footer class="policy-end">
+          <a class="text-link" href="/">← TokenLens home (Chinese)</a>
+        </footer>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>TokenLens · Guides</span>
+        <div class="footer-links">
+          <a href="/">Home (Chinese)</a>
+          <a href="/privacy">Privacy (Chinese)</a>
+          <a href="https://github.com/Dawn-4ever1/TokenLens" rel="noopener noreferrer">Source code</a>
+          <a href="https://github.com/Dawn-4ever1/TokenLens/issues" rel="noopener noreferrer">Issues</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
