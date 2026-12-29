@@ -41,6 +41,15 @@ pub(super) fn slug(id: &str) -> bool {
         })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SystemNotificationMode {
+    #[default]
+    Off,
+    WhenOccluded,
+    Always,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -49,11 +58,25 @@ pub struct Settings {
     pub size: Size,
     pub bubbles: bool,
     pub agent_done_reminder: bool,
+    pub t3_live_enabled: bool,
+    pub hook_claude_enabled: bool,
+    pub hook_codex_enabled: bool,
+    pub hook_qoder_enabled: bool,
+    pub inline_approval_enabled: bool,
+    pub done_min_duration_secs: u64,
+    pub sound_enabled: bool,
+    pub system_notification_mode: SystemNotificationMode,
     pub idle_life: super::life::Temperament,
     pub growth_decorations: bool,
     pub hover_card: bool,
     pub click_through: bool,
     pub mac_all_spaces: bool,
+}
+
+impl Settings {
+    pub(super) fn has_hooks(&self) -> bool {
+        self.hook_claude_enabled || self.hook_codex_enabled || self.hook_qoder_enabled
+    }
 }
 
 impl Default for Settings {
@@ -64,6 +87,14 @@ impl Default for Settings {
             size: Size::Medium,
             bubbles: true,
             agent_done_reminder: true,
+            t3_live_enabled: false,
+            hook_claude_enabled: false,
+            hook_codex_enabled: false,
+            hook_qoder_enabled: false,
+            inline_approval_enabled: false,
+            done_min_duration_secs: 60,
+            sound_enabled: false,
+            system_notification_mode: SystemNotificationMode::Off,
             idle_life: Default::default(),
             growth_decorations: true,
             hover_card: true,
@@ -94,11 +125,14 @@ pub(super) struct Prefs {
 
 impl Prefs {
     pub(super) fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join("pet.json"))
+        let mut prefs = std::fs::read(dir.join("pet.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|prefs| slug(&prefs.settings.character))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Older clients could persist consent after the last uninstall.
+        prefs.settings.inline_approval_enabled &= prefs.settings.has_hooks();
+        prefs
     }
 
     pub(super) fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -406,6 +440,9 @@ pub struct PetSnapshot {
     pub growth_decorations: bool,
     pub hover_card: bool,
     pub state: State,
+    pub live_pose: Option<super::tasks::LivePose>,
+    pub live_tasks: Vec<super::tasks::PublicLiveTask>,
+    pub live_counts: super::tasks::LiveCounts,
     pub activity: Option<super::life::Activity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_line: Option<&'static str>,

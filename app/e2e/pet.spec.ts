@@ -3,8 +3,18 @@ import { snapshotFromQuery } from "../src/pet/previewSnapshot";
 
 interface PetDebugWindow extends Window {
   __petApplySnapshot?: (snapshot: ReturnType<typeof snapshotFromQuery>) => void;
-  __petCalls?: { openDashboard: number; contextMenu: number; startDragging: number };
+  __petCalls?: { openDashboard: number; contextMenu: number; startDragging: number; cardPointer?: string[] };
   __petSchedulerStats?: () => { animating: boolean; pendingTimers: number; row: number; col: number };
+}
+
+interface PetCardDebugWindow extends Window {
+  __petCardCalls?: {
+    focus: string[];
+    dismiss: string[];
+    decide: { taskId: string; requestId: string; decision: string }[];
+    pointer: string[];
+  };
+  __petCardApplySnapshot?: (snapshot: ReturnType<typeof snapshotFromQuery>) => void;
 }
 
 const ALL_STATES = [
@@ -563,7 +573,7 @@ test("咕咕嘎嘎 waves through its four populated frames", async ({ page }) =>
   await expect(root).toHaveAttribute("data-crowned", "true");
   await page.clock.install();
   const canvas = page.locator("#pet-canvas");
-  await canvas.dispatchEvent("pointerdown", { button: 0, clientX: 10, clientY: 10 });
+  await canvas.dispatchEvent("pointerdown", { button: 0, buttons: 1, clientX: 10, clientY: 10 });
   await canvas.dispatchEvent("pointerup", { button: 0, clientX: 10, clientY: 10 });
   for (const col of [0, 1, 2, 3]) {
     await expect(root).toHaveAttribute("data-row", "3");
@@ -674,7 +684,9 @@ const previewHints: Record<string, string> = {
   "躺下": "闲着满 30 分钟就躺下，晚上 11 点到早上 6 点只需 15 分钟。点醒后会重新计时。",
   "盖被睡觉": "躺下 2–5 分钟后入睡。今天还没用过，或超过 2 小时没有新用量时，也会直接睡。",
   "打哈欠": "睡着时被点一下或来了新用量，先打 2–3 秒哈欠再醒来。",
-  "AI 跑完": "开启「AI 做完时提醒」后，Claude Code 或 Codex 跑完一轮至少 1 分钟的任务时，宠物会挥手提醒。",
+  "等你确认": "开启实时小管家后，有 AI 工具等你审批或回复时会立刻亮起琥珀色「?」徽标并提醒你。",
+  "出错停住": "开启实时小管家后，有 AI 任务失败或异常中止时会亮起红色「!」徽标并立即提醒。",
+  "AI 跑完": "开启「AI 做完时提醒」后，AI 工具跑完一轮达到设定时长的任务时，宠物会挥手提醒。",
   "庆祝": "宠物升级、看到当天第一笔用量，或今天的用量首次超过以往单日纪录时，会跳起来庆祝。",
   "额度用完": "任一订阅额度用到 100% 且还没重置时，会显示额度提醒。",
   "需处理": "上传被拒、需要重新配对、登录失效或需要升级应用时，会提醒你处理。",
@@ -701,7 +713,7 @@ for (const character of ["clawd", "lensy"] as const) {
       ["干活时", ["办公", "专注办公"]],
       ["闲下来", ["伸懒腰", "坐下", "东张西望", "喝水", "吃饭", "玩一会儿"]],
       ["犯困了", ["躺下", "盖被睡觉", "打哈欠"]],
-      ["有提醒", ["AI 跑完", "庆祝", "额度用完", "需处理", "暂停"]],
+      ["有提醒", ["等你确认", "出错停住", "AI 跑完", "庆祝", "额度用完", "需处理", "暂停"]],
       ["点一点", tapLabels],
     ] as const;
     for (const old of ["平时", "干活", "专注", "睡觉"]) {
@@ -758,6 +770,10 @@ for (const character of ["clawd", "lensy"] as const) {
       await expect(controls.getByRole("button", { pressed: true })).toHaveText("庆祝");
       await expect(hint.locator("strong")).toHaveText("庆祝");
     }
+    await click("等你确认");
+    await expect(canvas).toHaveAttribute("data-preview-row", "6");
+    await click(tapLabels[0]!);
+    await expect(canvas).toHaveAttribute("data-preview-row", String(rows[0]));
     await click("AI 跑完");
     await click("办公");
     await expect(canvas).toHaveAttribute("data-preview-row", character === "clawd" ? "52" : "12");
@@ -797,6 +813,405 @@ test("growth decorations toggle live at levels 2–5, leaving the base sprite an
     await expect.poll(pixels).toBe(bare);
   }
   expect(looks.size).toBe(4);
+});
+
+test("pet.html renders livePose badges, keeps error pose across async character swap, and closes hover/pin transitions", async ({ page }) => {
+  await page.setViewportSize({ width: 220, height: 240 });
+  const errors: string[] = [];
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("pageerror", (e) => errors.push(e.message));
+
+  await page.goto("/pet.html?state=attention&livePose=waiting&liveWaiting=99&bubbles=0&character=lensy");
+  const root = page.locator("#pet-root");
+  const canvas = page.locator("#pet-canvas");
+  await expect(root).toHaveAttribute("data-live-pose", "waiting");
+  // Extreme query count is clamped safely to max 8 tasks.
+  await expect(root).toHaveAttribute("data-live-total", "8");
+  await expect(root).toHaveAttribute("data-row", "6");
+  // Urgent waiting bubble appears even when idle chatter is off.
+  await expect(page.locator("#pet-bubble")).toBeVisible();
+  await expect(page.locator("#pet-bubble")).toContainText("Claude Code");
+
+  // Hovering with live tasks forwards pointer enter/leave instead of showing the legacy 2-line card.
+  await canvas.hover();
+  await expect(page.locator("#pet-hover-card")).toBeHidden();
+  await canvas.click({ position: { x: 68, y: 115 } });
+
+  // Draining live tasks while hovering sends unpin + leave cleanly.
+  const drained = snapshotFromQuery("?state=idle&character=lensy&bubbles=0");
+  await page.evaluate((s) => (window as PetDebugWindow).__petApplySnapshot?.(s), drained);
+  await expect(root).toHaveAttribute("data-live-total", "0");
+  // Legacy hover card restores while still hovering after tasks drain.
+  await expect(page.locator("#pet-hover-card")).toBeVisible({ timeout: 1500 });
+
+  // Live tasks re-appearing under the cursor immediately hide the hover card and send enter.
+  const errorSnap = snapshotFromQuery("?state=attention&livePose=error&liveError=1&character=codex&bubbles=0");
+  await page.evaluate((s) => (window as PetDebugWindow).__petApplySnapshot?.(s), errorSnap);
+  await expect(page.locator("#pet-hover-card")).toBeHidden();
+  await expect(root).toHaveAttribute("data-character", "codex");
+  await expect(root).toHaveAttribute("data-live-pose", "error");
+  // Async character swap must preserve error row (5), never regressing to waiting row (6).
+  await expect(root).toHaveAttribute("data-row", "5");
+
+  const calls = await page.evaluate(() => (window as PetDebugWindow).__petCalls?.cardPointer ?? []);
+  expect(calls).toEqual(["enter", "pin", "unpin", "leave", "enter"]);
+  expect(errors).toEqual([]);
+});
+
+test("pet-card.html enforces 400ms visible arming, replaces buttons across requestId changes, guards ambiguous/high-risk and scrolls", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 260 });
+  const errors: string[] = [];
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("pageerror", (e) => errors.push(e.message));
+
+  // Unarmed backend approval stays disabled even after 450ms.
+  await page.goto("/pet-card.html?armed=0");
+  await expect(page.getByTestId("pet-card")).toBeVisible();
+  const allowUnarmed = page.locator('button[data-action="allow"]');
+  await expect(allowUnarmed).toBeDisabled();
+  await expect(allowUnarmed).toContainText("稍候");
+
+  // Even when backend reports armed=true, first-visible 400ms cooldown disables Allow initially, then enables.
+  await page.goto("/pet-card.html?armed=1");
+  const allowArmed = page.locator('button[data-action="allow"]');
+  await expect(allowArmed).toBeDisabled();
+  await expect(allowArmed).toBeEnabled({ timeout: 1500 });
+  // Tag the DOM node so we can assert a requestId replacement mounts a brand new button.
+  await allowArmed.evaluate((el) => { (el as HTMLElement).dataset.origNode = "1"; });
+  // Focus an unchanged task button to verify reconciliation preserves focus across updates.
+  const task2Btn = page.locator('[data-task-id="t_2"] .pet-task-main');
+  await task2Btn.focus();
+
+  // Replace requestId on t_1 from req-demo-1 -> req-demo-2 while keeping t_2 unchanged.
+  await page.evaluate(() => {
+    const snap = {
+      character: "clawd",
+      size: "medium" as const,
+      clickThrough: false,
+      bubbles: true,
+      hoverCard: true,
+      state: "attention" as const,
+      livePose: "waiting" as const,
+      liveCounts: { waiting: 1, error: 1, running: 1, total: 3 },
+      liveTasks: [
+        {
+          id: "t_1",
+          channel: "hook" as const,
+          tool: "claude",
+          toolLabel: "Claude Code",
+          title: "TokenLens-dev",
+          project: "TokenLens-dev",
+          subagents: 0,
+          phase: "waitingApproval" as const,
+          elapsedSecs: 26,
+          approval: {
+            requestId: "req-demo-2",
+            actionLabel: "Run · cargo test",
+            canInlineAllow: true,
+            canInlineDeny: true,
+            highRisk: false,
+            armed: true,
+          },
+        },
+        {
+          id: "t_2",
+          channel: "t3" as const,
+          tool: "antigravity",
+          toolLabel: "Antigravity",
+          title: "T111 live pet sync",
+          project: "TokenLens-dev",
+          subagents: 2,
+          phase: "running" as const,
+          elapsedSecs: 97,
+          approval: null,
+        },
+        {
+          id: "t_3",
+          channel: "t3" as const,
+          tool: "qoder",
+          toolLabel: "Qoder",
+          title: "Test failure triage",
+          project: "TokenLens-dev",
+          subagents: 0,
+          phase: "error" as const,
+          elapsedSecs: 14,
+          approval: null,
+        },
+      ],
+      oneShot: null,
+      badges: { quotaWarn: false, offline: false, paused: false },
+      today: { totalTokens: 1_230_000, scope: "local" as const },
+      quota: null,
+      growth: { xp: 3590, level: 3 as const, stage: "Partner", levelStartXp: 1600, nextLevelXp: 4800, activeDays: 15, currentStreak: 6, longestStreak: 9, todayXp: 325 },
+      generatedAt: new Date().toISOString(),
+    };
+    (window as PetCardDebugWindow).__petCardApplySnapshot?.(snap);
+  });
+
+  // Focus stayed on unchanged task 2 button; new approval mounted a fresh disabled Allow button!
+  await expect(task2Btn).toBeFocused();
+  await expect(allowArmed).not.toHaveAttribute("data-orig-node", "1");
+  await expect(allowArmed).toHaveAttribute("data-request-id", "req-demo-2");
+  await expect(allowArmed).toBeDisabled();
+  await expect(allowArmed).toBeEnabled({ timeout: 1500 });
+
+  // Reorder t_2 ahead of t_1 while t_2 holds focus and confirm focus stays on t_2 (M7).
+  await page.evaluate(() => {
+    const snap = {
+      character: "clawd",
+      size: "medium" as const,
+      clickThrough: false,
+      bubbles: true,
+      hoverCard: true,
+      state: "attention" as const,
+      livePose: "waiting" as const,
+      liveCounts: { waiting: 1, error: 1, running: 1, total: 3 },
+      liveTasks: [
+        {
+          id: "t_2",
+          channel: "t3" as const,
+          tool: "antigravity",
+          toolLabel: "Antigravity",
+          title: "T111 live pet sync",
+          project: "TokenLens-dev",
+          subagents: 2,
+          phase: "running" as const,
+          elapsedSecs: 99,
+          approval: null,
+        },
+        {
+          id: "t_1",
+          channel: "hook" as const,
+          tool: "claude",
+          toolLabel: "Claude Code",
+          title: "TokenLens-dev",
+          project: "TokenLens-dev",
+          subagents: 0,
+          phase: "waitingApproval" as const,
+          elapsedSecs: 28,
+          approval: {
+            requestId: "req-demo-2",
+            actionLabel: "Run · cargo test",
+            canInlineAllow: true,
+            canInlineDeny: true,
+            highRisk: false,
+            armed: true,
+          },
+        },
+        {
+          id: "t_3",
+          channel: "t3" as const,
+          tool: "qoder",
+          toolLabel: "Qoder",
+          title: "Test failure triage",
+          project: "TokenLens-dev",
+          subagents: 0,
+          phase: "error" as const,
+          elapsedSecs: 14,
+          approval: null,
+        },
+      ],
+      oneShot: null,
+      badges: { quotaWarn: false, offline: false, paused: false },
+      today: { totalTokens: 1_230_000, scope: "local" as const },
+      quota: null,
+      growth: { xp: 3590, level: 3 as const, stage: "Partner", levelStartXp: 1600, nextLevelXp: 4800, activeDays: 15, currentStreak: 6, longestStreak: 9, todayXp: 325 },
+      generatedAt: new Date().toISOString(),
+    };
+    (window as PetCardDebugWindow).__petCardApplySnapshot?.(snap);
+  });
+  await expect(task2Btn).toBeFocused();
+
+  await allowArmed.click();
+  await page.locator('button[data-action="deny"]').click();
+  await page.locator('button[data-action="jump"]').click();
+  await task2Btn.click();
+  await page.locator('[data-task-id="t_3"] .pet-task-dismiss').click();
+  await page.locator(".pet-card-close").click();
+
+  const calls = await page.evaluate(() => (window as PetCardDebugWindow).__petCardCalls);
+  expect(calls?.decide).toEqual([
+    { taskId: "t_1", requestId: "req-demo-2", decision: "allow" },
+    { taskId: "t_1", requestId: "req-demo-2", decision: "deny" },
+    { taskId: "t_1", requestId: "req-demo-2", decision: "terminal" },
+  ]);
+  expect(calls?.focus).toEqual(["t_2"]);
+  expect(calls?.dismiss).toEqual(["t_3"]);
+  expect(calls?.pointer).toContain("unpin");
+
+  // Four approval tasks inside a 260px tall card stay scrollable with footer visible (no clipping).
+  await page.evaluate(() => {
+    const mk = (i: number, project: string | null) => ({
+      id: `multi_${i}`,
+      channel: "hook" as const,
+      tool: "claude",
+      toolLabel: "Claude Code",
+      title: "Claude Code",
+      project,
+      subagents: 0,
+      phase: "waitingApproval" as const,
+      elapsedSecs: 10 + i,
+      approval: {
+        requestId: `req-m-${i}`,
+        actionLabel: "Edit · index.ts",
+        canInlineAllow: true,
+        canInlineDeny: true,
+        highRisk: false,
+        armed: true,
+      },
+    });
+    const snap = {
+      character: "clawd",
+      size: "medium" as const,
+      clickThrough: false,
+      bubbles: true,
+      hoverCard: true,
+      state: "attention" as const,
+      livePose: "waiting" as const,
+      liveCounts: { waiting: 5, error: 0, running: 0, total: 5 },
+      liveTasks: [
+        mk(1, "overflow-colliding-repo"),
+        mk(2, "unique-repo-two"),
+        mk(3, null),
+        mk(4, "unique-project"),
+        mk(5, "overflow-colliding-repo"),
+      ],
+      oneShot: null,
+      badges: { quotaWarn: false, offline: false, paused: false },
+      today: { totalTokens: 1_230_000, scope: "local" as const },
+      quota: null,
+      growth: { xp: 3590, level: 3 as const, stage: "Partner", levelStartXp: 1600, nextLevelXp: 4800, activeDays: 15, currentStreak: 6, longestStreak: 9, todayXp: 325 },
+      generatedAt: new Date().toISOString(),
+    };
+    (window as PetCardDebugWindow).__petCardApplySnapshot?.(snap);
+  });
+  // Overflow collision (multi_1 vs hidden multi_5) and missing project (multi_3) degrade Allow; unique repos keep Allow.
+  await expect(page.locator('[data-task-id="multi_1"] button[data-action="allow"]')).toHaveCount(0);
+  await expect(page.locator('[data-task-id="multi_2"] button[data-action="allow"]')).toHaveCount(1);
+  await expect(page.locator('[data-task-id="multi_3"] button[data-action="allow"]')).toHaveCount(0);
+  await expect(page.locator('[data-task-id="multi_4"] button[data-action="allow"]')).toHaveCount(1);
+  const scrollMetrics = await page.evaluate(() => {
+    const list = document.querySelector(".pet-card-list")!;
+    const footer = document.querySelector(".pet-card-footer")!.getBoundingClientRect();
+    return { overflowY: getComputedStyle(list).overflowY, scrollable: list.scrollHeight > list.clientHeight, footerBottom: footer.bottom };
+  });
+  expect(scrollMetrics.overflowY).toBe("auto");
+  expect(scrollMetrics.scrollable).toBe(true);
+  expect(scrollMetrics.footerBottom).toBeLessThanOrEqual(260);
+
+  // High-risk action never renders inline Allow/Deny buttons.
+  await page.goto("/pet-card.html?highRisk=1");
+  await expect(page.locator('button[data-action="allow"]')).toHaveCount(0);
+  await expect(page.locator('button[data-action="deny"]')).toHaveCount(0);
+  await expect(page.locator('button[data-action="jump"]')).toContainText("回终端核对");
+  expect(errors).toEqual([]);
+});
+
+test("Live AI Butler card manages T3 sync, CLI hooks, inline approval persistence, project display and live tasks", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const errors = await openDashboardPet(page, {
+    query: "?server&pet-live=1&pet-hook-stale=qoder&pet-hook-invalid=claude&pet-notify=denied",
+  });
+
+  const liveCard = page.getByTestId("pet-live-card");
+  await expect(liveCard).toBeVisible();
+  // T3 switch is OFF initially, so badge accurately says detected (not connected/syncing) and no live tasks show yet.
+  await expect(page.getByTestId("pet-live-t3-status")).toHaveText("检测到 T3 运行中（未开启联动）");
+  await expect(page.getByTestId("pet-live-tasks")).toHaveCount(0);
+
+  // Toggle floating desktop pet and T3 live sync ON so live tasks and inline approvals activate.
+  const mainSwitch = page.getByRole("switch", { name: "在桌面显示悬浮宠物", exact: true });
+  await mainSwitch.click();
+  await expect(mainSwitch).toBeChecked();
+
+  const t3Switch = liveCard.getByRole("switch", { name: "T3 Code 实时联动", exact: true });
+  await expect(t3Switch).not.toBeChecked();
+  await t3Switch.click();
+  await expect(t3Switch).toBeChecked();
+  await expect(page.getByTestId("pet-live-t3-status")).toHaveText("正在联动 · T3 运行中");
+
+  // Invalid Claude config surfaces explicit error without overwriting.
+  const claudeRow = page.getByTestId("pet-hook-row-claude");
+  await expect(claudeRow).toContainText("配置需检查");
+  await claudeRow.getByRole("button", { name: "开启", exact: true }).click();
+  await expect(page.getByTestId("pet-live-error")).toContainText("JSON");
+
+  // Stale Qoder path offers Repair path and clears stale badge, surfacing Qoder live task.
+  const qoderRow = page.getByTestId("pet-hook-row-qoder");
+  await expect(qoderRow).toContainText("路径已过期");
+  await qoderRow.getByRole("button", { name: "修复路径", exact: true }).click();
+  await expect(page.getByTestId("pet-live-notice")).toContainText("Qoder");
+
+  // Codex shows pending confirmation badge.
+  const codexRow = page.getByTestId("pet-hook-row-codex");
+  await codexRow.getByRole("button", { name: "开启", exact: true }).click();
+  await expect(codexRow).toContainText("已安装 · 待确认");
+  await expect(codexRow).toContainText("/hooks");
+
+  const inlineSwitch = liveCard.getByRole("switch", { name: "允许在宠物旁快捷审批", exact: true });
+  await expect(inlineSwitch).toBeEnabled();
+  await expect(inlineSwitch).not.toBeChecked();
+  await inlineSwitch.click();
+  await expect(inlineSwitch).toBeChecked();
+
+  // Completion duration threshold, sound toggle + preview, notification mode + denied feedback.
+  await liveCard.getByRole("radiogroup", { name: "完成提醒门槛" }).getByRole("radio", { name: "≥15 秒", exact: true }).click();
+  await liveCard.getByRole("button", { name: "试听", exact: true }).click();
+  await expect(page.getByTestId("pet-live-notice")).toContainText("试听");
+  await liveCard.getByRole("switch", { name: "轻提示音", exact: true }).click();
+  await liveCard.getByRole("radiogroup", { name: "系统通知横幅" }).getByRole("radio", { name: "遮挡时", exact: true }).click();
+  await expect(liveCard).toContainText("系统通知未授权");
+  await liveCard.getByRole("button", { name: "测试通知", exact: true }).click();
+  await expect(page.getByTestId("pet-live-error")).toContainText("拒绝");
+
+  // Active live tasks strip renders project badge; enabling click-through removes Allow immediately, disabling restores after 400ms.
+  const liveTasks = page.getByTestId("pet-live-tasks");
+  await expect(liveTasks).toBeVisible();
+  const task1 = liveTasks.locator('[data-live-task-id="t_1"]');
+  await expect(task1.getByTestId("pet-live-task-project")).toHaveText("TokenLens-dev");
+  const clickThroughSwitch = page.getByRole("switch", { name: "鼠标穿透", exact: true });
+  await clickThroughSwitch.click();
+  await expect(task1.getByRole("button", { name: "允许", exact: true })).toHaveCount(0);
+  await clickThroughSwitch.click();
+  const allowBtn = task1.getByRole("button", { name: "允许", exact: true });
+  await expect(allowBtn).toBeEnabled({ timeout: 1500 });
+  await allowBtn.click();
+  await expect(task1).toContainText("进行中");
+  await expect(task1.getByRole("button", { name: "允许", exact: true })).toHaveCount(0);
+  await liveTasks.locator('[data-live-task-id="t_3"]').getByRole("button", { name: "清除", exact: true }).click();
+  await expect(liveTasks.locator('[data-live-task-id="t_3"]')).toHaveCount(0);
+
+  // Uninstalling all installed hooks clears persisted inlineApprovalEnabled so re-installing stays OFF!
+  await qoderRow.getByRole("button", { name: "一键撤回", exact: true }).click();
+  await codexRow.getByRole("button", { name: "一键撤回", exact: true }).click();
+  await expect(inlineSwitch).toBeDisabled();
+  await expect(inlineSwitch).not.toBeChecked();
+  await codexRow.getByRole("button", { name: "开启", exact: true }).click();
+  await expect(inlineSwitch).toBeEnabled();
+  await expect(inlineSwitch).not.toBeChecked();
+  await codexRow.getByRole("button", { name: "一键撤回", exact: true }).click();
+  await expect(inlineSwitch).toBeDisabled();
+
+  // Stale legacy storage with 0 hooks + inlineApprovalEnabled=true is normalized to false on read and reinstall.
+  await page.evaluate(() => {
+    const raw = JSON.parse(sessionStorage.getItem("tokenlens.mock.pet-settings") || "{}");
+    raw.hookClaudeEnabled = false;
+    raw.hookCodexEnabled = false;
+    raw.hookQoderEnabled = false;
+    raw.inlineApprovalEnabled = true;
+    sessionStorage.setItem("tokenlens.mock.pet-settings", JSON.stringify(raw));
+  });
+  await page.reload();
+  await expect(liveCard.getByRole("switch", { name: "T3 Code 实时联动", exact: true })).toBeChecked();
+  await expect(liveCard.getByRole("radiogroup", { name: "完成提醒门槛" }).getByRole("radio", { name: "≥15 秒", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(liveCard.getByRole("switch", { name: "轻提示音", exact: true })).toBeChecked();
+  await expect(liveCard.getByRole("radiogroup", { name: "系统通知横幅" }).getByRole("radio", { name: "遮挡时", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(liveCard.getByRole("switch", { name: "允许在宠物旁快捷审批", exact: true })).toBeDisabled();
+  await expect(liveCard.getByRole("switch", { name: "允许在宠物旁快捷审批", exact: true })).not.toBeChecked();
+  await codexRow.getByRole("button", { name: "开启", exact: true }).click();
+  await expect(liveCard.getByRole("switch", { name: "允许在宠物旁快捷审批", exact: true })).toBeEnabled();
+  await expect(liveCard.getByRole("switch", { name: "允许在宠物旁快捷审批", exact: true })).not.toBeChecked();
+  expect(errors).toEqual([]);
 });
 
 for (const [id, labels, rows] of [

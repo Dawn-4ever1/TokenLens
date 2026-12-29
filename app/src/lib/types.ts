@@ -418,6 +418,77 @@ export type PetSize = "small" | "medium" | "large";
 
 export type PetActivity = "work" | "focus" | "sit" | "eat" | "drink" | "lie" | "sleep" | "stretch" | "yawn" | "look" | "play";
 export type IdleLife = "lively" | "normal" | "quiet";
+export type SystemNotificationMode = "off" | "whenOccluded" | "always";
+export type PetLivePose = "waiting" | "error";
+export type PetTaskChannel = "hook" | "t3";
+export type PetTaskPhase = "waitingApproval" | "waitingInput" | "error" | "running" | "completed";
+export type HookClient = "claude" | "codex" | "qoder";
+export type HookClientStatus =
+  | "notInstalled"
+  | "installed"
+  | "installedPendingConfirmation"
+  | "connected"
+  | "stalePath"
+  | "invalidConfig";
+export type PetTaskDecision = "allow" | "deny" | "terminal";
+export type PetNotificationPermission = "supported" | "granted" | "denied" | "notDetermined" | "unavailable";
+
+export interface PetPublicApproval {
+  requestId: string;
+  actionLabel: string;
+  canInlineAllow: boolean;
+  canInlineDeny: boolean;
+  highRisk: boolean;
+  armed: boolean;
+}
+
+export interface PetPublicLiveTask {
+  id: string;
+  channel: PetTaskChannel;
+  tool: string;
+  toolLabel: string;
+  title: string;
+  project: string | null;
+  subagents: number;
+  phase: PetTaskPhase;
+  elapsedSecs: number;
+  approval: PetPublicApproval | null;
+}
+
+export interface PetLiveCounts {
+  waiting: number;
+  error: number;
+  running: number;
+  total: number;
+}
+
+export type T3LiveStatus =
+  | { kind: "detected"; running: boolean }
+  | { kind: "notFound" };
+
+export interface HooksStatus {
+  claude: HookClientStatus;
+  codex: HookClientStatus;
+  qoder: HookClientStatus;
+  inlineApprovalEnabled: boolean;
+}
+
+export interface PetLiveStatus {
+  t3: T3LiveStatus;
+  hooks: HooksStatus;
+  liveCounts: PetLiveCounts;
+  liveTasks: PetPublicLiveTask[];
+}
+
+export interface PetNotificationStatus {
+  state: PetNotificationPermission;
+  bundleReady: boolean;
+}
+
+export interface PetNotificationTestResult {
+  ok: boolean;
+  status: "sent" | "denied" | "unavailable";
+}
 
 export type PetState =
   | "attention"
@@ -474,6 +545,9 @@ export interface PetSnapshot {
   growthDecorations?: boolean;
   hoverCard?: boolean;
   state: PetState;
+  livePose?: PetLivePose | null;
+  liveTasks?: PetPublicLiveTask[];
+  liveCounts?: PetLiveCounts;
   activity?: PetActivity | null;
   activityLine?: string;
   oneShot: PetOneShot | null;
@@ -491,6 +565,14 @@ export interface PetSettings {
   size: PetSize;
   bubbles: boolean;
   agentDoneReminder: boolean;
+  t3LiveEnabled: boolean;
+  hookClaudeEnabled: boolean;
+  hookCodexEnabled: boolean;
+  hookQoderEnabled: boolean;
+  inlineApprovalEnabled: boolean;
+  doneMinDurationSecs: 0 | 15 | 60;
+  soundEnabled: boolean;
+  systemNotificationMode: SystemNotificationMode;
   idleLife: IdleLife;
   growthDecorations: boolean;
   hoverCard: boolean;
@@ -504,6 +586,14 @@ export interface PetSettingsPatch {
   size?: PetSize;
   bubbles?: boolean;
   agentDoneReminder?: boolean;
+  t3LiveEnabled?: boolean;
+  hookClaudeEnabled?: boolean;
+  hookCodexEnabled?: boolean;
+  hookQoderEnabled?: boolean;
+  inlineApprovalEnabled?: boolean;
+  doneMinDurationSecs?: 0 | 15 | 60;
+  soundEnabled?: boolean;
+  systemNotificationMode?: SystemNotificationMode;
   idleLife?: IdleLife;
   growthDecorations?: boolean;
   hoverCard?: boolean;
@@ -545,7 +635,11 @@ export type ApiErrorKind =
   | "bad_code"
   | "bad_email"
   | "not_signed_in"
-  | "account_mismatch";
+  | "account_mismatch"
+  | "InvalidConfig"
+  | "hook_io"
+  | "hook_not_installed"
+  | "hook_config_changed";
 
 export class ApiError extends Error {
   constructor(

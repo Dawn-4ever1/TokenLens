@@ -206,7 +206,8 @@ pub fn t3_antigravity_conversation_dirs(home: &Path, use_env_roots: bool) -> Vec
     dirs
 }
 
-pub(crate) fn t3_state_db_path(home: &Path, use_env_roots: bool) -> Option<PathBuf> {
+/// Resolve the read-only T3 projection store. Never register this path as a watch root.
+pub fn t3_state_db_path(home: &Path, use_env_roots: bool) -> Option<PathBuf> {
     let base = t3_base_dir(home, use_env_roots);
     if base == home || home.starts_with(&base) || !is_real_dir(&base) {
         return None;

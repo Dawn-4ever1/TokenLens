@@ -1,4 +1,4 @@
-import type { PetActivity, PetLevel, PetState } from "../lib/types";
+import type { PetActivity, PetLevel, PetLivePose, PetState } from "../lib/types";
 import type { ActivityArt, ActivityClip, PetCharacter, PetTapClip } from "./catalog";
 
 /** Codex sprite atlas rows (v1: 0..8, v2: 0..10, optional sleep row: 11). */
@@ -87,8 +87,14 @@ const STATE_MAP: Record<PetState, [row: number, fps: number, burstMs: number | n
   idle: [ATLAS_ROW.idle, 0, null, true],
 };
 
-/** Maps a PetSnapshot.state to its atlas row and power-saving playback parameters (Plan §3 & §5). */
-export function stateToRow(state: PetState, spec: AtlasSpec): RowAnimationSpec {
+/** Maps a PetSnapshot.state (and optional livePose override) to its atlas row and power-saving playback parameters (Plan §3 & §5). */
+export function stateToRow(state: PetState, spec: AtlasSpec, livePose?: PetLivePose | null): RowAnimationSpec {
+  if (livePose === "waiting") {
+    return { row: ATLAS_ROW.waiting, animated: true, fps: 8, burstMs: 2400, settledFrame: 0, allowIdleBlink: false };
+  }
+  if (livePose === "error") {
+    return { row: ATLAS_ROW.failed, animated: true, fps: 8, burstMs: 2000, settledFrame: 0, allowIdleBlink: false };
+  }
   const [baseRow, fps, burstMs, blink] = STATE_MAP[state] ?? STATE_MAP.idle;
   const row = state === "sleeping" && spec.hasSleepRow && spec.rows > ATLAS_ROW.sleeping ? ATLAS_ROW.sleeping : baseRow;
   return { row, animated: fps > 0, fps, burstMs, settledFrame: 0, allowIdleBlink: Boolean(blink) };

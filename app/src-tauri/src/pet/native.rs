@@ -1,23 +1,34 @@
 //! Placement and platform-specific behavior of the non-activating shell.
 use super::model::{Position, Prefs};
 #[cfg(not(target_os = "macos"))]
-use super::{LABEL, PetState, lock, model::Settings};
-#[cfg(not(target_os = "macos"))]
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
+use super::{
+    LABEL, PetState,
+    card::{self, CardState, Pointer},
+    lock,
+    model::Settings,
 };
+#[cfg(not(target_os = "macos"))]
+use std::collections::BTreeMap;
+#[cfg(any(not(target_os = "macos"), test))]
+use std::time::{Duration, Instant};
 use tauri::PhysicalPosition;
 #[cfg(not(target_os = "macos"))]
 use tauri::{
-    AppHandle, LogicalSize, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 /// Compare scheme/host/port explicitly: `url::Origin` treats `tauri:` as
 /// opaque. Userinfo is never part of a URL emitted by the local renderer.
-fn allowed_pet_url(url: &url::Url, origin: &url::Url) -> bool {
-    url.path() == "/pet.html"
+fn allowed_pet_url(url: &url::Url, origin: &url::Url, label: &str) -> bool {
+    let path_ok = if label == super::LABEL {
+        url.path() == "/pet.html"
+    } else if label == "pet-card" {
+        url.path() == "/pet-card.html"
+    } else {
+        false
+    };
+    path_ok
         && url.username().is_empty()
         && url.password().is_none()
         && url.scheme() == origin.scheme()
@@ -180,6 +191,72 @@ impl Layout {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+const CARD_REBUILD_COOLDOWN: Duration = Duration::from_secs(10);
+
+/// Pure state machine for the `pet-card` WebView lifecycle so destroy/re-enable
+/// races and unexpected window destruction recover without rebuild loops.
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Default)]
+struct CardHostGate {
+    destroying: bool,
+    wanted_after_destroy: bool,
+    create_failed: bool,
+    last_auto_rebuild: Option<Instant>,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl CardHostGate {
+    fn on_destroy_requested(&mut self) {
+        self.destroying = true;
+        self.wanted_after_destroy = false;
+        self.create_failed = false;
+    }
+
+    fn on_sync_needed_while_present(&mut self) {
+        if self.destroying {
+            self.wanted_after_destroy = true;
+        }
+    }
+
+    fn on_created(&mut self) {
+        self.destroying = false;
+        self.wanted_after_destroy = false;
+        self.create_failed = false;
+    }
+
+    #[cfg(any(windows, test))]
+    fn on_create_failed(&mut self) {
+        self.destroying = true;
+        self.wanted_after_destroy = false;
+        self.create_failed = true;
+    }
+
+    /// Returns `true` when `card_destroyed` should schedule a rebuild via
+    /// `reconcile` (outside any lock).
+    fn on_destroyed(&mut self, still_needed: bool, now: Instant) -> bool {
+        let was_destroying = std::mem::replace(&mut self.destroying, false);
+        let wanted = std::mem::take(&mut self.wanted_after_destroy);
+        let failed = std::mem::take(&mut self.create_failed);
+        if failed || !still_needed {
+            return false;
+        }
+        if wanted || was_destroying {
+            return true;
+        }
+        // Unexpected external destruction: allow one recovery per cooldown
+        // window so a crashing WebView cannot spin in an infinite loop.
+        if self
+            .last_auto_rebuild
+            .is_some_and(|at| now.saturating_duration_since(at) < CARD_REBUILD_COOLDOWN)
+        {
+            return false;
+        }
+        self.last_auto_rebuild = Some(now);
+        true
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 pub(super) struct NativeState {
@@ -187,6 +264,10 @@ pub(super) struct NativeState {
     applied: Option<Settings>,
     pub(super) moved_at: Option<Instant>,
     pub(super) reset_position: bool,
+    card: CardState,
+    card_visible: bool,
+    card_height: f64,
+    card_gate: CardHostGate,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -209,20 +290,8 @@ fn apply_settings(
 pub(super) fn open(app: &AppHandle, prefs: &Prefs) -> tauri::Result<WebviewWindow> {
     let settings = &prefs.settings;
     let (width, height) = settings.size.dimensions();
-    let config = app.config();
-    let https = config
-        .app
-        .windows
-        .iter()
-        .find(|entry| entry.label == LABEL)
-        .is_some_and(|entry| entry.use_https_scheme);
-    let dev = cfg!(debug_assertions) && tauri::is_dev();
-    let origin = config
-        .build
-        .dev_url
-        .clone()
-        .filter(|_| dev)
-        .unwrap_or_else(|| bundled_origin(cfg!(windows), https));
+    let origin = local_origin(app);
+    let https = origin.scheme() == "https";
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("/pet.html".into()))
         .title(crate::i18n::current().pet_title())
         .inner_size(width, height)
@@ -240,7 +309,7 @@ pub(super) fn open(app: &AppHandle, prefs: &Prefs) -> tauri::Result<WebviewWindo
         // none of the pet page's business, and the pet persists nothing.
         .incognito(true)
         .use_https_scheme(https)
-        .on_navigation(move |url| allowed_pet_url(url, &origin))
+        .on_navigation(move |url| allowed_pet_url(url, &origin, LABEL))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     let window = builder.build()?;
     if let Err(error) = prepare(&window, prefs) {
@@ -248,6 +317,348 @@ pub(super) fn open(app: &AppHandle, prefs: &Prefs) -> tauri::Result<WebviewWindo
         return Err(error);
     }
     Ok(window)
+}
+
+fn card_enabled(settings: &super::model::Settings) -> bool {
+    settings.enabled && (settings.t3_live_enabled || settings.has_hooks())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn local_origin(app: &AppHandle) -> url::Url {
+    let config = app.config();
+    let https = config
+        .app
+        .windows
+        .iter()
+        .find(|entry| entry.label == LABEL)
+        .is_some_and(|entry| entry.use_https_scheme);
+    let dev = cfg!(debug_assertions) && tauri::is_dev();
+    config
+        .build
+        .dev_url
+        .clone()
+        .filter(|_| dev)
+        .unwrap_or_else(|| bundled_origin(cfg!(windows), https))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn position_card(app: &AppHandle, window: &WebviewWindow, height: f64) -> Option<card::Placement> {
+    let pet = app.get_webview_window(LABEL)?;
+    let pos = pet.outer_position().ok()?;
+    let size = pet.outer_size().ok()?;
+    let monitor = pet.current_monitor().ok()??;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let w = (268. * scale).round().min(f64::from(area.size.width));
+    let h = (height * scale).round().min(f64::from(area.size.height));
+    let (x, y, above) = card::origin_with_side(
+        [
+            f64::from(pos.x) - f64::from(area.position.x),
+            f64::from(pos.y) - f64::from(area.position.y),
+            f64::from(size.width),
+            f64::from(size.height),
+        ],
+        [f64::from(area.size.width), f64::from(area.size.height)],
+        [w, h],
+        (6. * scale).round(),
+    );
+    let target = PhysicalPosition::new(
+        area.position.x + x.round() as i32,
+        area.position.y + y.round() as i32,
+    );
+    if window.outer_position().ok() != Some(target) {
+        window.set_position(target).ok()?;
+    }
+    let desired = tauri::PhysicalSize::new(w as u32, h as u32);
+    if window.outer_size().ok() != Some(desired) {
+        window.set_size(desired).ok()?;
+    }
+    Some(card::Placement {
+        above,
+        x: target.x,
+        y: target.y,
+        width: desired.width as i32,
+        height: desired.height as i32,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn create_card(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let origin = local_origin(app);
+    let card = WebviewWindowBuilder::new(app, "pet-card", WebviewUrl::App("/pet-card.html".into()))
+        .title(crate::i18n::current().pet_title())
+        .inner_size(268., 360.)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .focused(false)
+        .resizable(false)
+        .visible(false)
+        .disable_drag_drop_handler()
+        .incognito(true)
+        .use_https_scheme(origin.scheme() == "https")
+        .on_navigation(move |url| allowed_pet_url(url, &origin, "pet-card"))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()?;
+    #[cfg(windows)]
+    if let Err(e) = win::configure(&card) {
+        lock(&app.state::<PetState>().native)
+            .card_gate
+            .on_create_failed();
+        let _ = card.destroy();
+        return Err(e);
+    }
+    lock(&app.state::<PetState>().native).card_gate.on_created();
+    Ok(card)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn sync_card(app: &AppHandle, settings: &Settings) {
+    if !card_enabled(settings) || app.get_webview_window(LABEL).is_none() {
+        destroy_card(app);
+    } else if app.get_webview_window("pet-card").is_none() {
+        if create_card(app).is_ok() {
+            let snapshot =
+                lock(&app.state::<PetState>().data).snapshot(Instant::now(), chrono::Utc::now());
+            update_card(app, &snapshot);
+        }
+    } else {
+        lock(&app.state::<PetState>().native)
+            .card_gate
+            .on_sync_needed_while_present();
+        if settings.click_through {
+            pointer(app, Pointer::Close);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn destroy_card(app: &AppHandle) {
+    let card = app.get_webview_window("pet-card");
+    if let Some(state) = app.try_state::<PetState>() {
+        let mut native = lock(&state.native);
+        native.card = CardState::default();
+        native.card_visible = false;
+        native.card_height = 0.;
+        if card.is_some() {
+            native.card_gate.on_destroy_requested();
+        }
+    }
+    if let Some(card) = card {
+        let _ = card.destroy();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn card_destroyed(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<PetState>() else {
+        return false;
+    };
+    let pet_present = app.get_webview_window(LABEL).is_some();
+    let still_needed = pet_present && {
+        let data = lock(&state.data);
+        data.open && !data.suspended && card_enabled(&data.prefs.settings)
+    };
+    let mut native = lock(&state.native);
+    native.card = CardState::default();
+    native.card_visible = false;
+    native.card_height = 0.;
+    native.card_gate.on_destroyed(still_needed, Instant::now())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn publish_snapshot(
+    app: &AppHandle,
+    lifetime: u64,
+    snapshot: &super::model::PetSnapshot,
+) {
+    let handle = app.clone();
+    let snapshot = snapshot.clone();
+    let _ = app.run_on_main_thread(move || {
+        if handle.state::<PetState>().session_is_open(lifetime) {
+            update_card(&handle, &snapshot);
+            let _ = handle.emit_to(LABEL, super::SNAPSHOT, &snapshot);
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) struct CardActionGuard<'a> {
+    native: &'a std::sync::Mutex<NativeState>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Drop for CardActionGuard<'_> {
+    fn drop(&mut self) {
+        let mut native = lock(self.native);
+        let visible = native.card_visible;
+        native.card.end_action(Instant::now(), visible);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn begin_card_action<'a>(
+    state: &'a PetState,
+    allow_check: Option<(&str, &str)>,
+) -> Option<CardActionGuard<'a>> {
+    let mut native = lock(&state.native);
+    let visible = native.card_visible;
+    if !native
+        .card
+        .try_begin_action(allow_check, visible, Instant::now())
+    {
+        return None;
+    }
+    Some(CardActionGuard {
+        native: &state.native,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn update_card(app: &AppHandle, snapshot: &super::model::PetSnapshot) {
+    if app.get_webview_window("pet-card").is_none() {
+        return;
+    }
+    let state = app.state::<PetState>();
+    let interactive = !snapshot.click_through && !lock(&state.data).screen_suspended;
+    {
+        let mut native = lock(&state.native);
+        native
+            .card
+            .sync(&snapshot.live_tasks, snapshot.live_counts, interactive);
+        #[cfg(windows)]
+        if !native.card_visible && win::left_down() {
+            native.card.close();
+        }
+        let rows = snapshot.live_tasks.iter().take(card::ROWS);
+        let height = rows
+            .map(|t| if t.approval.is_some() { 120. } else { 62. })
+            .sum::<f64>();
+        native.card_height = 100.
+            + height
+            + if usize::from(snapshot.live_counts.total) > card::ROWS {
+                26.
+            } else {
+                0.
+            };
+    }
+    let _ = app.emit_to("pet-card", super::SNAPSHOT, snapshot);
+    present_card(app, true);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_pointer(app: &AppHandle, event: Pointer) -> bool {
+    #[cfg(windows)]
+    if event == Pointer::PetEnter && win::left_down() {
+        return false;
+    }
+    let state = app.state::<PetState>();
+    {
+        let mut native = lock(&state.native);
+        if event == Pointer::PetEnter && !native.applied.as_ref().is_some_and(|s| s.hover_card) {
+            return false;
+        }
+        native.card.pointer(event, Instant::now());
+    }
+    state.native_wake.notify_one();
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn pointer(app: &AppHandle, event: Pointer) {
+    if apply_pointer(app, event) {
+        present_card(app, false);
+    }
+}
+
+/// Updates card state immediately (preserving enter/leave arrival order) and
+/// hops onto the async runtime before calling `run_on_main_thread`. Calling
+/// `run_on_main_thread` directly from the main thread executes inline inside
+/// `tauri-runtime-wry`'s `send_user_message`, which would still re-enter Win32/
+/// WebView APIs from synchronous WebView2 IPC callbacks. Spawning first ensures
+/// `present_card` posts back to the main event loop after the callback unwinds
+/// and re-reads fresh state.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn pointer_async(app: &AppHandle, event: Pointer) {
+    if apply_pointer(app, event) {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let main_handle = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                present_card(&main_handle, false);
+            });
+        });
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn present_card(app: &AppHandle, reposition: bool) {
+    let state = app.state::<PetState>();
+    let (open, shown, height) = {
+        let mut native = lock(&state.native);
+        native.card.advance(Instant::now());
+        (native.card.open, native.card_visible, native.card_height)
+    };
+    if !open && !shown {
+        return;
+    }
+    let Some(card) = app.get_webview_window("pet-card") else {
+        return;
+    };
+    let blocked = {
+        let data = lock(&state.data);
+        data.suspended
+            || data.screen_suspended
+            || data.prefs.settings.click_through
+            || !card_enabled(&data.prefs.settings)
+    };
+    let mut placement = None;
+    let visible = open
+        && !blocked
+        && !occluded(app)
+        && !super::notify::system_suspended()
+        && ((!reposition && shown) || {
+            placement = position_card(app, &card, height);
+            placement.is_some()
+        });
+    if !visible {
+        lock(&state.native).card.close();
+    } else if let Some(placement) = placement {
+        let mut native = lock(&state.native);
+        if native.card.set_placement(placement) {
+            native.card.advance(Instant::now());
+        }
+    }
+    if visible == shown {
+        return;
+    }
+    #[cfg(windows)]
+    let ok = win::show(&card, visible).is_ok();
+    #[cfg(not(windows))]
+    let ok = if visible { card.show() } else { card.hide() }.is_ok();
+    if ok {
+        lock(&state.native).card_visible = visible;
+    } else if visible {
+        lock(&state.native).card.close();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn occluded(app: &AppHandle) -> bool {
+    let Some(pet) = app.get_webview_window(LABEL) else {
+        return true;
+    };
+    #[cfg(windows)]
+    {
+        win::is_covered(&pet).unwrap_or(true)
+    }
+    #[cfg(not(windows))]
+    {
+        !pet.is_visible().unwrap_or(false)
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -258,13 +669,21 @@ fn prepare(window: &WebviewWindow, prefs: &Prefs) -> tauri::Result<()> {
         window.set_position(position)?;
     }
     let state = window.state::<PetState>();
-    *lock(&state.native) = NativeState {
+    let mut native = lock(&state.native);
+    let card_gate = std::mem::take(&mut native.card_gate);
+    *native = NativeState {
         layout: Some(layout),
         applied: Some(prefs.settings.clone()),
+        card_gate,
         ..Default::default()
     };
+    drop(native);
     #[cfg(windows)]
-    win::configure(window)?;
+    {
+        win::configure(window)?;
+        win::watch_session(window)?;
+        win::check_fullscreen(window)?;
+    }
     #[cfg(not(windows))]
     window.show()?;
     Ok(())
@@ -278,7 +697,7 @@ pub(super) fn event(app: &AppHandle, event: &WindowEvent) {
     ) {
         let state = app.state::<PetState>();
         lock(&state.native).moved_at = Some(Instant::now());
-        state.native_wake.notify_one();
+        pointer(app, Pointer::Close);
     }
 }
 
@@ -287,8 +706,14 @@ pub(super) async fn run(app: AppHandle, session: u64) {
     let state = app.state::<PetState>();
     let mut next_check = Instant::now() + DESKTOP_CHECK;
     while state.session_is_open(session) {
-        let move_at = lock(&state.native).moved_at.map(|at| at + SETTLE);
-        let deadline = move_at.map_or(next_check, |at| at.min(next_check));
+        let deadline = {
+            let native = lock(&state.native);
+            let settle = native.moved_at.map(|at| at + SETTLE);
+            [settle, native.card.deadline()]
+                .into_iter()
+                .flatten()
+                .fold(next_check, Instant::min)
+        };
         let tick_app = app.clone();
         tokio::select! {
             _ = state.native_wake.notified() => {},
@@ -347,6 +772,7 @@ fn tick(app: &AppHandle, session: u64, check: bool) {
         let _ = win::check_fullscreen(&window);
     }
 
+    present_card(app, check);
     let mut native = lock(&state.native);
     let settled = native.moved_at.is_some_and(|at| at.elapsed() >= SETTLE);
     if !check && !settled {
@@ -620,11 +1046,42 @@ mod win {
                 size_of::<u32>() as u32,
             );
         }
-        check_fullscreen(window)
+        Ok(())
+    }
+
+    pub(super) fn show(window: &WebviewWindow, visible: bool) -> tauri::Result<()> {
+        let hwnd = window.hwnd()?.0 as HWND;
+        // SAFETY: use the card handle only on the window thread. Never call
+        // check_fullscreen on it: that would unhide an otherwise idle card.
+        unsafe {
+            ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        Ok(())
+    }
+
+    pub(super) fn left_down() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        // SAFETY: the high bit reports the current physical button state.
+        unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 }
+    }
+
+    pub(super) fn is_covered(window: &WebviewWindow) -> tauri::Result<bool> {
+        let hwnd = window.hwnd()?.0 as HWND;
+        // SAFETY: read only, live handle obtained from the pet window.
+        Ok(unsafe { IsWindowVisible(hwnd) == 0 } || covered(hwnd))
     }
 
     pub(super) fn check_fullscreen(window: &WebviewWindow) -> tauri::Result<()> {
         let hwnd = window.hwnd()?.0 as HWND;
+        let covered = covered(hwnd);
+        // SAFETY: only update the pet (not the companion) on state changes.
+        if covered == unsafe { IsWindowVisible(hwnd) != 0 } {
+            show(window, !covered)?;
+        }
+        Ok(())
+    }
+
+    fn covered(hwnd: HWND) -> bool {
         // SAFETY: User32 owns the handles; all output buffers live through the
         // calls. A foreground window that disappears is treated as not fullscreen.
         unsafe {
@@ -635,7 +1092,7 @@ mod win {
                 ..Default::default()
             };
             let mut rect = RECT::default();
-            let covered = foreground != null_mut()
+            !foreground.is_null()
                 && foreground != hwnd
                 && IsIconic(foreground) == 0
                 && (IsZoomed(foreground) == 0
@@ -647,18 +1104,124 @@ mod win {
                 && rect.left <= screen.rcMonitor.left
                 && rect.top <= screen.rcMonitor.top
                 && rect.right >= screen.rcMonitor.right
-                && rect.bottom >= screen.rcMonitor.bottom;
-            if covered == (IsWindowVisible(hwnd) != 0) {
-                ShowWindow(hwnd, if covered { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                && rect.bottom >= screen.rcMonitor.bottom
+        }
+    }
+
+    // The pet owns exactly one window subclass. Its context lives between
+    // successful registration and WM_NCDESTROY, including while hidden.
+    struct Session {
+        app: tauri::AppHandle,
+        power: windows_sys::Win32::System::Power::HPOWERNOTIFY,
+        flags: u8,
+    }
+
+    pub(super) fn watch_session(pet: &WebviewWindow) -> tauri::Result<()> {
+        use tauri::Manager;
+        use windows_sys::Win32::System::{
+            Power::RegisterPowerSettingNotification,
+            RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification},
+            SystemServices::GUID_SESSION_DISPLAY_STATUS,
+        };
+        use windows_sys::Win32::UI::{
+            Shell::SetWindowSubclass, WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
+        };
+        let hwnd = pet.hwnd()?.0 as HWND;
+        let ctx = Box::into_raw(Box::new(Session {
+            app: pet.app_handle().clone(),
+            power: 0,
+            flags: 0,
+        }));
+        // SAFETY: UI thread only; registration failure retains ownership here.
+        unsafe {
+            if SetWindowSubclass(hwnd, Some(session_message), 1, ctx as usize) == 0 {
+                drop(Box::from_raw(ctx));
+                return Err(std::io::Error::last_os_error().into());
             }
+            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+            (*ctx).power = RegisterPowerSettingNotification(
+                hwnd,
+                &GUID_SESSION_DISPLAY_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
         }
         Ok(())
+    }
+
+    unsafe extern "system" fn session_message(
+        hwnd: HWND,
+        msg: u32,
+        w: usize,
+        l: isize,
+        id: usize,
+        ptr: usize,
+    ) -> isize {
+        use windows_sys::Win32::System::{
+            Power::{POWERBROADCAST_SETTING, UnregisterPowerSettingNotification},
+            RemoteDesktop::WTSUnRegisterSessionNotification,
+            SystemServices::GUID_SESSION_DISPLAY_STATUS,
+        };
+        use windows_sys::Win32::UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::*,
+        };
+        // SAFETY: User32 calls this synchronously on the owning UI thread.
+        // No reference to the context is held across another window call.
+        unsafe {
+            let ctx = ptr as *mut Session;
+            if msg == WM_NCDESTROY {
+                RemoveWindowSubclass(hwnd, Some(session_message), id);
+                let session = Box::from_raw(ctx);
+                if session.power != 0 {
+                    UnregisterPowerSettingNotification(session.power);
+                }
+                WTSUnRegisterSessionNotification(hwnd);
+            } else {
+                let change = match (msg, w as u32) {
+                    (WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK) => Some((1, true)),
+                    (WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK) => Some((1, false)),
+                    (WM_POWERBROADCAST, PBT_APMSUSPEND) => Some((2, true)),
+                    (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+                        Some((2, false))
+                    }
+                    (WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE) if l != 0 => {
+                        let setting = &*(l as *const POWERBROADCAST_SETTING);
+                        let g = setting.PowerSetting;
+                        let id = GUID_SESSION_DISPLAY_STATUS;
+                        if (g.data1, g.data2, g.data3, g.data4)
+                            == (id.data1, id.data2, id.data3, id.data4)
+                            && setting.DataLength == 4
+                        {
+                            Some((4, setting.Data[0] == 0))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((flag, off)) = change {
+                    if off {
+                        (*ctx).flags |= flag;
+                    } else {
+                        (*ctx).flags &= !flag;
+                    }
+                    let app = (*ctx).app.clone();
+                    let suspended = (*ctx).flags != 0;
+                    super::super::screen_suspended(&app, suspended);
+                    if suspended {
+                        super::pointer_async(&app, super::Pointer::Close);
+                    }
+                }
+            }
+            DefSubclassProc(hwnd, msg, w, l)
+        }
     }
 }
 
 #[cfg(test)]
 mod navigation_tests {
     use super::{allowed_pet_url, bundled_origin};
+    use crate::pet::LABEL;
     use url::Url;
 
     #[test]
@@ -674,7 +1237,7 @@ mod navigation_tests {
             .enumerate()
         {
             let bundled = bundled_origin(windows, https);
-            let ok = |raw: &str, origin| allowed_pet_url(&Url::parse(raw).unwrap(), origin);
+            let ok = |raw: &str, origin| allowed_pet_url(&Url::parse(raw).unwrap(), origin, LABEL);
             for (j, candidate) in urls.iter().enumerate() {
                 assert_eq!(ok(candidate, &bundled), i == j);
                 assert!(!ok(candidate, &dev));
@@ -696,6 +1259,17 @@ mod navigation_tests {
                 assert!(!ok(bad, &bundled), "{bad}");
                 assert!(!ok(bad, &dev), "{bad}");
             }
+            let card =
+                |raw: &str, origin| allowed_pet_url(&Url::parse(raw).unwrap(), origin, "pet-card");
+            assert!(card("http://127.0.0.1:5511/pet-card.html", &dev));
+            assert!(!card("http://127.0.0.1:5511/pet.html", &dev));
+            assert!(!ok("http://127.0.0.1:5511/pet-card.html", &dev));
+            assert!(!card("http://user@127.0.0.1:5511/pet-card.html", &dev));
+            assert!(!card("https://evil.example/pet-card.html", &dev));
+            let local = bundled.join("/pet-card.html").unwrap();
+            assert!(card(local.as_str(), &bundled));
+            assert!(!ok(local.as_str(), &bundled));
+            assert!(!allowed_pet_url(&local, &bundled, "main"));
         }
     }
 }
@@ -704,6 +1278,61 @@ mod navigation_tests {
 mod tests {
     use super::*;
     use crate::pet::model::Size;
+
+    #[test]
+    fn card_host_requires_both_pet_and_a_live_channel() {
+        let mut prefs = Prefs::default();
+        prefs.settings.enabled = true;
+        assert!(!card_enabled(&prefs.settings));
+        for channel in 0..4 {
+            let mut settings = prefs.settings.clone();
+            match channel {
+                0 => settings.t3_live_enabled = true,
+                1 => settings.hook_claude_enabled = true,
+                2 => settings.hook_codex_enabled = true,
+                _ => settings.hook_qoder_enabled = true,
+            }
+            assert!(card_enabled(&settings));
+            settings.enabled = false;
+            assert!(!card_enabled(&settings));
+        }
+    }
+
+    #[test]
+    fn card_host_gate_rebuilds_after_destroy_race_without_looping() {
+        let mut gate = CardHostGate::default();
+        let now = Instant::now();
+        let secs = |s| now + Duration::from_secs(s);
+
+        // 1. Intentional destroy while disabled stays destroyed.
+        gate.on_destroy_requested();
+        assert!(!gate.on_destroyed(false, now));
+
+        // 2. Rapid disable -> re-enable before WindowEvent::Destroyed arrives:
+        //    sync_card sees the dying window still registered, then card_destroyed rebuilds.
+        gate.on_destroy_requested();
+        gate.on_sync_needed_while_present();
+        assert!(gate.on_destroyed(true, secs(1)));
+        gate.on_created();
+
+        // 3. Rapid disable -> re-enable where WindowEvent::Destroyed beats reconcile:
+        //    still_needed is already true in PetState, so card_destroyed still rebuilds.
+        gate.on_destroy_requested();
+        assert!(gate.on_destroyed(true, secs(2)));
+        gate.on_created();
+
+        // 4. Failed create/configure tears down the half-built window without looping.
+        gate.on_create_failed();
+        assert!(!gate.on_destroyed(true, secs(3)));
+
+        // 5. Unexpected external destruction rebuilds once, then rate-limits repeats
+        //    inside the cooldown window to avoid infinite crash loops.
+        assert!(gate.on_destroyed(true, secs(4)));
+        gate.on_created();
+        assert!(!gate.on_destroyed(true, secs(5)));
+        assert!(!gate.on_destroyed(true, secs(13)));
+        assert!(gate.on_destroyed(true, secs(14)));
+    }
 
     #[test]
     fn restores_and_clamps_across_monitors_dpi_and_disconnect() {

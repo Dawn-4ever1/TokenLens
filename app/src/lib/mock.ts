@@ -1,10 +1,12 @@
 // Browser-only development backend with synthetic data. Never loaded in the
 // Tauri app (api.ts only imports it when not running inside Tauri, in dev).
 import type {
-  AppStatus, Breakdown, Caveat, DeviceStatus, Devices, FilterOptions, Health, Heatmap,
-  Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, LeaderboardToolKey, LeaderboardToolTokens, Measures, PetGrowthInfo, PetGrowthRules, PetSettings, PetSize, PetSnapshot, PetState,
-  Point, Precision, SessionDetail, SessionPage, SessionSummary, SessionTurn,
-  Quotas, Slice, Subagent, Timeseries, UpdateStatus,
+  AppStatus, Breakdown, Caveat, DeviceStatus, Devices, FilterOptions, Health, Heatmap, HookClient, HookClientStatus,
+  Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, LeaderboardToolKey, LeaderboardToolTokens,
+  Measures, PetGrowthInfo, PetGrowthRules, PetLiveStatus, PetNotificationPermission, PetNotificationStatus,
+  PetNotificationTestResult, PetPublicLiveTask, PetSettings, PetSize, PetSnapshot, PetState, PetTaskDecision,
+  Point, Precision, SessionDetail, SessionPage, SessionSummary, SessionTurn, SystemNotificationMode,
+  Quotas, Slice, Subagent, T3LiveStatus, Timeseries, UpdateStatus,
 } from "./types";
 import { ApiError } from "./types";
 import { addDays, todayIn, weekStart } from "./range";
@@ -1230,6 +1232,14 @@ const DEFAULT_PET_SETTINGS: PetSettings = {
   size: "medium",
   bubbles: true,
   agentDoneReminder: true,
+  t3LiveEnabled: false,
+  hookClaudeEnabled: false,
+  hookCodexEnabled: false,
+  hookQoderEnabled: false,
+  inlineApprovalEnabled: false,
+  doneMinDurationSecs: 60,
+  soundEnabled: false,
+  systemNotificationMode: "off",
   idleLife: "normal",
   growthDecorations: true,
   hoverCard: true,
@@ -1288,6 +1298,14 @@ function readMockPetSettings(): PetSettings {
     if (!raw) return { ...DEFAULT_PET_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<PetSettings>;
     const size: PetSize = parsed.size === "small" || parsed.size === "medium" || parsed.size === "large" ? parsed.size : DEFAULT_PET_SETTINGS.size;
+    const doneMin = parsed.doneMinDurationSecs === 0 || parsed.doneMinDurationSecs === 15 || parsed.doneMinDurationSecs === 60
+      ? parsed.doneMinDurationSecs : DEFAULT_PET_SETTINGS.doneMinDurationSecs;
+    const notifMode: SystemNotificationMode = parsed.systemNotificationMode === "whenOccluded" || parsed.systemNotificationMode === "always"
+      ? parsed.systemNotificationMode : "off";
+    const hookClaudeEnabled = typeof parsed.hookClaudeEnabled === "boolean" ? parsed.hookClaudeEnabled : DEFAULT_PET_SETTINGS.hookClaudeEnabled;
+    const hookCodexEnabled = typeof parsed.hookCodexEnabled === "boolean" ? parsed.hookCodexEnabled : DEFAULT_PET_SETTINGS.hookCodexEnabled;
+    const hookQoderEnabled = typeof parsed.hookQoderEnabled === "boolean" ? parsed.hookQoderEnabled : DEFAULT_PET_SETTINGS.hookQoderEnabled;
+    const anyHook = hookClaudeEnabled || hookCodexEnabled || hookQoderEnabled;
     return {
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_PET_SETTINGS.enabled,
       character: typeof parsed.character === "string" && parsed.character ? parsed.character : DEFAULT_PET_SETTINGS.character,
@@ -1295,6 +1313,14 @@ function readMockPetSettings(): PetSettings {
       growthDecorations: parsed.growthDecorations !== false,
       idleLife: parsed.idleLife === "quiet" || parsed.idleLife === "lively" ? parsed.idleLife : "normal",
       agentDoneReminder: typeof parsed.agentDoneReminder === "boolean" ? parsed.agentDoneReminder : DEFAULT_PET_SETTINGS.agentDoneReminder,
+      t3LiveEnabled: typeof parsed.t3LiveEnabled === "boolean" ? parsed.t3LiveEnabled : DEFAULT_PET_SETTINGS.t3LiveEnabled,
+      hookClaudeEnabled,
+      hookCodexEnabled,
+      hookQoderEnabled,
+      inlineApprovalEnabled: anyHook && typeof parsed.inlineApprovalEnabled === "boolean" ? parsed.inlineApprovalEnabled : false,
+      doneMinDurationSecs: doneMin,
+      soundEnabled: typeof parsed.soundEnabled === "boolean" ? parsed.soundEnabled : DEFAULT_PET_SETTINGS.soundEnabled,
+      systemNotificationMode: notifMode,
       bubbles: typeof parsed.bubbles === "boolean" ? parsed.bubbles : DEFAULT_PET_SETTINGS.bubbles,
       hoverCard: typeof parsed.hoverCard === "boolean" ? parsed.hoverCard : DEFAULT_PET_SETTINGS.hoverCard,
       clickThrough: typeof parsed.clickThrough === "boolean" ? parsed.clickThrough : DEFAULT_PET_SETTINGS.clickThrough,
@@ -1389,6 +1415,158 @@ function mockPetSnapshot(): PetSnapshot {
 
 let petSettingsState: PetSettings = readMockPetSettings();
 
+const PET_HOOK_STALE_KEY = "tokenlens.mock.pet-hook-stale";
+
+function readMockHookStale(): Set<string> {
+  const out = new Set<string>();
+  const q = params.get("pet-hook-stale");
+  if (q) for (const part of q.split(",")) if (part.trim()) out.add(part.trim());
+  try {
+    const raw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(PET_HOOK_STALE_KEY) : null;
+    if (raw) {
+      const fixed = JSON.parse(raw) as string[];
+      for (const item of fixed) out.delete(item);
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+function clearMockHookStale(client: HookClient): void {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    const raw = sessionStorage.getItem(PET_HOOK_STALE_KEY);
+    const fixed = raw ? (JSON.parse(raw) as string[]) : [];
+    if (!fixed.includes(client)) fixed.push(client);
+    sessionStorage.setItem(PET_HOOK_STALE_KEY, JSON.stringify(fixed));
+  } catch { /* ignore */ }
+}
+
+function mockHookStatus(client: HookClient, settings: PetSettings): HookClientStatus {
+  const invalid = (params.get("pet-hook-invalid") ?? "").split(",").map((s) => s.trim());
+  if (invalid.includes(client)) return "invalidConfig";
+  const stale = readMockHookStale();
+  if (stale.has(client)) return "stalePath";
+  const enabled = client === "claude" ? settings.hookClaudeEnabled : client === "codex" ? settings.hookCodexEnabled : settings.hookQoderEnabled;
+  if (!enabled) return "notInstalled";
+  if (client === "codex" && !params.has("pet-codex-connected")) return "installedPendingConfirmation";
+  return params.has("pet-live") ? "connected" : "installed";
+}
+
+function mockT3Status(): T3LiveStatus {
+  const mode = params.get("pet-t3");
+  if (mode === "missing") return { kind: "notFound" };
+  if (mode === "idle") return { kind: "detected", running: false };
+  return { kind: "detected", running: true };
+}
+
+let mockLiveTasks: PetPublicLiveTask[] | null = null;
+
+function readMockLiveTasks(settings: PetSettings): PetPublicLiveTask[] {
+  if (mockLiveTasks === null) {
+    if (!params.has("pet-live")) {
+      mockLiveTasks = [];
+    } else {
+      mockLiveTasks = [
+        {
+          id: "t_1",
+          channel: "hook",
+          tool: "qoder",
+          toolLabel: "Qoder",
+          title: "Qoder",
+          project: "TokenLens-dev",
+          subagents: 0,
+          phase: "waitingApproval",
+          elapsedSecs: 42,
+          approval: {
+            requestId: "req-mock-1",
+            actionLabel: "修改 · Pet.tsx",
+            canInlineAllow: true,
+            canInlineDeny: true,
+            highRisk: false,
+            armed: true,
+          },
+        },
+        {
+          id: "t_2",
+          channel: "t3",
+          tool: "antigravity",
+          toolLabel: "Antigravity",
+          title: "T111 宠物实时联动",
+          project: "TokenLens-dev",
+          subagents: 2,
+          phase: "running",
+          elapsedSecs: 95,
+          approval: null,
+        },
+        {
+          id: "t_3",
+          channel: "t3",
+          tool: "qoder",
+          toolLabel: "Qoder",
+          title: "CI 回归排查",
+          project: "TokenLens-dev",
+          subagents: 0,
+          phase: "error",
+          elapsedSecs: 18,
+          approval: null,
+        },
+      ];
+    }
+  }
+  const hookActive = (tool: string): boolean => {
+    if (tool !== "claude" && tool !== "codex" && tool !== "qoder") return false;
+    const status = mockHookStatus(tool, settings);
+    return status === "installed" || status === "installedPendingConfirmation" || status === "connected";
+  };
+  return mockLiveTasks
+    .filter((task) => settings.enabled && (task.channel === "t3" ? settings.t3LiveEnabled : hookActive(task.tool)))
+    .map((task) => task.approval && task.channel === "hook" && !task.approval.highRisk
+      ? {
+        ...task,
+        approval: {
+          ...task.approval,
+          canInlineAllow: settings.enabled && !settings.clickThrough && settings.inlineApprovalEnabled,
+          canInlineDeny: settings.enabled && !settings.clickThrough && settings.inlineApprovalEnabled,
+          armed: settings.enabled && !settings.clickThrough && settings.inlineApprovalEnabled,
+        },
+      }
+      : task);
+}
+
+function mockPetLiveStatus(): PetLiveStatus {
+  const settings = readMockPetSettings();
+  const tasks = readMockLiveTasks(settings);
+  const counts = {
+    waiting: tasks.filter((t) => t.phase === "waitingApproval" || t.phase === "waitingInput").length,
+    error: tasks.filter((t) => t.phase === "error").length,
+    running: tasks.filter((t) => t.phase === "running").length,
+    total: tasks.length,
+  };
+  return {
+    t3: mockT3Status(),
+    hooks: {
+      claude: mockHookStatus("claude", settings),
+      codex: mockHookStatus("codex", settings),
+      qoder: mockHookStatus("qoder", settings),
+      inlineApprovalEnabled: settings.inlineApprovalEnabled,
+    },
+    liveCounts: counts,
+    liveTasks: tasks,
+  };
+}
+
+function mockNotificationStatus(): PetNotificationStatus {
+  const mode = params.get("pet-notify");
+  const stateMap: Record<string, PetNotificationPermission> = {
+    denied: "denied",
+    unavailable: "unavailable",
+    granted: "granted",
+    notDetermined: "notDetermined",
+  };
+  const notifState = (mode && stateMap[mode]) || (state.platform === "macos" ? "granted" : "supported");
+  return { state: notifState, bundleReady: notifState !== "unavailable" };
+}
+
 let pollCount = 0;
 let googlePollCount = 0;
 let googleOpenCount = 0;
@@ -1443,6 +1621,77 @@ export async function command(name: string, args: Record<string, unknown>): Prom
     case "pet_settings":
       petSettingsState = readMockPetSettings();
       return { ...petSettingsState };
+    case "pet_live_status":
+      return mockPetLiveStatus();
+    case "pet_hook_install":
+    case "pet_hook_uninstall":
+    case "pet_hook_repair": {
+      const client = String(args.client ?? "") as HookClient;
+      if (!["claude", "codex", "qoder"].includes(client)) throw new ApiError("bad_request");
+      const invalid = (params.get("pet-hook-invalid") ?? "").split(",").map((s) => s.trim());
+      if (invalid.includes(client)) throw new ApiError("InvalidConfig");
+      petSettingsState = readMockPetSettings();
+      const hadAnyHookBefore = petSettingsState.hookClaudeEnabled || petSettingsState.hookCodexEnabled || petSettingsState.hookQoderEnabled;
+      const enable = name !== "pet_hook_uninstall";
+      if (name === "pet_hook_repair") {
+        if (!readMockHookStale().has(client)) throw new ApiError("hook_not_installed");
+        clearMockHookStale(client);
+      }
+      if (client === "claude") petSettingsState.hookClaudeEnabled = enable;
+      if (client === "codex") petSettingsState.hookCodexEnabled = enable;
+      if (client === "qoder") petSettingsState.hookQoderEnabled = enable;
+      const hasAnyHookNow = petSettingsState.hookClaudeEnabled || petSettingsState.hookCodexEnabled || petSettingsState.hookQoderEnabled;
+      if (!hasAnyHookNow || (name === "pet_hook_install" && !hadAnyHookBefore)) {
+        petSettingsState.inlineApprovalEnabled = false;
+      }
+      writeMockPetSettings(petSettingsState);
+      return { ...petSettingsState };
+    }
+    case "pet_task_decide": {
+      const taskId = String(args.taskId ?? "");
+      const requestId = String(args.requestId ?? "");
+      const decision = String(args.decision ?? "") as PetTaskDecision;
+      if (!["allow", "deny", "terminal"].includes(decision)) throw new ApiError("bad_request");
+      const settings = readMockPetSettings();
+      const visible = readMockLiveTasks(settings);
+      const target = visible.find((t) => t.id === taskId && t.approval?.requestId === requestId);
+      if (!target || !mockLiveTasks) return false;
+      if (decision === "allow" && (!settings.inlineApprovalEnabled || target.approval?.highRisk)) return false;
+      if (decision === "allow") {
+        mockLiveTasks = mockLiveTasks.map((t) => t.id === taskId ? { ...t, phase: "running", approval: null } : t);
+      } else {
+        mockLiveTasks = mockLiveTasks.filter((t) => t.id !== taskId);
+      }
+      return true;
+    }
+    case "pet_task_focus": {
+      const taskId = String(args.taskId ?? "");
+      const visible = readMockLiveTasks(readMockPetSettings());
+      const target = visible.find((t) => t.id === taskId);
+      if (!target || !mockLiveTasks) return false;
+      if (target.phase === "error") mockLiveTasks = mockLiveTasks.filter((t) => t.id !== taskId);
+      return true;
+    }
+    case "pet_task_dismiss": {
+      const taskId = String(args.taskId ?? "");
+      const visible = readMockLiveTasks(readMockPetSettings());
+      const target = visible.find((t) => t.id === taskId && (t.phase === "error" || t.phase === "completed"));
+      if (!target || !mockLiveTasks) return false;
+      mockLiveTasks = mockLiveTasks.filter((t) => t.id !== taskId);
+      return true;
+    }
+    case "pet_sound_test":
+      return args.kind === "urgent" || args.kind === "done";
+    case "pet_notification_status":
+      return mockNotificationStatus();
+    case "pet_notification_test": {
+      const ns = mockNotificationStatus();
+      if (ns.state === "denied") return { ok: false, status: "denied" } satisfies PetNotificationTestResult;
+      if (ns.state === "unavailable") return { ok: false, status: "unavailable" } satisfies PetNotificationTestResult;
+      return { ok: true, status: "sent" } satisfies PetNotificationTestResult;
+    }
+    case "pet_open_notification_settings":
+      return true;
     case "set_pet_settings": {
       if (params.has("pet-error")) throw new ApiError("server");
       // Same argument shape as the Rust command: { settings: { ...patch } }.
@@ -1453,6 +1702,23 @@ export async function command(name: string, args: Record<string, unknown>): Prom
       if (raw.size === "small" || raw.size === "medium" || raw.size === "large") petSettingsState.size = raw.size;
       if (raw.idleLife === "quiet" || raw.idleLife === "lively" || raw.idleLife === "normal") petSettingsState.idleLife = raw.idleLife;
       if (typeof raw.agentDoneReminder === "boolean") petSettingsState.agentDoneReminder = raw.agentDoneReminder;
+      if (typeof raw.t3LiveEnabled === "boolean") petSettingsState.t3LiveEnabled = raw.t3LiveEnabled;
+      if (typeof raw.hookClaudeEnabled === "boolean") petSettingsState.hookClaudeEnabled = raw.hookClaudeEnabled;
+      if (typeof raw.hookCodexEnabled === "boolean") petSettingsState.hookCodexEnabled = raw.hookCodexEnabled;
+      if (typeof raw.hookQoderEnabled === "boolean") petSettingsState.hookQoderEnabled = raw.hookQoderEnabled;
+      const anyHook = petSettingsState.hookClaudeEnabled || petSettingsState.hookCodexEnabled || petSettingsState.hookQoderEnabled;
+      if (typeof raw.inlineApprovalEnabled === "boolean") {
+        petSettingsState.inlineApprovalEnabled = anyHook ? raw.inlineApprovalEnabled : false;
+      } else if (!anyHook) {
+        petSettingsState.inlineApprovalEnabled = false;
+      }
+      if (raw.doneMinDurationSecs === 0 || raw.doneMinDurationSecs === 15 || raw.doneMinDurationSecs === 60) {
+        petSettingsState.doneMinDurationSecs = raw.doneMinDurationSecs;
+      }
+      if (typeof raw.soundEnabled === "boolean") petSettingsState.soundEnabled = raw.soundEnabled;
+      if (raw.systemNotificationMode === "off" || raw.systemNotificationMode === "whenOccluded" || raw.systemNotificationMode === "always") {
+        petSettingsState.systemNotificationMode = raw.systemNotificationMode;
+      }
       if (typeof raw.bubbles === "boolean") petSettingsState.bubbles = raw.bubbles;
       if (typeof raw.growthDecorations === "boolean") petSettingsState.growthDecorations = raw.growthDecorations;
       if (typeof raw.hoverCard === "boolean") petSettingsState.hoverCard = raw.hoverCard;

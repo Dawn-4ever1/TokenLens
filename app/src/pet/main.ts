@@ -26,6 +26,7 @@ interface PetDebugCalls {
   openDashboard: number;
   contextMenu: number;
   startDragging: number;
+  cardPointer: string[];
 }
 
 declare global {
@@ -59,8 +60,10 @@ function boot(initialCharacter: PetCharacter): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  const calls: PetDebugCalls = { openDashboard: 0, contextMenu: 0, startDragging: 0 };
-  if (!isTauri()) window.__petCalls = calls;
+  const debugCalls: PetDebugCalls | null = isTauri()
+    ? null
+    : { openDashboard: 0, contextMenu: 0, startDragging: 0, cardPointer: [] };
+  if (debugCalls) window.__petCalls = debugCalls;
 
   let snapshot: PetSnapshot = {
     character: "clawd",
@@ -87,15 +90,43 @@ function boot(initialCharacter: PetCharacter): void {
   let loadToken = 0;
   let lastBox: CharacterBox = { x: 20, y: 58, w: 96, h: 104 };
   let tapIndex = 0;
-  let lastGeneratedAt = "";
 
-  let visibleNotice: string | null = null;
-  let bubbleTimer: number | null = null;
+  type BubbleKind = "urgent" | "notice" | "chatter";
+  let bubble: { kind: BubbleKind; read: () => string; timer: number } | null = null;
   let hoverTimer: number | null = null;
   let dragResetTimer: number | null = null;
-  let hovering = false;
-
   const pointer = createPointerState();
+  let leftHeld = false;
+  let hovering = false;
+  let cardHovered = false;
+  let cardPinned = false;
+
+  const hasLiveTasks = (): boolean => (snapshot.liveTasks?.length ?? 0) > 0;
+  const notifyCardPointer = (state: "enter" | "leave" | "pin" | "unpin"): void => {
+    debugCalls?.cardPointer.push(state);
+    if (isTauri()) void invoke<void>("pet_card_pointer", { source: "pet", state }).catch(() => undefined);
+  };
+  const syncCardHover = (): void => {
+    const overTasks = hovering && hasLiveTasks() && !pointer.dragging;
+    if (cardHovered && !overTasks) {
+      cardHovered = false;
+      notifyCardPointer("leave");
+    } else if (!cardHovered && overTasks && !leftHeld) {
+      cardHovered = true;
+      notifyCardPointer("enter");
+    }
+  };
+  const syncScheduler = (retriggerBurst: boolean): void => {
+    const livePose = snapshot.livePose ?? null;
+    const activeActivity = livePose || snapshot.notice || snapshot.oneShot ? null : snapshot.activity;
+    prepareActivityProps(spec, activeActivity, scheduler.redraw);
+    scheduler.setState(snapshot.state, spec, {
+      activity: activeActivity,
+      livePose,
+      sparkle: snapshot.oneShot === "levelUp" || snapshot.state === "celebrating",
+      retriggerBurst,
+    });
+  };
 
   const render = (row: number, col: number, sparkle: boolean, pose?: ActivityPose): void => {
     const rect = canvas.getBoundingClientRect();
@@ -119,6 +150,9 @@ function boot(initialCharacter: PetCharacter): void {
       row,
       col,
       state: snapshot.state,
+      livePose: snapshot.livePose ?? null,
+      liveCounts: snapshot.liveCounts,
+      hasSubagents: Boolean(snapshot.liveTasks?.some((t) => t.subagents > 0)),
       level: snapshot.growth.level,
       head, growthDecorations: snapshot.growthDecorations, reducedMotion: reducedMotionQuery?.matches, pose, hasActivity: Boolean(snapshot.activity),
       badges: snapshot.badges,
@@ -126,6 +160,8 @@ function boot(initialCharacter: PetCharacter): void {
     });
     Object.assign(root.dataset, {
       state: snapshot.state,
+      livePose: snapshot.livePose ?? "",
+      liveTotal: String(snapshot.liveCounts?.total ?? snapshot.liveTasks?.length ?? 0),
       character: character.id,
       level: String(snapshot.growth.level),
       crowned: String(crowned),
@@ -163,28 +199,64 @@ function boot(initialCharacter: PetCharacter): void {
   reducedMotionQuery?.addEventListener("change", syncEnvironment);
 
   const hideBubble = (): void => {
-    if (bubbleTimer !== null) {
-      clearTimeout(bubbleTimer);
-      bubbleTimer = null;
-    }
+    if (bubble) clearTimeout(bubble.timer);
+    bubble = null;
     bubbleEl.hidden = true;
     bubbleEl.textContent = "";
   };
 
-  let readBubble: (() => string) | undefined;
-  const showBubble = (text: string | (() => string), durationMs = BUBBLE_DURATION_MS, notice = false): void => {
-    if (!notice && (!snapshot.bubbles || visibleNotice !== null)) return;
+  const showBubble = (
+    read: () => string,
+    durationMs = BUBBLE_DURATION_MS,
+    kind: BubbleKind = "chatter",
+  ): void => {
+    if (kind === "chatter" && (!snapshot.bubbles || snapshot.livePose || bubble?.kind === "notice")) return;
     hideHoverCard();
-    if (bubbleTimer !== null) clearTimeout(bubbleTimer);
-    readBubble = typeof text === "function" ? text : undefined;
-    bubbleEl.textContent = typeof text === "function" ? text() : text;
+    if (bubble) clearTimeout(bubble.timer);
+    bubble = { kind, read, timer: window.setTimeout(hideBubble, durationMs) };
+    bubbleEl.textContent = read();
     bubbleEl.hidden = false;
-    bubbleTimer = window.setTimeout(() => {
-      bubbleTimer = null;
-      visibleNotice = null;
-      bubbleEl.textContent = "";
-      bubbleEl.hidden = true;
-    }, durationMs);
+  };
+
+  const urgentTask = (s: PetSnapshot) => s.liveTasks?.find((task) => s.livePose === "waiting"
+    ? task.phase === "waitingApproval" || task.phase === "waitingInput"
+    : task.phase === "error");
+
+  const syncBubble = (previous: PetSnapshot, fresh: boolean): void => {
+    const { livePose, notice, oneShot, activity, activityLine } = snapshot;
+    if (livePose) {
+      // Expiring the bubble does not end the urgent pose or allow a heartbeat to replay it.
+      const task = urgentTask(snapshot);
+      const before = urgentTask(previous);
+      if (livePose !== previous.livePose || task?.id !== before?.id || task?.approval?.requestId !== before?.approval?.requestId) {
+        const tool = task?.toolLabel || "AI";
+        showBubble(
+          () => livePose === "waiting" ? petWindowText().liveWaiting({ tool }) : petWindowText().liveError({ tool }),
+          livePose === "error" ? 10_000 : 6_000, "urgent",
+        );
+      }
+      return;
+    }
+
+    // An interruption consumes the original time budget, not the completion itself.
+    const age = notice ? Math.max(0, Date.now() - Date.parse(notice.shownAt)) : Infinity;
+    if (notice && age < 8_000) {
+      if (previous.livePose || notice.shownAt !== previous.notice?.shownAt) {
+        showBubble(() => snapshot.notice?.text ?? "", 8_000 - age, "notice");
+        scheduler.setNoticeWave(Math.max(0, 3_000 - age));
+      } else if (bubble?.kind === "notice") {
+        bubbleEl.textContent = notice.text;
+      }
+      return;
+    }
+
+    if (previous.notice) scheduler.setNoticeWave(0);
+    if (bubble && (bubble.kind !== "chatter" || !snapshot.bubbles)) hideBubble();
+    if (fresh && oneShot) {
+      showBubble(() => oneShotSentence(oneShot, snapshot), 3600);
+    } else if (fresh && activityLine) {
+      showBubble(() => activity === "drink" ? interactionsText().drink : activity === "eat" ? interactionsText().eat : activity === "sleep" ? interactionsText().sleepy : activityLine);
+    }
   };
 
   const hideHoverCard = (): void => {
@@ -209,10 +281,18 @@ function boot(initialCharacter: PetCharacter): void {
     hoverEl.hidden = false;
   };
 
+  const scheduleHoverCard = (): void => {
+    if (!hovering || leftHeld || hasLiveTasks() || snapshot.hoverCard === false || hoverTimer !== null) return;
+    hoverTimer = window.setTimeout(() => {
+      hoverTimer = null;
+      if (hovering && !leftHeld && !hasLiveTasks()) showHoverCard();
+    }, HOVER_DELAY_MS);
+  };
+
   subscribeLocale(() => {
     canvas.setAttribute("aria-label", petWindowText().canvasLabel);
     if (!hoverEl.hidden) showHoverCard();
-    if (!bubbleEl.hidden && readBubble) bubbleEl.textContent = readBubble();
+    if (bubble) bubbleEl.textContent = bubble.read();
   });
 
   /** Decode only the current look. Ignore any load that finished after a switch. */
@@ -254,15 +334,16 @@ function boot(initialCharacter: PetCharacter): void {
     character = imported;
     tapIndex = 0;
     loadCharacterImage(character);
-    prepareActivityProps(spec, snapshot.activity, scheduler.redraw);
-    scheduler.setState(snapshot.state, spec, { activity: snapshot.notice ? null : snapshot.activity, retriggerBurst: true, sparkle: snapshot.state === "celebrating" });
+    syncScheduler(true);
   };
 
   const paintSnapshot = (next: PetSnapshot, bundled: PetCharacter): void => {
-    const isFreshUpdate = next.generatedAt !== lastGeneratedAt;
+    const previous = snapshot;
+    const isFreshUpdate = next.generatedAt !== previous.generatedAt;
+    const hadLive = hasLiveTasks();
     const appearanceChanged = next.character !== snapshot.character || next.appearanceRevision !== snapshot.appearanceRevision;
-    lastGeneratedAt = next.generatedAt;
     snapshot = next;
+    const nowLive = hasLiveTasks();
     const custom = isTauri() && next.character.startsWith("custom-");
     if (appearanceChanged) requestingImport = null;
     if (custom && !requestingImport && (appearanceChanged || next.character !== character.id)) {
@@ -276,12 +357,16 @@ function boot(initialCharacter: PetCharacter): void {
 
     root.dataset.clickThrough = String(next.clickThrough);
     root.dataset.size = next.size;
-    if (!next.notice && visibleNotice !== null) {
-      visibleNotice = null;
-      hideBubble();
-      scheduler.setNoticeWave(0);
-    } else if (!next.bubbles && !next.notice) hideBubble();
-    if (next.hoverCard === false) hideHoverCard();
+    if (next.hoverCard === false || nowLive) hideHoverCard();
+
+    if (hadLive && !nowLive) {
+      if (cardPinned) {
+        cardPinned = false;
+        notifyCardPointer("unpin");
+      }
+      scheduleHoverCard();
+    }
+    syncCardHover();
 
     // In browser preview (not Tauri), keep the root sized to the logical pet window so tests match reality.
     if (!isTauri()) {
@@ -292,32 +377,12 @@ function boot(initialCharacter: PetCharacter): void {
 
     loadCharacterImage(character);
     syncEnvironment();
+    const livePoseChanged = (next.livePose ?? null) !== (previous.livePose ?? null);
+    syncScheduler(
+      isFreshUpdate && (livePoseChanged || (!next.livePose && (next.state === "working" || next.state === "thinking" || next.oneShot !== null))),
+    );
 
-    const hasSparkle = next.oneShot === "levelUp" || next.state === "celebrating";
-    prepareActivityProps(spec, next.activity, scheduler.redraw);
-    scheduler.setState(next.state, spec, {
-      activity: next.notice || next.oneShot ? null : next.activity,
-      sparkle: hasSparkle,
-      retriggerBurst: isFreshUpdate && (next.state === "working" || next.state === "thinking" || next.oneShot !== null),
-    });
-
-    if (next.notice && next.notice.shownAt !== visibleNotice) {
-      const age = Math.max(0, Date.now() - Date.parse(next.notice.shownAt));
-      if (age < 8_000) {
-        visibleNotice = next.notice.shownAt;
-        showBubble(next.notice.text, 8_000 - age, true);
-        scheduler.setNoticeWave(Math.max(0, 3_000 - age));
-      }
-    } else if (next.notice && next.notice.shownAt === visibleNotice) {
-      bubbleEl.textContent = next.notice.text;
-    } else if (isFreshUpdate && next.oneShot && next.bubbles) {
-      const shot = next.oneShot;
-      showBubble(() => oneShotSentence(shot, snapshot), 3600);
-    } else if (isFreshUpdate && next.activityLine && !next.notice) {
-      const line = next.activityLine;
-      const activity = next.activity;
-      showBubble(() => activity === "drink" ? interactionsText().drink : activity === "eat" ? interactionsText().eat : activity === "sleep" ? interactionsText().sleepy : line);
-    }
+    syncBubble(previous, isFreshUpdate);
     if (!hoverEl.hidden) showHoverCard();
   };
 
@@ -334,11 +399,7 @@ function boot(initialCharacter: PetCharacter): void {
       character = bundled;
       tapIndex = 0;
       loadCharacterImage(character);
-      prepareActivityProps(spec, snapshot.activity, scheduler.redraw);
-      scheduler.setState(snapshot.state, spec, {
-        activity: snapshot.notice || snapshot.oneShot ? null : snapshot.activity,
-        sparkle: snapshot.state === "celebrating" || snapshot.oneShot === "levelUp",
-      });
+      syncScheduler(false);
     });
   };
   if (!isTauri()) window.__petApplySnapshot = applySnapshot;
@@ -353,7 +414,7 @@ function boot(initialCharacter: PetCharacter): void {
   };
 
   canvas.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !leftHeld) return;
     pointer.down = true;
     pointer.startX = event.clientX;
     pointer.startY = event.clientY;
@@ -365,26 +426,26 @@ function boot(initialCharacter: PetCharacter): void {
   canvas.addEventListener("pointermove", (event) => {
     if (pointer.down) {
       const decision = evaluatePointerMove(pointer, event.clientX, event.clientY);
-      if (decision.direction && (decision.startedDrag || pointer.dragging)) {
+      if (decision.direction) {
         root.dataset.dragging = "true";
         scheduler.setDragging(decision.direction);
+        // Stop only the animation if the OS takes over. A later drag move can restart it.
+        if (dragResetTimer !== null) clearTimeout(dragResetTimer);
+        dragResetTimer = window.setTimeout(endDragVisual, 1_200);
       }
       if (decision.startedDrag) {
-        calls.startDragging += 1;
+        if (debugCalls) debugCalls.startDragging += 1;
+        if (cardPinned) {
+          cardPinned = false;
+          notifyCardPointer("unpin");
+        }
+        syncCardHover();
         startTauriDragging();
-        // Native OS drag can consume pointerup; ensure visual drag settles cleanly.
-        if (dragResetTimer !== null) clearTimeout(dragResetTimer);
-        dragResetTimer = window.setTimeout(() => {
-          pointer.down = false;
-          pointer.dragging = false;
-          pointer.dragDirection = null;
-          endDragVisual();
-        }, 1200);
       }
       return;
     }
 
-    if (hovering && spec.version === 2) {
+    if (hovering && !leftHeld && spec.version === 2) {
       const rect = canvas.getBoundingClientRect();
       const px = event.clientX - rect.left;
       const py = event.clientY - rect.top;
@@ -395,17 +456,17 @@ function boot(initialCharacter: PetCharacter): void {
     }
   });
 
-  const handlePointerRelease = (): void => {
-    const { wasTap, wasDrag } = finishPointerGesture(pointer);
-    if (wasDrag) {
-      endDragVisual();
+  const handleTap = (): void => {
+    if (hasLiveTasks()) {
+      cardPinned = true;
+      notifyCardPointer("pin");
       return;
     }
-    if (wasTap && snapshot.activity === "sleep" && !snapshot.notice) {
+    if (snapshot.activity === "sleep" && !snapshot.notice) {
       if (isTauri()) void invoke<void>("pet_wake").catch(() => undefined);
       return;
     }
-    if (wasTap && scheduler.triggerTapReaction(tapIndex)) {
+    if (scheduler.triggerTapReaction(tapIndex)) {
       const index = tapIndex;
       const sentence = () => tapSentence(snapshot, index);
       tapIndex = nextTapIndex(tapIndex, spec.tapClips?.length);
@@ -413,38 +474,53 @@ function boot(initialCharacter: PetCharacter): void {
     }
   };
 
-  canvas.addEventListener("pointerup", handlePointerRelease);
-  canvas.addEventListener("pointercancel", () => {
+  // Only a real pointerup on the pet can be a tap, never an inferred release.
+  const syncPointer = (event: PointerEvent): void => {
+    const wasHeld = leftHeld;
+    leftHeld = (event.buttons & 1) !== 0;
+    const onPet = event.target === canvas;
+    const entering = onPet && event.type === "pointerenter";
+    if (entering) hovering = true;
+    if ((onPet || event.target === window) && event.type === "pointerleave") {
+      hovering = false;
+      hideHoverCard();
+      scheduler.setLookFrame(null);
+    }
+
+    let tap = false;
+    if ((pointer.down || pointer.dragging) && (!leftHeld || event.type === "pointercancel")) {
+      const { wasTap, wasDrag } = finishPointerGesture(pointer);
+      if (wasDrag) endDragVisual();
+      tap = wasTap && onPet && event.type === "pointerup" && event.button === 0;
+    }
+    syncCardHover();
+    if (tap) handleTap();
+    else if (entering || (wasHeld && !leftHeld)) scheduleHoverCard();
+  };
+  for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"] as const) {
+    window.addEventListener(type, syncPointer, true);
+  }
+  // Engines can skip non-bubbling enter/leave when only a window capture listener exists.
+  for (const type of ["pointerenter", "pointerleave"] as const) {
+    canvas.addEventListener(type, syncPointer);
+    window.addEventListener(type, syncPointer);
+  }
+  window.addEventListener("blur", () => {
+    // Focus loss ends our gesture but says nothing about the physical button.
     finishPointerGesture(pointer);
     endDragVisual();
   });
 
   canvas.addEventListener("dblclick", (event) => {
     event.preventDefault();
-    calls.openDashboard += 1;
+    if (debugCalls) debugCalls.openDashboard += 1;
     if (isTauri()) void invoke<void>("pet_open_dashboard").catch(() => undefined);
-  });
-
-  canvas.addEventListener("pointerenter", () => {
-    hovering = true;
-    if (snapshot.hoverCard === false) return;
-    if (hoverTimer !== null) clearTimeout(hoverTimer);
-    hoverTimer = window.setTimeout(() => {
-      hoverTimer = null;
-      if (hovering) showHoverCard();
-    }, HOVER_DELAY_MS);
-  });
-
-  canvas.addEventListener("pointerleave", () => {
-    hovering = false;
-    hideHoverCard();
-    scheduler.setLookFrame(null);
   });
 
   canvas.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     hideHoverCard();
-    calls.contextMenu += 1;
+    if (debugCalls) debugCalls.contextMenu += 1;
     // The bundled characters are known here; pass them so the native menu
     // can offer them even if the dashboard never opened this session.
     if (isTauri()) void menuCharacters().then(catalog => invoke<void>("pet_context_menu", { catalog })).catch(() => undefined);

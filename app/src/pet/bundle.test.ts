@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 const PET_DIR = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolve(PET_DIR, "../..");
 const PET_HTML = join(APP_DIR, "pet.html");
-const MAX_PET_JS_BYTES = 30 * 1024; // Two dictionaries and the native language channel.
+const PET_CARD_HTML = join(APP_DIR, "pet-card.html");
+// Budget reflects bilingual dictionaries + T111 livePose badges, waiting wakeups, and hover/pin bridge (still zero React/ECharts/Radix).
+const MAX_PET_JS_BYTES = 36 * 1024;
+const MAX_CARD_JS_BYTES = 22 * 1024; // Lightweight zero-React companion task card (demo snapshot lazy-loaded).
 
 describe("pet entry bundle budget and dependency isolation", () => {
   it("contains zero imports of React, ECharts or Radix anywhere under src/pet/", () => {
@@ -77,6 +80,55 @@ describe("pet entry bundle budget and dependency isolation", () => {
         expect(code).not.toMatch(/echarts|react-dom|react\.production/i);
       }
       expect(diskBytes).toBeLessThan(MAX_PET_JS_BYTES);
+    }
+  });
+
+  it("builds pet-card.html cleanly without React, ECharts or Radix within budget", async () => {
+    const result = await build({
+      configFile: false,
+      root: APP_DIR,
+      logLevel: "silent",
+      build: {
+        write: false,
+        target: "safari15",
+        sourcemap: false,
+        rollupOptions: {
+          input: { petCard: PET_CARD_HTML },
+        },
+      },
+    });
+
+    const outputs = Array.isArray(result) ? result.flatMap((r) => r.output) : "output" in result ? result.output : [];
+    const htmlAsset = outputs.find((item) => item.type === "asset" && item.fileName === "pet-card.html");
+    expect(htmlAsset).toBeDefined();
+    const html = htmlAsset && htmlAsset.type === "asset" ? String(htmlAsset.source) : "";
+
+    const initialJsRefs = [...html.matchAll(/(?:src|href)="\/(assets\/[^"]+\.js)"/g)].map((m) => m[1]!);
+    expect(initialJsRefs.length).toBeGreaterThan(0);
+
+    let initialBytes = 0;
+    for (const ref of initialJsRefs) {
+      const chunk = outputs.find((item) => item.type === "chunk" && item.fileName === ref);
+      expect(chunk, `missing built chunk ${ref}`).toBeDefined();
+      if (chunk && chunk.type === "chunk") {
+        initialBytes += Buffer.byteLength(chunk.code, "utf8");
+        expect(chunk.code).not.toMatch(/echarts|react-dom|react\.production/i);
+      }
+    }
+    expect(initialBytes).toBeLessThan(MAX_CARD_JS_BYTES);
+
+    const distCardHtml = join(APP_DIR, "dist/pet-card.html");
+    if (existsSync(distCardHtml)) {
+      const diskHtml = readFileSync(distCardHtml, "utf8");
+      const diskRefs = [...diskHtml.matchAll(/(?:src|href)="\/(assets\/[^"]+\.js)"/g)].map((m) => m[1]!);
+      let diskBytes = 0;
+      for (const ref of diskRefs) {
+        const full = join(APP_DIR, "dist", ref);
+        diskBytes += statSync(full).size;
+        const code = readFileSync(full, "utf8");
+        expect(code).not.toMatch(/echarts|react-dom|react\.production/i);
+      }
+      expect(diskBytes).toBeLessThan(MAX_CARD_JS_BYTES);
     }
   });
 });

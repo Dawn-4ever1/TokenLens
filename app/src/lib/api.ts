@@ -1,7 +1,8 @@
 import { apiText } from "../i18n/zh-CN/api";
 import type {
-  AppStatus, FormFactor, Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, PairCode, PetGrowthInfo, PetSettings, PetSettingsPatch,
-  PetSnapshot, Quotas, SpaceCode, UpdateStatus,
+  AppStatus, FormFactor, HookClient, Leaderboard, LeaderboardPeriod, LeaderboardProfile, LeaderboardSource, PairCode,
+  PetGrowthInfo, PetLiveStatus, PetNotificationStatus, PetNotificationTestResult, PetSettings, PetSettingsPatch,
+  PetSnapshot, PetTaskDecision, Quotas, SpaceCode, UpdateStatus,
 } from "./types";
 import { ApiError, type ApiErrorKind } from "./types";
 import type { Query } from "./range";
@@ -13,6 +14,7 @@ const KINDS: ApiErrorKind[] = [
   "not_paired", "unauthorized", "network", "bad_request", "not_found",
   "forbidden", "rate_limited", "server", "keychain", "unavailable",
   "bad_code", "bad_email", "not_signed_in", "account_mismatch",
+  "InvalidConfig", "hook_io", "hook_not_installed", "hook_config_changed",
 ];
 
 function toApiError(error: unknown): ApiError {
@@ -151,6 +153,18 @@ export const app = {
   subscriptionQuotas: () => call<Quotas>("subscription_quotas"),
   petSnapshot: () => call<PetSnapshot>("pet_snapshot"),
   petSettings: () => call<PetSettings>("pet_settings"),
+  petLiveStatus: () => call<PetLiveStatus>("pet_live_status"),
+  petHookInstall: (client: HookClient) => call<PetSettings>("pet_hook_install", { client }),
+  petHookUninstall: (client: HookClient) => call<PetSettings>("pet_hook_uninstall", { client }),
+  petHookRepair: (client: HookClient) => call<PetSettings>("pet_hook_repair", { client }),
+  petTaskDecide: (taskId: string, requestId: string, decision: PetTaskDecision) =>
+    call<boolean>("pet_task_decide", { taskId, requestId, decision }),
+  petTaskFocus: (taskId: string) => call<boolean>("pet_task_focus", { taskId }),
+  petTaskDismiss: (taskId: string) => call<boolean>("pet_task_dismiss", { taskId }),
+  petSoundTest: (kind: "urgent" | "done") => call<boolean>("pet_sound_test", { kind }),
+  petNotificationStatus: () => call<PetNotificationStatus>("pet_notification_status"),
+  petNotificationTest: () => call<PetNotificationTestResult>("pet_notification_test"),
+  petOpenNotificationSettings: () => call<boolean>("pet_open_notification_settings"),
   setPetSettings: (patch: PetSettingsPatch) => call<PetSettings>("set_pet_settings", { settings: patch }),
   petGrowth: () => call<PetGrowthInfo>("pet_growth"),
   resetPetGrowth: () => call<PetGrowthInfo>("reset_pet_growth"),
@@ -187,6 +201,14 @@ export function errorMessage(error: unknown): string {
       return apiText().badEmail;
     case "not_signed_in":
       return apiText().notSignedIn;
+    case "InvalidConfig":
+      return apiText().invalidConfig;
+    case "hook_io":
+      return apiText().hookIo;
+    case "hook_not_installed":
+      return apiText().hookNotInstalled;
+    case "hook_config_changed":
+      return apiText().hookConfigChanged;
     default:
       return apiText().server;
   }

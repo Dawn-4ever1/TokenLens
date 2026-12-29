@@ -6,7 +6,7 @@ use collector_core::turns::{Client, TurnFinished};
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
-const MERGE: Duration = Duration::from_secs(10);
+pub(super) const MERGE: Duration = Duration::from_secs(10);
 pub(super) const SHOW: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -29,8 +29,8 @@ pub(super) struct Notices {
 }
 struct Batch {
     due: Instant,
-    claude: usize,
-    codex: usize,
+    counts: std::collections::BTreeMap<String, usize>,
+    live: bool,
     project: Option<String>,
 }
 
@@ -53,16 +53,18 @@ fn shorten(name: &str) -> String {
 
 impl Batch {
     fn text(&self) -> String {
-        if self.claude > 0 && self.codex > 0 {
+        if self.counts.len() == 2
+            && self.counts.contains_key("Claude Code")
+            && self.counts.contains_key("Codex")
+        {
             return crate::i18n::current().all_done().into();
         }
-        // Same display labels as the dashboard's clientLabel.
-        let label = if self.claude > 0 {
-            "Claude Code"
+        let label = if self.counts.len() == 1 {
+            self.counts.keys().next().map_or("AI", String::as_str)
         } else {
-            "Codex"
+            "AI"
         };
-        let count = self.claude + self.codex;
+        let count: usize = self.counts.values().sum();
         if count > 1 {
             return crate::i18n::current().tasks_done(label, count);
         }
@@ -77,15 +79,45 @@ impl Notices {
     pub fn push(&mut self, now: Instant, turn: TurnFinished) {
         let batch = self.pending.get_or_insert(Batch {
             due: now + MERGE,
-            claude: 0,
-            codex: 0,
+            counts: Default::default(),
+            live: false,
             project: turn.project,
         });
-        match turn.client {
-            Client::Claude => batch.claude += 1,
-            Client::Codex => batch.codex += 1,
+        let label = match turn.client {
+            Client::Claude => "Claude Code",
+            Client::Codex => "Codex",
+        };
+        *batch.counts.entry(label.to_owned()).or_default() += 1;
+    }
+
+    /// Already coalesced by TaskHub. Don't add another 10 second delay.
+    pub fn show_live(
+        &mut self,
+        now: Instant,
+        utc: DateTime<Utc>,
+        event: super::tasks::LiveAlertEvent,
+    ) {
+        let mut batch = Batch {
+            due: now,
+            counts: Default::default(),
+            live: true,
+            project: event.items.first().and_then(|item| item.project.clone()),
+        };
+        for item in event.items {
+            *batch
+                .counts
+                .entry(item.tool.display_name().to_owned())
+                .or_default() += 1;
+        }
+        self.visible = Some((now + SHOW, utc, batch));
+    }
+
+    pub fn clear_live(&mut self) {
+        if self.visible.as_ref().is_some_and(|(_, _, b)| b.live) {
+            self.visible = None;
         }
     }
+
     pub fn advance(&mut self, now: Instant, utc: DateTime<Utc>) -> Option<Instant> {
         if self
             .visible

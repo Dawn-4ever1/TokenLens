@@ -2,15 +2,15 @@
 
 ## 本版变化
 
-- 额度页新增 Devin（原 Windsurf）和 JetBrains AI
-- 只读它们存在本机的记录，不联网，没装就不显示
-- 桌面宠物的额度提醒也包含这两个工具
+- 宠物可实时显示 T3 Code、Claude Code 等工具的任务状态
+- 等你确认、出错或完成时提醒，点一下回到原窗口
+- 可在宠物旁处理低风险审批，新功能默认关闭
 
 ## What's new
 
-- Usage limits now include Devin (formerly Windsurf) and JetBrains AI
-- Read from local records only, and hidden if you don't use them
-- Desktop pet limit alerts now cover both tools
+- See live task status from T3 Code, Claude Code and more on your pet
+- Get a nudge when a task needs you, fails or finishes, then click to jump back
+- Handle low-risk approvals beside your pet; new features are off by default
 
 ## 下载
 
@@ -23,9 +23,9 @@
 
 ## 自建服务器升级
 
-本版服务端只更新官网说明页面和隐私政策，接口和数据库不变，v0.5.57 服务端（数据库 v18）可继续使用。从 v0.5.56 或更早版本升级的自建服务器，仍需先按 v0.5.57 说明升级服务端。
+本版服务端只更新隐私政策，v0.5.57 服务端可继续使用。从 v0.5.56 或更早版本升级的自建服务器，仍需先按 v0.5.57 说明升级服务端。
 
-On the server side, this release only updates the public website pages and the privacy policy. The API and database are unchanged, so you can keep using the v0.5.57 server (database v18). If you self-host v0.5.56 or earlier, upgrade the server first by following the v0.5.57 instructions.
+On the server side, this release only updates the privacy policy, so you can keep using the v0.5.57 server. If you self-host v0.5.56 or earlier, upgrade the server first by following the v0.5.57 instructions.
 
 ## 第一次打开
 

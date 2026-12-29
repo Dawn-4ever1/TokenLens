@@ -1,5 +1,5 @@
 import { previewSnapshotText } from "../i18n/zh-CN/previewSnapshot";
-import type { PetActivity, PetLevel, PetOneShot, PetSize, PetSnapshot, PetState } from "../lib/types";
+import type { PetActivity, PetLevel, PetLivePose, PetOneShot, PetPublicLiveTask, PetSize, PetSnapshot, PetState } from "../lib/types";
 
 function stages(): [string, number, number | null][] {
   return [
@@ -39,6 +39,68 @@ export function snapshotFromQuery(search: string): PetSnapshot {
   const qRaw = p.get("quotaUsed");
   const qUsed = qRaw === "none" ? null : qRaw !== null && Number.isFinite(+qRaw) ? +qRaw : state === "exhausted" ? 100 : flag(p, "quotaWarn", false) ? 86 : 34;
 
+  const boundedCount = (raw: string | null, fallback: number): number => {
+    if (raw === null) return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(8, Math.floor(n));
+  };
+  const rawLivePose = p.get("livePose");
+  const livePose: PetLivePose | null = rawLivePose === "waiting" || rawLivePose === "error" ? rawLivePose : null;
+  const liveWaiting = boundedCount(p.get("liveWaiting"), livePose === "waiting" ? 1 : 0);
+  const liveError = boundedCount(p.get("liveError"), livePose === "error" ? 1 : 0);
+  const liveRunning = boundedCount(p.get("liveRunning"), 0);
+  const liveTasks: PetPublicLiveTask[] = [];
+  for (let i = 0; i < liveWaiting && liveTasks.length < 8; i += 1) {
+    liveTasks.push({
+      id: `w_${i + 1}`,
+      channel: "hook",
+      tool: "claude",
+      toolLabel: "Claude Code",
+      title: `Task ${i + 1}`,
+      project: "TokenLens-dev",
+      subagents: 0,
+      phase: "waitingApproval",
+      elapsedSecs: 12 + i,
+      approval: null,
+    });
+  }
+  for (let i = 0; i < liveError && liveTasks.length < 8; i += 1) {
+    liveTasks.push({
+      id: `e_${i + 1}`,
+      channel: "t3",
+      tool: "qoder",
+      toolLabel: "Qoder",
+      title: `Error ${i + 1}`,
+      project: "TokenLens-dev",
+      subagents: 0,
+      phase: "error",
+      elapsedSecs: 9 + i,
+      approval: null,
+    });
+  }
+  for (let i = 0; i < liveRunning && liveTasks.length < 8; i += 1) {
+    liveTasks.push({
+      id: `r_${i + 1}`,
+      channel: "t3",
+      tool: "antigravity",
+      toolLabel: "Antigravity",
+      title: `Run ${i + 1}`,
+      project: "TokenLens-dev",
+      subagents: i === 0 && flag(p, "liveSubagents", false) ? 2 : 0,
+      phase: "running",
+      elapsedSecs: 30 + i,
+      approval: null,
+    });
+  }
+  const hasLive = liveTasks.length > 0 || livePose !== null;
+  const actualCounts = {
+    waiting: liveTasks.filter((t) => t.phase === "waitingApproval" || t.phase === "waitingInput").length,
+    error: liveTasks.filter((t) => t.phase === "error").length,
+    running: liveTasks.filter((t) => t.phase === "running").length,
+    total: liveTasks.length,
+  };
+
   return {
     character: p.get("character") || "clawd",
     size,
@@ -47,6 +109,11 @@ export function snapshotFromQuery(search: string): PetSnapshot {
     bubbles: flag(p, "bubbles", true),
     hoverCard: flag(p, "hoverCard", true),
     state,
+    ...(hasLive ? {
+      livePose,
+      liveTasks,
+      liveCounts: actualCounts,
+    } : {}),
     activity: (["work","focus","stretch","look","sit","drink","eat","play","lie","sleep","yawn"].includes(p.get("activity") ?? "") ? p.get("activity") : null) as PetActivity | null,
     oneShot,
     badges: {

@@ -1,8 +1,8 @@
 import { formatText } from "../i18n/zh-CN/format";
 import { useNotice } from "../i18n/react";
 import { petText } from "../i18n/zh-CN/pet";
-import { Check, RotateCcw, Sparkles, Trash2 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, ExternalLink, RefreshCw, RotateCcw, Sparkles, Trash2, Volume2 } from "lucide-react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge, Button, Card, Dialog, Segmented, Skeleton, Switch, cn } from "@/components/ui";
 import { app, errorMessage, isTauri } from "@/lib/api";
 import { usePetSettings } from "@/lib/petSettings";
@@ -12,13 +12,23 @@ import { deleteImportedPet, importedPetCatalog, importedPetSprite, petImportErro
 import { importedCharacter, type ImportedPack } from "@/pet/imported";
 import { PetImportDialog } from "./PetImportDialog";
 import type {
+  HookClient,
+  HookClientStatus,
   PetActivity,
   PetGrowthInfo,
   PetLevel,
+  PetLiveCounts,
+  PetLivePose,
+  PetLiveStatus,
+  PetNotificationStatus,
+  PetPublicLiveTask,
+  PetSettings,
   PetSettingsPatch,
   PetSize,
   PetSnapshot,
   PetState,
+  PetTaskDecision,
+  SystemNotificationMode,
 } from "@/lib/types";
 import {
   ATLAS_ROW,
@@ -48,8 +58,10 @@ type PreviewOption = {
   label: string;
   hint: string;
   state?: PetState;
+  livePose?: PetLivePose;
   activity?: PetActivity;
   notice?: true;
+  sampleBubble?: () => string;
 };
 
 const SITTING: PreviewOption = {
@@ -76,6 +88,8 @@ const PREVIEW_GROUPS: { label: string; options: PreviewOption[] }[] = [
     { get label() { return petText().yawn; }, activity: "yawn", get hint() { return petText().yawnHint; } },
   ] },
   { get label() { return petText().alertsGroup; }, options: [
+    { get label() { return petText().waiting; }, state: "attention", livePose: "waiting", sampleBubble: () => petText().waitingExample, get hint() { return petText().waitingHint; } },
+    { get label() { return petText().liveError; }, state: "attention", livePose: "error", sampleBubble: () => petText().liveErrorExample, get hint() { return petText().liveErrorHint; } },
     { get label() { return petText().done; }, activity: "sit", notice: true, get hint() { return petText().doneHint; } },
     { get label() { return petText().celebrate; }, state: "celebrating", get hint() { return petText().celebrateHint; } },
     { get label() { return petText().exhausted; }, state: "exhausted", get hint() { return petText().exhaustedHint; } },
@@ -146,15 +160,32 @@ export function Pet() {
   const { settings, apply, reload, accept } = usePetSettings();
   const [growth, setGrowth] = useState<PetGrowthInfo | null>(null);
   const [snapshot, setSnapshot] = useState<PetSnapshot | null>(null);
+  const [liveStatus, setLiveStatus] = useState<PetLiveStatus | null>(null);
+  const [liveTrusted, setLiveTrusted] = useState(false);
+  const [hookRevision, setHookRevision] = useState(0);
+  const [notifStatus, setNotifStatus] = useState<PetNotificationStatus | null>(null);
   const [previewLevel, setPreviewLevel] = useState<PetLevel | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [actionsInFlight, setActionsInFlight] = useState(0);
+  const [hookBusy, setHookBusy] = useState<HookClient | null>(null);
+  const [taskBusy, setTaskBusy] = useState<string | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [liveNotice, setLiveNotice] = useNotice(null);
+  const [liveError, setLiveError] = useNotice(null);
   const [error, setError] = useNotice(null);
   const [positionResetNote, setPositionResetNote] = useNotice(null);
   const [confirmResetGrowth, setConfirmResetGrowth] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PetCharacter | null>(null);
-  const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useNotice(null);
-  const actionBusy = busy || deleting;
+  const liveStatusSeqRef = useRef(0);
+  const actionBusy = actionsInFlight > 0;
+  const runAction = useCallback(async (action: () => Promise<void>) => {
+    setActionsInFlight((n) => n + 1);
+    try {
+      await action();
+    } finally {
+      setActionsInFlight((n) => n - 1);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -166,6 +197,24 @@ export function Pet() {
       });
     }).catch((reason) => { if (alive) setError(() => petImportError(reason)); });
     return () => { alive = false; };
+  }, []);
+
+  const loadLiveStatus = useCallback(async () => {
+    // Hiding still supersedes in-flight replies. Defer all reads until visible.
+    const seq = ++liveStatusSeqRef.current;
+    if (document.hidden) return;
+    // A slow notification permission check must not delay revoking stale approvals.
+    void app.petNotificationStatus().then((next) => {
+      if (seq === liveStatusSeqRef.current) setNotifStatus(next);
+    }).catch(() => undefined);
+    try {
+      const next = await app.petLiveStatus();
+      if (seq !== liveStatusSeqRef.current) return;
+      setLiveStatus(next);
+      setLiveTrusted(true);
+    } catch {
+      if (seq === liveStatusSeqRef.current) setLiveTrusted(false);
+    }
   }, []);
 
   const loadGrowth = useCallback(async () => {
@@ -184,27 +233,183 @@ export function Pet() {
 
   const loadAll = useCallback(async () => {
     setError(null);
-    await Promise.all([reload().catch((reason) => setError(() => errorMessage(reason))), loadGrowth()]);
+    await Promise.all([
+      reload().catch((reason) => setError(() => errorMessage(reason))),
+      loadGrowth(),
+    ]);
   }, [reload, loadGrowth]);
 
   useEffect(() => {
     void loadGrowth();
   }, [loadGrowth]);
 
-  const applyPatch = useCallback(async (patch: PetSettingsPatch) => {
-    setBusy(true);
+  // Tray/menu changes, Hook repairs and returning to the page all require a
+  // fresh read before cached approvals can start their visible cooldown again.
+  useLayoutEffect(() => {
+    if (!settings) return;
+    const invalidate = () => {
+      setLiveTrusted(false);
+      void loadLiveStatus();
+    };
+    invalidate();
+    document.addEventListener("visibilitychange", invalidate);
+    return () => document.removeEventListener("visibilitychange", invalidate);
+  }, [
+    settings?.enabled, settings?.clickThrough, settings?.t3LiveEnabled,
+    settings?.hookClaudeEnabled, settings?.hookCodexEnabled, settings?.hookQoderEnabled,
+    settings?.inlineApprovalEnabled, hookRevision, loadLiveStatus,
+  ]);
+
+  const anyLiveEnabled = Boolean(
+    settings?.t3LiveEnabled ||
+    settings?.hookClaudeEnabled ||
+    settings?.hookCodexEnabled ||
+    settings?.hookQoderEnabled,
+  );
+
+  useEffect(() => {
+    if (!anyLiveEnabled) return;
+    const id = window.setInterval(() => void loadLiveStatus(), 5_000);
+    return () => clearInterval(id);
+  }, [anyLiveEnabled, loadLiveStatus]);
+
+  useEffect(() => {
+    if (!liveNotice) return;
+    const id = window.setTimeout(() => setLiveNotice(null), 4_000);
+    return () => clearTimeout(id);
+  }, [liveNotice]);
+
+  const applyPatch = useCallback((patch: PetSettingsPatch) => runAction(async () => {
     setError(null);
     try {
       await apply(patch);
       if (patch.resetPosition) {
         setPositionResetNote(() => petText().positionReset);
       }
+      if (patch.doneMinDurationSecs !== undefined || patch.systemNotificationMode !== undefined) {
+        void loadLiveStatus();
+      }
     } catch (reason) {
       setError(() => errorMessage(reason));
-    } finally {
-      setBusy(false);
     }
-  }, [apply]);
+  }), [apply, loadLiveStatus, runAction]);
+
+  const hookClientName = (client: HookClient): string =>
+    client === "claude"
+      ? petText().liveHookClaudeTitle
+      : client === "codex"
+        ? petText().liveHookCodexTitle
+        : petText().liveHookQoderTitle;
+
+  const handleHookAction = useCallback((client: HookClient, action: "install" | "uninstall" | "repair") => runAction(async () => {
+    const hadAnyHookBefore = Boolean(
+      settings?.hookClaudeEnabled || settings?.hookCodexEnabled || settings?.hookQoderEnabled,
+    );
+    setHookBusy(client);
+    setLiveError(null);
+    setLiveNotice(null);
+    try {
+      let next = action === "install"
+        ? await app.petHookInstall(client)
+        : action === "uninstall"
+          ? await app.petHookUninstall(client)
+          : await app.petHookRepair(client);
+      setHookRevision((n) => n + 1);
+      // Defense in depth: never carry stale inlineApprovalEnabled across 0-hook states.
+      const remainingHooks = next.hookClaudeEnabled || next.hookCodexEnabled || next.hookQoderEnabled;
+      if (
+        (action === "uninstall" && !remainingHooks && next.inlineApprovalEnabled) ||
+        (action === "install" && !hadAnyHookBefore && next.inlineApprovalEnabled)
+      ) {
+        next = await app.setPetSettings({ inlineApprovalEnabled: false });
+      }
+      accept(next);
+      setLiveStatus((prev) => prev
+        ? {
+          ...prev,
+          hooks: {
+            ...prev.hooks,
+            [client]: action === "uninstall" ? "notInstalled" : "installed",
+            inlineApprovalEnabled: next.inlineApprovalEnabled,
+          },
+        }
+        : prev);
+      const name = hookClientName(client);
+      if (action === "install") setLiveNotice(() => petText().hookInstalledNotice({ name }));
+      else if (action === "uninstall") setLiveNotice(() => petText().hookUninstalledNotice({ name }));
+      else setLiveNotice(() => petText().hookRepairedNotice({ name }));
+    } catch (reason) {
+      setLiveError(() => errorMessage(reason));
+      await loadLiveStatus();
+    } finally {
+      setHookBusy(null);
+    }
+  }), [accept, loadLiveStatus, runAction, settings]);
+
+  const handleSoundTest = useCallback(async () => {
+    setLiveError(null);
+    try {
+      const ok = await app.petSoundTest("done");
+      setLiveNotice(() => (ok ? petText().soundPlayed : petText().soundUnavailable));
+    } catch (reason) {
+      setLiveError(() => errorMessage(reason));
+    }
+  }, []);
+
+  const handleNotificationTest = useCallback(async () => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    setLiveError(null);
+    try {
+      const result = await app.petNotificationTest();
+      if (result.status === "sent") setLiveNotice(() => petText().notifySent);
+      else if (result.status === "denied") setLiveError(() => petText().notifyDeniedMsg);
+      else setLiveError(() => petText().notifyUnavailableMsg);
+      await loadLiveStatus();
+    } catch (reason) {
+      setLiveError(() => errorMessage(reason));
+    } finally {
+      setNotifBusy(false);
+    }
+  }, [loadLiveStatus, notifBusy]);
+
+  const handleOpenNotificationSettings = useCallback(async () => {
+    if (notifBusy) return;
+    setNotifBusy(true);
+    setLiveError(null);
+    try {
+      const ok = await app.petOpenNotificationSettings();
+      if (!ok) setLiveError(() => petText().notifySettingsUnavailable);
+    } catch (reason) {
+      setLiveError(() => errorMessage(reason));
+    } finally {
+      setNotifBusy(false);
+    }
+  }, [notifBusy]);
+
+  const handleLiveTaskAction = useCallback(async (
+    opKey: string,
+    fn: () => Promise<boolean>,
+  ) => {
+    if (taskBusy !== null) return;
+    setTaskBusy(opKey);
+    setLiveError(null);
+    setLiveNotice(null);
+    try {
+      const ok = await fn();
+      if (ok) {
+        setLiveNotice(() => petText().liveTaskActionSent);
+      } else {
+        setLiveError(() => petText().liveTaskActionStale);
+      }
+      await loadLiveStatus();
+    } catch (reason) {
+      setLiveError(() => errorMessage(reason));
+      await loadLiveStatus();
+    } finally {
+      setTaskBusy(null);
+    }
+  }, [loadLiveStatus, taskBusy]);
 
   useEffect(() => {
     if (!positionResetNote) return;
@@ -212,8 +417,7 @@ export function Pet() {
     return () => clearTimeout(id);
   }, [positionResetNote]);
 
-  const confirmGrowthReset = async () => {
-    setBusy(true);
+  const confirmGrowthReset = () => runAction(async () => {
     setError(null);
     try {
       const next = await app.resetPetGrowth();
@@ -221,15 +425,12 @@ export function Pet() {
       setConfirmResetGrowth(false);
     } catch (reason) {
       setError(() => errorMessage(reason));
-    } finally {
-      setBusy(false);
     }
-  };
+  });
 
-  const confirmDelete = async () => {
+  const confirmDelete = () => runAction(async () => {
     const target = pendingDelete;
-    if (!target || deleting) return;
-    setDeleting(true);
+    if (!target || actionBusy) return;
     setDeleteError(null);
     try {
       const next = await deleteImportedPet(target.id);
@@ -239,10 +440,8 @@ export function Pet() {
       setDeleteError(null);
     } catch (reason) {
       setDeleteError(() => petImportError(reason, petText().deleteFailed));
-    } finally {
-      setDeleting(false);
     }
-  };
+  });
 
   const sourceGrowth = growth ?? PLACEHOLDER_GROWTH;
   const shownGrowth = { ...sourceGrowth, stage: LEVEL_MILESTONES[sourceGrowth.level - 1]!.stage };
@@ -425,6 +624,31 @@ export function Pet() {
         </p>
       </Card>
 
+      <LiveButlerCard
+        settings={settings}
+        liveStatus={liveStatus}
+        liveTrusted={liveTrusted}
+        notifStatus={notifStatus}
+        isMac={isMac}
+        busy={actionBusy}
+        hookBusy={hookBusy}
+        taskBusy={taskBusy}
+        notifBusy={notifBusy}
+        notice={liveNotice}
+        error={liveError}
+        onPatch={(patch) => void applyPatch(patch)}
+        onRefresh={() => void loadLiveStatus()}
+        onHookAction={(client, action) => void handleHookAction(client, action)}
+        onSoundTest={() => void handleSoundTest()}
+        onNotificationTest={() => void handleNotificationTest()}
+        onOpenNotificationSettings={() => void handleOpenNotificationSettings()}
+        onTaskFocus={(taskId) => void handleLiveTaskAction(`focus:${taskId}`, () => app.petTaskFocus(taskId))}
+        onTaskDismiss={(taskId) => void handleLiveTaskAction(`dismiss:${taskId}`, () => app.petTaskDismiss(taskId))}
+        onTaskDecide={(taskId, requestId, decision) =>
+          void handleLiveTaskAction(`${taskId}:${requestId}`, () => app.petTaskDecide(taskId, requestId, decision))
+        }
+      />
+
       <Card title={petText().interaction} bodyClassName="pt-1">
         <Row title={petText().size} hint={petText().sizeHint}>
           <Segmented
@@ -531,7 +755,7 @@ export function Pet() {
       <Dialog
         open={Boolean(pendingDelete)}
         onOpenChange={(open) => {
-          if (!deleting && !open) {
+          if (!actionBusy && !open) {
             setPendingDelete(null);
             setDeleteError(null);
           }
@@ -551,24 +775,24 @@ export function Pet() {
               setPendingDelete(null);
               setDeleteError(null);
             }}
-            disabled={deleting}
+            disabled={actionBusy}
           >{petText().cancel}</Button>
-          <Button variant="danger" disabled={deleting} onClick={() => void confirmDelete()}>
-            {deleting ? petText().deleting : petText().confirmDelete}
+          <Button variant="danger" disabled={actionBusy} onClick={() => void confirmDelete()}>
+            {actionBusy ? petText().deleting : petText().confirmDelete}
           </Button>
         </div>
       </Dialog>
 
       <Dialog
         open={confirmResetGrowth}
-        onOpenChange={(open) => { if (!busy) setConfirmResetGrowth(open); }}
+        onOpenChange={(open) => { if (!actionBusy) setConfirmResetGrowth(open); }}
         title={petText().resetTitle}
       >
         <p className="text-[13px] leading-6 text-ink-2">{petText().resetHint}</p>
         <div className="mt-5 flex justify-end gap-2">
-          <Button onClick={() => setConfirmResetGrowth(false)} disabled={busy}>{petText().cancel}</Button>
-          <Button variant="danger" disabled={busy} onClick={() => void confirmGrowthReset()}>
-            {busy ? petText().resetting : petText().confirmReset}
+          <Button onClick={() => setConfirmResetGrowth(false)} disabled={actionBusy}>{petText().cancel}</Button>
+          <Button variant="danger" disabled={actionBusy} onClick={() => void confirmGrowthReset()}>
+            {actionBusy ? petText().resetting : petText().confirmReset}
           </Button>
         </div>
       </Dialog>
@@ -597,6 +821,12 @@ function PreviewStage({
   const [selection, select] = useState({ option: SITTING });
   const { option } = selection;
   const previewState = option.state ?? "idle";
+  const previewLivePose = option.livePose ?? null;
+  const previewLiveCounts: PetLiveCounts | undefined = previewLivePose === "waiting"
+    ? { waiting: 1, error: 0, running: 0, total: 1 }
+    : previewLivePose === "error"
+      ? { waiting: 0, error: 1, running: 0, total: 1 }
+      : undefined;
   const activity = option.activity;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const schedulerRef = useRef<PetScheduler | null>(null);
@@ -669,6 +899,8 @@ function PreviewStage({
         row,
         col,
         state: previewState,
+        livePose: previewLivePose,
+        liveCounts: previewLiveCounts,
         level,
         head: headRef.current, growthDecorations,
         reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -678,12 +910,13 @@ function PreviewStage({
         characterHeightRatio: 0.66,
       });
       canvas.dataset.previewProp = pose?.prop ?? "";
+      canvas.dataset.previewLivePose = previewLivePose ?? "";
       canvas.dataset.previewRow = String(row);
       canvas.dataset.previewCol = String(col);
       canvas.dataset.previewLoaded = String(imageRef.current !== null);
       canvas.dataset.previewCrowned = String(crownedRef.current);
     },
-    [character, level, growthDecorations, previewSnapshot.badges, previewState, activity],
+    [character, level, growthDecorations, previewSnapshot.badges, previewState, previewLivePose, previewLiveCounts, activity],
   );
 
   const drawRef = useRef(drawFrame);
@@ -726,10 +959,10 @@ function PreviewStage({
     syncEnv();
     document.addEventListener("visibilitychange", syncEnv);
     mq?.addEventListener("change", syncEnv);
-    const { activity, notice, state = "idle" } = selection.option;
-    prepareActivityProps(specRef.current, activity, () => scheduler.redraw());
+    const { activity, notice, state = "idle", livePose = null } = selection.option;
+    prepareActivityProps(specRef.current, livePose ? null : activity, () => scheduler.redraw());
     scheduler.setState(state, specRef.current, {
-      activity, restartActivity: true, sparkle: state === "celebrating", retriggerBurst: true,
+      activity, livePose, restartActivity: true, sparkle: state === "celebrating", retriggerBurst: true,
     });
     setBubble(null);
     setNoticeVisible(Boolean(notice));
@@ -763,10 +996,10 @@ function PreviewStage({
       // An explicit tryout can interrupt even a notice or celebration. Canvas
       // taps keep the desktop scheduler’s normal priority and rotation.
       schedulerRef.current?.setNoticeWave(0);
-      schedulerRef.current?.setState(previewState, specRef.current, { activity });
+      schedulerRef.current?.setState(previewState, specRef.current, { activity, livePose: previewLivePose });
       setNoticeVisible(false);
     }
-    if (!schedulerRef.current?.triggerTapReaction(index)) return;
+    if (!schedulerRef.current?.triggerTapReaction(index, { force: requestedIndex !== undefined })) return;
     tapIndexRef.current = nextTapIndex(index, specRef.current.tapClips?.length);
     if (!bubblesEnabled) return;
     setBubble(() => tapSentence(previewSnapshot, index));
@@ -778,7 +1011,7 @@ function PreviewStage({
   };
 
   const tapLabels = character.tapClips?.length ? character.tapClips.map(clip => clip.label) : character.id === "codex" ? codeyTapLabels() : defaultTapLabels();
-  const visibleBubble = noticeVisible ? noticeExample() : bubble;
+  const visibleBubble = noticeVisible ? noticeExample() : bubble ?? (option.sampleBubble ? option.sampleBubble() : null);
 
   return (
     <div className="flex flex-1 flex-col gap-3">
@@ -969,6 +1202,585 @@ function StatTile({ label, value }: { label: string; value: string }) {
       <div className="text-[11px] text-ink-3">{label}</div>
       <div className="num mt-0.5 text-base font-semibold text-ink">{value}</div>
     </div>
+  );
+}
+
+function formatLiveElapsed(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h${m % 60}m`;
+}
+
+function hookBadge(status: HookClientStatus): { label: string; tone: "neutral" | "good" | "warn" | "bad" | "primary" } {
+  const t = petText();
+  switch (status) {
+    case "connected":
+      return { label: t.hookStatusConnected, tone: "good" };
+    case "installed":
+      return { label: t.hookStatusInstalled, tone: "primary" };
+    case "installedPendingConfirmation":
+      return { label: t.hookStatusPending, tone: "warn" };
+    case "stalePath":
+      return { label: t.hookStatusStale, tone: "warn" };
+    case "invalidConfig":
+      return { label: t.hookStatusInvalid, tone: "bad" };
+    default:
+      return { label: t.hookStatusNotInstalled, tone: "neutral" };
+  }
+}
+
+function liveTaskPhaseInfo(phase: PetPublicLiveTask["phase"]): { label: string; tone: "neutral" | "good" | "warn" | "bad" | "primary" } {
+  const t = petText();
+  switch (phase) {
+    case "waitingApproval":
+      return { label: t.liveTaskPhaseWaitingApproval, tone: "warn" };
+    case "waitingInput":
+      return { label: t.liveTaskPhaseWaitingInput, tone: "warn" };
+    case "error":
+      return { label: t.liveTaskPhaseError, tone: "bad" };
+    case "completed":
+      return { label: t.liveTaskPhaseCompleted, tone: "good" };
+    default:
+      return { label: t.liveTaskPhaseRunning, tone: "primary" };
+  }
+}
+
+const DASHBOARD_VISIBLE_ARM_MS = 400;
+
+function ambiguousLiveApprovalIds(
+  tasks: readonly PetPublicLiveTask[],
+  rawTasks: readonly PetPublicLiveTask[],
+  counts?: PetLiveCounts,
+): Set<string> {
+  const buckets = new Map<string, string[]>();
+  const ambiguous = new Set<string>();
+  const projectedWaiting = rawTasks.filter((t) => t.phase === "waitingApproval" || t.phase === "waitingInput").length;
+  const hasHiddenWaiting = (counts?.waiting ?? 0) > projectedWaiting;
+  for (const task of tasks) {
+    if (task.phase !== "waitingApproval" || !task.approval) continue;
+    if (hasHiddenWaiting || !task.project) {
+      ambiguous.add(task.id);
+      continue;
+    }
+    const sig = `${task.tool}\0${task.project}\0${task.approval.actionLabel}`;
+    const list = buckets.get(sig) ?? [];
+    list.push(task.id);
+    buckets.set(sig, list);
+  }
+  for (const ids of buckets.values()) {
+    if (ids.length > 1) for (const id of ids) ambiguous.add(id);
+  }
+  return ambiguous;
+}
+
+function taskAllowedBySettings(task: PetPublicLiveTask, settings: PetSettings): boolean {
+  if (!settings.enabled) return false;
+  if (task.channel === "t3") return settings.t3LiveEnabled;
+  if (task.tool === "claude") return settings.hookClaudeEnabled;
+  if (task.tool === "codex") return settings.hookCodexEnabled;
+  if (task.tool === "qoder") return settings.hookQoderEnabled;
+  return false;
+}
+
+function LiveButlerCard({
+  settings,
+  liveStatus,
+  liveTrusted,
+  notifStatus,
+  isMac,
+  busy,
+  hookBusy,
+  taskBusy,
+  notifBusy,
+  notice,
+  error,
+  onPatch,
+  onRefresh,
+  onHookAction,
+  onSoundTest,
+  onNotificationTest,
+  onOpenNotificationSettings,
+  onTaskFocus,
+  onTaskDismiss,
+  onTaskDecide,
+}: {
+  settings: PetSettings;
+  liveStatus: PetLiveStatus | null;
+  liveTrusted: boolean;
+  notifStatus: PetNotificationStatus | null;
+  isMac: boolean;
+  busy: boolean;
+  hookBusy: HookClient | null;
+  taskBusy: string | null;
+  notifBusy: boolean;
+  notice: string | null;
+  error: string | null;
+  onPatch: (patch: PetSettingsPatch) => void;
+  onRefresh: () => void;
+  onHookAction: (client: HookClient, action: "install" | "uninstall" | "repair") => void;
+  onSoundTest: () => void;
+  onNotificationTest: () => void;
+  onOpenNotificationSettings: () => void;
+  onTaskFocus: (taskId: string) => void;
+  onTaskDismiss: (taskId: string) => void;
+  onTaskDecide: (taskId: string, requestId: string, decision: PetTaskDecision) => void;
+}) {
+  const t = petText();
+  const approvalSeenRef = useRef<Map<string, number>>(new Map());
+  const pressedApprovalRef = useRef<string | null>(null);
+  const [armTick, setArmTick] = useState(0);
+
+  const hooks = liveStatus?.hooks;
+  const resolveStatus = (client: HookClient): HookClientStatus => {
+    const enabled = client === "claude"
+      ? settings.hookClaudeEnabled
+      : client === "codex"
+        ? settings.hookCodexEnabled
+        : settings.hookQoderEnabled;
+    const cached = hooks?.[client];
+    // Confirmed settings take precedence over stale installed/connected status if a refresh failed after uninstall.
+    if (!enabled) {
+      return cached === "invalidConfig" || cached === "stalePath" ? cached : "notInstalled";
+    }
+    if (cached && cached !== "notInstalled") return cached;
+    return "installed";
+  };
+
+  const claudeStatus = resolveStatus("claude");
+  const codexStatus = resolveStatus("codex");
+  const qoderStatus = resolveStatus("qoder");
+  const isInstalledStatus = (s: HookClientStatus) =>
+    s === "installed" || s === "installedPendingConfirmation" || s === "connected" || s === "stalePath";
+  const hasAnyHook = Boolean(
+    (settings.hookClaudeEnabled && isInstalledStatus(claudeStatus)) ||
+    (settings.hookCodexEnabled && isInstalledStatus(codexStatus)) ||
+    (settings.hookQoderEnabled && isInstalledStatus(qoderStatus)),
+  );
+
+  const t3Info = (() => {
+    const s = liveStatus?.t3;
+    if (!s) return null;
+    if (s.kind === "notFound") return { label: t.liveT3Missing, tone: "neutral" as const };
+    if (s.running) {
+      return settings.t3LiveEnabled
+        ? { label: t.liveT3Running, tone: "good" as const }
+        : { label: t.liveT3DetectedRunning, tone: "primary" as const };
+    }
+    return { label: t.liveT3Idle, tone: "neutral" as const };
+  })();
+
+  const hookRows: {
+    client: HookClient;
+    title: string;
+    path: string;
+    status: HookClientStatus;
+    hint: string;
+    extraHint?: string;
+  }[] = [
+    {
+      client: "claude",
+      title: t.liveHookClaudeTitle,
+      path: t.liveHookClaudePath,
+      status: claudeStatus,
+      hint: t.liveHookClaudeHint,
+    },
+    {
+      client: "codex",
+      title: t.liveHookCodexTitle,
+      path: t.liveHookCodexPath,
+      status: codexStatus,
+      hint: t.liveHookCodexHint,
+      extraHint: codexStatus === "installedPendingConfirmation" ? t.liveHookCodexPendingHint : undefined,
+    },
+    {
+      client: "qoder",
+      title: t.liveHookQoderTitle,
+      path: t.liveHookQoderPath,
+      status: qoderStatus,
+      hint: t.liveHookQoderHint,
+      extraHint: (qoderStatus === "installed" || qoderStatus === "connected") ? t.liveHookQoderRestartHint : undefined,
+    },
+  ];
+
+  const rawLiveTasks = liveStatus?.liveTasks ?? [];
+  // Filter cached live tasks immediately against confirmed settings so a transient refresh
+  // failure after disabling a channel never leaves stale tasks or clickable approvals.
+  const liveTasks = useMemo(
+    () => rawLiveTasks.filter((task) => taskAllowedBySettings(task, settings)),
+    [rawLiveTasks, settings],
+  );
+  const ambiguousIds = useMemo(
+    () => ambiguousLiveApprovalIds(liveTasks, rawLiveTasks, liveStatus?.liveCounts),
+    [liveTasks, rawLiveTasks, liveStatus?.liveCounts],
+  );
+  const inlinePermitted = liveTrusted && hasAnyHook && settings.enabled && !settings.clickThrough && settings.inlineApprovalEnabled;
+  const rowActionBusy = busy || taskBusy !== null;
+  const eligibleApprovalKeysSignature = useMemo(
+    () => rowActionBusy
+      ? ""
+      : liveTasks
+        .filter((task) =>
+          task.phase === "waitingApproval" &&
+          task.approval &&
+          inlinePermitted &&
+          !task.approval.highRisk &&
+          !ambiguousIds.has(task.id) &&
+          task.approval.canInlineAllow &&
+          task.approval.armed)
+        .map((task) => `${task.id}:${task.approval!.requestId}`)
+        .join("|"),
+    [liveTasks, inlinePermitted, ambiguousIds, rowActionBusy],
+  );
+
+  // Record first-visible timestamp only when the page is visible, controls are not busy,
+  // and the Allow button is eligible to arm (not ambiguous, inline permitted, backend armed).
+  useEffect(() => {
+    if (rowActionBusy || !inlinePermitted) {
+      approvalSeenRef.current.clear();
+      pressedApprovalRef.current = null;
+      return;
+    }
+    const now = Date.now();
+    const active = new Set(eligibleApprovalKeysSignature ? eligibleApprovalKeysSignature.split("|") : []);
+    let earliest: number | null = null;
+    for (const key of active) {
+      let seen = approvalSeenRef.current.get(key);
+      if (seen === undefined) {
+        seen = now;
+        approvalSeenRef.current.set(key, seen);
+      }
+      const rem = DASHBOARD_VISIBLE_ARM_MS - (now - seen);
+      if (rem > 0 && (earliest === null || rem < earliest)) earliest = rem;
+    }
+    for (const key of [...approvalSeenRef.current.keys()]) {
+      if (!active.has(key)) approvalSeenRef.current.delete(key);
+    }
+    if (earliest === null) return;
+    const id = window.setTimeout(() => setArmTick((n) => n + 1), earliest);
+    return () => clearTimeout(id);
+  }, [eligibleApprovalKeysSignature, rowActionBusy, inlinePermitted, armTick]);
+
+  const nowMs = Date.now();
+  const notifDenied = notifStatus?.state === "denied";
+  const notifUnavailable = notifStatus !== null && (!notifStatus.bundleReady || notifStatus.state === "unavailable");
+
+  return (
+    <Card
+      data-testid="pet-live-card"
+      title={t.liveTitle}
+      subtitle={t.liveSubtitle}
+      action={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge tone="primary">{t.liveOptInBadge}</Badge>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onRefresh} aria-label={t.liveRefresh}>
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            {t.liveRefresh}
+          </Button>
+        </div>
+      }
+      bodyClassName="pt-1"
+    >
+      {error && (
+        <p role="alert" data-testid="pet-live-error" className="mb-2 mt-2 rounded-[var(--radius-control)] border border-bad/30 bg-bad/10 px-3 py-2 text-xs text-bad">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p role="status" data-testid="pet-live-notice" className="mb-2 mt-2 rounded-[var(--radius-control)] border border-good/30 bg-good/10 px-3 py-2 text-xs text-good">
+          {notice}
+        </p>
+      )}
+
+      <Row
+        title={t.liveT3Title}
+        hint={t.liveT3Hint}
+      >
+        {t3Info && (
+          <Badge data-testid="pet-live-t3-status" tone={t3Info.tone}>
+            {t3Info.label}
+          </Badge>
+        )}
+        <Switch
+          label={t.liveT3Title}
+          checked={settings.t3LiveEnabled}
+          disabled={busy}
+          onChange={(t3LiveEnabled) => onPatch({ t3LiveEnabled })}
+        />
+      </Row>
+
+      <div className="border-b border-line/60 py-3.5">
+        <div className="text-[13px] font-medium text-ink">{t.liveHooksHeading}</div>
+        <p className="mt-0.5 text-xs leading-5 text-ink-3">{t.liveHooksIntro}</p>
+        <div className="mt-3 divide-y divide-line/60 rounded-[var(--radius-control)] border border-line/80 bg-surface-2/40">
+          {hookRows.map((row) => {
+            const badge = hookBadge(row.status);
+            const rowBusy = hookBusy === row.client;
+            const installed = isInstalledStatus(row.status);
+            return (
+              <div
+                key={row.client}
+                data-testid={`pet-hook-row-${row.client}`}
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3 py-2.5"
+              >
+                <div className="min-w-0 flex-1 basis-56">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-medium text-ink">{row.title}</span>
+                    <code className="rounded-[var(--radius-small)] bg-surface px-1.5 py-0.5 text-[11px] text-ink-3">{row.path}</code>
+                    <Badge tone={badge.tone}>{badge.label}</Badge>
+                  </div>
+                  <div className="mt-1 text-xs leading-5 text-ink-3">{row.hint}</div>
+                  {row.status === "stalePath" && (
+                    <div className="mt-0.5 text-xs leading-5 text-warn">{t.liveHookStaleHint}</div>
+                  )}
+                  {row.status === "invalidConfig" && (
+                    <div className="mt-0.5 text-xs leading-5 text-bad">{t.liveHookInvalidHint}</div>
+                  )}
+                  {row.extraHint && (
+                    <div className="mt-0.5 text-xs leading-5 text-ink-2">{row.extraHint}</div>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  {row.status === "stalePath" && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => onHookAction(row.client, "repair")}
+                    >
+                      {rowBusy ? t.hookWorking : t.hookRepair}
+                    </Button>
+                  )}
+                  {installed ? (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={busy}
+                      onClick={() => onHookAction(row.client, "uninstall")}
+                    >
+                      {rowBusy ? t.hookWorking : t.hookUninstall}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => onHookAction(row.client, "install")}
+                    >
+                      {rowBusy ? t.hookWorking : t.hookEnable}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <Row
+        title={t.inlineApprovalTitle}
+        hint={
+          <>
+            <span>{t.inlineApprovalHint}</span>
+            {!hasAnyHook && <span className="mt-1 block text-ink-2">{t.inlineApprovalNeedHook}</span>}
+          </>
+        }
+      >
+        <Switch
+          label={t.inlineApprovalTitle}
+          checked={hasAnyHook && settings.inlineApprovalEnabled}
+          disabled={busy || !hasAnyHook}
+          onChange={(inlineApprovalEnabled) => onPatch({ inlineApprovalEnabled })}
+        />
+      </Row>
+
+      <Row title={t.doneThresholdTitle} hint={t.doneThresholdHint}>
+        <Segmented
+          label={t.doneThresholdTitle}
+          size="sm"
+          value={String(settings.doneMinDurationSecs) as "15" | "60" | "0"}
+          options={[
+            { key: "15", label: t.doneThreshold15 },
+            { key: "60", label: t.doneThreshold60 },
+            { key: "0", label: t.doneThreshold0 },
+          ]}
+          onChange={(v) => onPatch({ doneMinDurationSecs: Number(v) as 0 | 15 | 60 })}
+        />
+      </Row>
+
+      <Row title={t.soundTitle} hint={t.soundHint}>
+        <Button size="sm" variant="outline" disabled={busy} onClick={onSoundTest}>
+          <Volume2 className="h-3.5 w-3.5" aria-hidden />
+          {t.soundTest}
+        </Button>
+        <Switch
+          label={t.soundTitle}
+          checked={settings.soundEnabled}
+          disabled={busy}
+          onChange={(soundEnabled) => onPatch({ soundEnabled })}
+        />
+      </Row>
+
+      <Row
+        title={t.notifyBannerTitle}
+        hint={
+          <>
+            <span>{t.notifyBannerHint}</span>
+            {(notifDenied || isMac) && (
+              <span className="mt-1 block text-ink-2">{t.notifyMacAdHocHint}</span>
+            )}
+          </>
+        }
+      >
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {notifDenied && <Badge tone="bad">{t.notifyDeniedBadge}</Badge>}
+          {notifUnavailable && <Badge tone="warn">{t.notifyUnavailableBadge}</Badge>}
+          <Segmented
+            label={t.notifyBannerTitle}
+            size="sm"
+            value={settings.systemNotificationMode}
+            options={[
+              { key: "off", label: t.notifyOff },
+              { key: "whenOccluded", label: t.notifyWhenOccluded },
+              { key: "always", label: t.notifyAlways },
+            ] as { key: SystemNotificationMode; label: string }[]}
+            onChange={(systemNotificationMode) => onPatch({ systemNotificationMode })}
+          />
+          <Button size="sm" variant="outline" disabled={busy || notifBusy} onClick={onNotificationTest}>
+            {t.notifyTest}
+          </Button>
+          {(notifDenied || isMac) && (
+            <Button size="sm" variant="ghost" disabled={busy || notifBusy} onClick={onOpenNotificationSettings}>
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+              {t.notifyOpenSettings}
+            </Button>
+          )}
+        </div>
+      </Row>
+
+      {liveTasks.length > 0 && (
+        <div data-testid="pet-live-tasks" className="pt-3.5">
+          <div className="text-[13px] font-medium text-ink">{t.liveTasksHeading}</div>
+          <div className="mt-2 space-y-2">
+            {liveTasks.map((task) => {
+              const phase = liveTaskPhaseInfo(task.phase);
+              const approval = task.approval;
+              const approvalKey = approval ? `${task.id}:${approval.requestId}` : null;
+              const ambiguous = ambiguousIds.has(task.id);
+              const seenAt = approvalKey && !rowActionBusy ? approvalSeenRef.current.get(approvalKey) : undefined;
+              const locallyArmed = seenAt !== undefined && nowMs - seenAt >= DASHBOARD_VISIBLE_ARM_MS;
+              const canAllow = Boolean(
+                approval &&
+                inlinePermitted &&
+                !approval.highRisk &&
+                !ambiguous &&
+                approval.canInlineAllow,
+              );
+              const canDeny = Boolean(
+                approval &&
+                inlinePermitted &&
+                !approval.highRisk &&
+                approval.canInlineDeny,
+              );
+              const fullyArmed = Boolean(!rowActionBusy && canAllow && approval?.armed && locallyArmed);
+              return (
+                <div
+                  key={task.id}
+                  data-live-task-id={task.id}
+                  className="rounded-[var(--radius-control)] border border-line/80 bg-surface-2/50 px-3 py-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-semibold text-ink">[{task.toolLabel}]</span>
+                      {task.project && (
+                        <Badge tone="neutral" data-testid="pet-live-task-project">{task.project}</Badge>
+                      )}
+                      {task.title && task.title !== task.project && (
+                        <span className="truncate text-xs text-ink-2">{task.title}</span>
+                      )}
+                      <Badge tone={phase.tone}>{phase.label}</Badge>
+                      {task.subagents > 0 && (
+                        <Badge tone="neutral">{t.liveTaskSubagents({ count: task.subagents })}</Badge>
+                      )}
+                      <span className="num text-[11px] text-ink-3">{formatLiveElapsed(task.elapsedSecs)}</span>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {approval && approvalKey && task.phase === "waitingApproval" && (
+                        <Fragment key={approvalKey}>
+                          {canAllow && (
+                            <Button
+                              key={`allow:${approvalKey}`}
+                              size="sm"
+                              variant="primary"
+                              disabled={rowActionBusy || !fullyArmed}
+                              onPointerDown={() => { pressedApprovalRef.current = approvalKey; }}
+                              onClick={(ev) => {
+                                if (ev.detail > 0 && pressedApprovalRef.current !== approvalKey) return;
+                                pressedApprovalRef.current = null;
+                                onTaskDecide(task.id, approval.requestId, "allow");
+                              }}
+                            >
+                              {fullyArmed ? t.liveTaskAllow : t.liveTaskArming}
+                            </Button>
+                          )}
+                          {canDeny && (
+                            <Button
+                              key={`deny:${approvalKey}`}
+                              size="sm"
+                              variant="danger"
+                              disabled={rowActionBusy}
+                              onPointerDown={() => { pressedApprovalRef.current = approvalKey; }}
+                              onClick={(ev) => {
+                                if (ev.detail > 0 && pressedApprovalRef.current !== approvalKey) return;
+                                pressedApprovalRef.current = null;
+                                onTaskDecide(task.id, approval.requestId, "deny");
+                              }}
+                            >
+                              {t.liveTaskDeny}
+                            </Button>
+                          )}
+                          <Button
+                            key={`jump:${approvalKey}`}
+                            size="sm"
+                            variant="outline"
+                            disabled={rowActionBusy}
+                            onClick={() => {
+                              if (task.channel === "hook" && approval.requestId) {
+                                onTaskDecide(task.id, approval.requestId, "terminal");
+                              } else {
+                                onTaskFocus(task.id);
+                              }
+                            }}
+                          >
+                            {task.channel === "t3" ? t.liveTaskReviewT3 : t.liveTaskReviewTerminal}
+                          </Button>
+                        </Fragment>
+                      )}
+                      {(!approval || task.phase !== "waitingApproval") && (
+                        <Button size="sm" variant="outline" disabled={rowActionBusy} onClick={() => onTaskFocus(task.id)}>
+                          {t.liveTaskFocus}
+                        </Button>
+                      )}
+                      {(task.phase === "error" || task.phase === "completed") && (
+                        <Button size="sm" variant="ghost" disabled={rowActionBusy} onClick={() => onTaskDismiss(task.id)}>
+                          {t.liveTaskDismiss}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {approval && task.phase === "waitingApproval" && (
+                    <div className="mt-1.5 text-[11px] text-ink-2">
+                      {approval.highRisk ? t.liveTaskHighRisk : ambiguous ? t.liveTaskAmbiguous : approval.actionLabel}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Card>
   );
 }
 

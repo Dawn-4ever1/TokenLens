@@ -27,11 +27,12 @@ use objc2_foundation::{
 };
 use tauri::{AppHandle, Manager};
 
+use super::card::{CardState, HOVER, Pointer};
+use super::hooks::Decision;
 use super::model::{PetSnapshot, Position, Prefs, Settings, State};
 use super::render::{self, Frame, Motion, Popover, Scene, Sprite, rect};
 use super::{PetMenuItem, PetState};
 
-const HOVER: Duration = Duration::from_millis(300);
 const BLINK: Duration = Duration::from_millis(500);
 const SETTLE: Duration = Duration::from_millis(500);
 const SCREEN: u8 = 1;
@@ -41,6 +42,7 @@ const LOCK: u8 = 8;
 
 thread_local! {
     static PANEL: RefCell<Option<(Retained<PetPanel>, Retained<PetView>)>> = const { RefCell::new(None) };
+    static HUD: RefCell<Option<(Retained<PetHudPanel>, Retained<PetHudView>)>> = const { RefCell::new(None) };
 }
 
 define_class!(
@@ -57,6 +59,292 @@ define_class!(
         fn can_become_main(&self) -> bool { false }
     }
 );
+
+define_class!(
+    #[unsafe(super(NSPanel, objc2_app_kit::NSWindow, objc2_app_kit::NSResponder))]
+    #[thread_kind = MainThreadOnly]
+    struct PetHudPanel;
+
+    impl PetHudPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool { false }
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool { false }
+    }
+);
+
+struct HudIvars {
+    // Clearing the rendered frame on orderOut also invalidates queued clicks.
+    frame: RefCell<Option<(PetSnapshot, render::PetHudLayout)>>,
+    painted: std::cell::Cell<bool>,
+    pressed: std::cell::Cell<Option<render::HitRegion>>,
+}
+
+define_class!(
+    #[unsafe(super(NSView, objc2_app_kit::NSResponder))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = HudIvars]
+    struct PetHudView;
+
+    impl PetHudView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool { true }
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool { true }
+        #[unsafe(method(needsPanelToBecomeKey))]
+        fn needs_key(&self) -> bool { false }
+        #[unsafe(method(updateTrackingAreas))]
+        fn track(&self) {
+            // SAFETY: use the superclass implementation and track this view's bounds.
+            unsafe { let _: () = msg_send![super(self), updateTrackingAreas]; }
+            for old in self.trackingAreas().iter() { self.removeTrackingArea(&old); }
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(), NSRect::ZERO,
+                    NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect
+                        | NSTrackingAreaOptions::MouseEnteredAndExited,
+                    Some(self), None,
+                )
+            };
+            self.addTrackingArea(&area);
+        }
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool { true }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn appearance_changed(&self) {
+            unsafe { let _: () = msg_send![super(self), viewDidChangeEffectiveAppearance]; }
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let dark = unsafe {
+                self.effectiveAppearance().bestMatchFromAppearancesWithNames(
+                    &NSArray::from_slice(&[NSAppearanceNameDarkAqua, NSAppearanceNameAqua])
+                ).is_some_and(|name| &*name == NSAppearanceNameDarkAqua)
+            };
+            let scale = self.window().map_or(1., |w| w.backingScaleFactor());
+            let image = self.ivars().frame.borrow().as_ref().and_then(|(snapshot, layout)|
+                render::hud_bitmap(snapshot, layout, dark, layout.backing_scale(scale)));
+            self.set_image(image.as_deref());
+        }
+        #[unsafe(method(mouseEntered:))]
+        fn enter(&self, _event: &NSEvent) { hud_pointer(Pointer::CardEnter); }
+        #[unsafe(method(mouseExited:))]
+        fn leave(&self, _event: &NSEvent) { hud_pointer(Pointer::CardLeave); }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.ivars().pressed.set(None);
+            if !self.ivars().painted.get() || event.clickCount()!=1 { return; }
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            self.ivars().pressed.set(self.ivars().frame.borrow().as_ref()
+                .and_then(|(_,layout)| layout.hit(point)));
+        }
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let Some(pressed) = self.ivars().pressed.take() else { return; };
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let Some((target,snapshot))=self.ivars().frame.borrow().as_ref().and_then(|(s,layout)|
+                layout.hit(point).map(|target|(target,s.clone()))) else { return; };
+            if pressed == target { self.activate(target,&snapshot); }
+        }
+    }
+
+    unsafe impl NSObjectProtocol for PetHudView {}
+);
+
+fn hud_pointer(event: Pointer) {
+    let Some((_, pet)) = PANEL.with_borrow(Clone::clone) else {
+        return;
+    };
+    pet.ivars()
+        .state
+        .borrow_mut()
+        .card
+        .pointer(event, Instant::now());
+    pet.refresh();
+}
+
+impl PetHudView {
+    fn set_image(&self, image: Option<&objc2_core_graphics::CGImage>) {
+        use objc2::runtime::AnyObject;
+        self.ivars().painted.set(false);
+        // SAFETY: this is a layer-backed NSView on the main thread. CALayer
+        // explicitly accepts and retains CGImageRef (or nil) as its contents.
+        unsafe {
+            let layer: Option<Retained<AnyObject>> = msg_send![self, layer];
+            if let Some(layer) = layer {
+                let contents = image.map_or(std::ptr::null::<AnyObject>(), |img| {
+                    std::ptr::from_ref(img).cast()
+                });
+                let _: () = msg_send![&*layer, setContents: contents];
+                self.ivars().painted.set(image.is_some());
+            }
+        }
+    }
+
+    fn activate(&self, target: render::HitRegion, snapshot: &PetSnapshot) {
+        use render::HitRegion::*;
+        let Some((_, pet)) = PANEL.with_borrow(Clone::clone) else {
+            return;
+        };
+        if target == Close {
+            hud_pointer(Pointer::Close);
+            return;
+        }
+        let (index, decision) = match target {
+            Task(i) | Dismiss(i) => (i, None),
+            Allow(i) => (i, Some(Decision::Allow)),
+            Deny(i) => (i, Some(Decision::Deny)),
+            Terminal(i) => (i, Some(Decision::Terminal)),
+            Close => return,
+        };
+        let Some(task) = snapshot.live_tasks.get(index) else {
+            return;
+        };
+        {
+            let mut data = pet.ivars().state.borrow_mut();
+            if data.hud_busy
+                || !data.card.open
+                || data.shutting_down
+                || data.suspended != 0
+                || data.snapshot.live_tasks.get(index) != Some(task)
+                || (decision == Some(Decision::Allow)
+                    && !task.approval.as_ref().is_some_and(|a| {
+                        a.armed && data.card.allows(&task.id, &a.request_id, Instant::now())
+                    }))
+            {
+                return;
+            }
+            data.hud_busy = true;
+            data.card.reset_arm();
+        }
+        // focus_task can re-enter AppKit; release all RefCell borrows first.
+        let state = pet.ivars().app.state::<PetState>();
+        match target {
+            Task(_) => {
+                state.focus_task(&task.id);
+            }
+            Dismiss(_) => {
+                state.dismiss_task(&task.id);
+            }
+            _ => {
+                if let (Some(a), Some(d)) = (&task.approval, decision) {
+                    state.decide_task(&task.id, &a.request_id, d);
+                }
+            }
+        }
+        {
+            let mut data = pet.ivars().state.borrow_mut();
+            data.hud_busy = false;
+            data.card.reset_arm();
+            data.hud_dirty = true;
+        }
+        pet.refresh();
+    }
+}
+
+fn hide_hud() {
+    if let Some((panel, view)) = HUD.with_borrow(Clone::clone) {
+        view.ivars().pressed.set(None);
+        view.set_image(None);
+        view.ivars().frame.borrow_mut().take();
+        if panel.isVisible() {
+            panel.orderOut(None);
+        }
+    }
+}
+
+fn show_hud(snapshot: PetSnapshot, all_spaces: bool, armed: bool) {
+    let Some((pet, _)) = PANEL.with_borrow(Clone::clone) else {
+        return;
+    };
+    let mtm = pet.mtm();
+    let Some(screen) = pet
+        .screen()
+        .or_else(|| NSScreen::screens(mtm).iter().next())
+    else {
+        return;
+    };
+    let layout = render::hud_layout(&snapshot, armed);
+    let frame = render::hud_frame(pet.frame(), screen.visibleFrame(), layout.size);
+    let (panel, view) = HUD.with_borrow(Clone::clone).unwrap_or_else(|| {
+        let this = PetHudView::alloc(mtm).set_ivars(HudIvars {
+            frame: RefCell::new(None),
+            painted: std::cell::Cell::new(false),
+            pressed: std::cell::Cell::new(None),
+        });
+        // SAFETY: NSView and NSPanel superclass initializers, on the main thread.
+        let bounds = rect(0., 0., frame.size.width, frame.size.height);
+        let view: Retained<PetHudView> = unsafe { msg_send![super(this),initWithFrame: bounds] };
+        view.setWantsLayer(true);
+        view.setLayerContentsPlacement(
+            objc2_app_kit::NSViewLayerContentsPlacement::ScaleAxesIndependently,
+        );
+        let panel: Retained<PetHudPanel> = unsafe {
+            msg_send![super(PetHudPanel::alloc(mtm).set_ivars(())),initWithContentRect: frame,
+                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                backing: NSBackingStoreType::Buffered, defer: false]
+        };
+        unsafe {
+            panel.setReleasedWhenClosed(false);
+        }
+        panel.setFloatingPanel(true);
+        panel.setBecomesKeyOnlyIfNeeded(true);
+        panel.setHidesOnDeactivate(false);
+        panel.setExcludedFromWindowsMenu(true);
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setLevel(NSFloatingWindowLevel);
+        panel.setContentView(Some(&view));
+        panel.setAcceptsMouseMovedEvents(true);
+        HUD.with_borrow_mut(|slot| *slot = Some((panel.clone(), view.clone())));
+        (panel, view)
+    });
+    // A press must not carry across replacement, reorder, or rearming.
+    view.ivars().pressed.set(None);
+    view.ivars().painted.set(false);
+    let size = layout.size;
+    *view.ivars().frame.borrow_mut() = Some((snapshot, layout));
+    panel.setCollectionBehavior(collection_behavior(all_spaces));
+    if panel.frame() != frame {
+        panel.setFrame_display(frame, false);
+    }
+    // On very small work areas AppKit scales both drawing and hit coordinates.
+    view.setBoundsSize(size);
+    view.setNeedsDisplay(true);
+    if !panel.isVisible() {
+        panel.orderFrontRegardless();
+    }
+}
+
+const URGENT_WAITING: Duration = Duration::from_secs(6);
+const URGENT_ERROR: Duration = Duration::from_secs(10);
+
+type UrgentKey = (super::tasks::LivePose, Option<String>, Option<String>);
+
+fn urgent_task(snapshot: &PetSnapshot) -> Option<&super::tasks::PublicLiveTask> {
+    let pose = snapshot.live_pose?;
+    snapshot.live_tasks.iter().find(|task| match pose {
+        super::tasks::LivePose::Waiting => matches!(
+            task.phase,
+            super::tasks::TaskPhase::WaitingApproval | super::tasks::TaskPhase::WaitingInput
+        ),
+        super::tasks::LivePose::Error => task.phase == super::tasks::TaskPhase::Error,
+    })
+}
+
+fn urgent_key(snapshot: &PetSnapshot) -> Option<UrgentKey> {
+    let pose = snapshot.live_pose?;
+    let task = urgent_task(snapshot);
+    Some((
+        pose,
+        task.map(|t| t.id.clone()),
+        task.and_then(|t| t.approval.as_ref().map(|a| a.request_id.clone())),
+    ))
+}
 
 enum Bubble {
     Tap(usize),
@@ -96,6 +384,8 @@ struct ViewState {
     hover_ready: bool,
     pointer: Option<NSPoint>,
     bubble: Option<(Instant, Bubble)>,
+    urgent_key: Option<UrgentKey>,
+    urgent_bubble: Option<(Instant, super::tasks::LivePose, String)>,
     notice_since: Option<Instant>,
     tap_index: usize,
     frame: Frame,
@@ -103,6 +393,12 @@ struct ViewState {
     activity_start: Instant,
     activity_variant: usize,
     activity_pose: Option<render::ActivityPose>,
+    live_wave_at: Option<Instant>,
+    card: CardState,
+    hud_shown: bool,
+    hud_dirty: bool,
+    hud_armed: bool,
+    hud_busy: bool,
 }
 struct Drag {
     start: NSPoint,
@@ -117,10 +413,11 @@ impl ViewState {
             render::character(&snapshot.character),
             snapshot.decoration_level(),
         );
-        let motion = render::motion(snapshot.state, sprite.atlas);
-        let burst = (motion.fps > 0 && !reduced && snapshot.activity.is_none())
-            .then(|| (Instant::now(), motion));
-        Self {
+        let motion = render::motion_for_snapshot(&snapshot, sprite.atlas);
+        let now = Instant::now();
+        let burst =
+            (motion.fps > 0 && !reduced && snapshot.activity.is_none()).then_some((now, motion));
+        let mut state = Self {
             settings,
             snapshot,
             sprite,
@@ -141,14 +438,25 @@ impl ViewState {
             hover_ready: false,
             pointer: None,
             bubble: None,
+            urgent_key: None,
+            urgent_bubble: None,
             notice_since: None,
             tap_index: 0,
             frame: Frame(motion.row, 0),
             sparkle: false,
-            activity_start: Instant::now(),
+            activity_start: now,
             activity_variant: 0,
             activity_pose: None,
-        }
+            live_wave_at: None,
+            card: CardState::default(),
+            hud_shown: false,
+            hud_dirty: false,
+            hud_armed: false,
+            hud_busy: false,
+        };
+        let initial = state.snapshot.clone();
+        state.sync_urgent(&initial, now);
+        state
     }
 
     fn can_animate(&self) -> bool {
@@ -159,6 +467,50 @@ impl ViewState {
         self.pointer = None;
         self.hover_at = None;
         self.hover_ready = false;
+    }
+
+    fn sync_card(&mut self, left_down: bool) {
+        let was_open = self.card.open;
+        self.card.sync(
+            &self.snapshot.live_tasks,
+            self.snapshot.live_counts,
+            !self.settings.click_through && !self.snapshot.click_through && self.suspended == 0,
+        );
+        if left_down || self.drag.is_some() {
+            if self.pointer.is_some() {
+                self.leave_pet(Instant::now());
+            }
+            if !was_open || self.drag.as_ref().is_some_and(|d| d.running.is_some()) {
+                self.card.close();
+            }
+        } else if self.pointer.is_some() && self.settings.hover_card {
+            self.card.pointer(Pointer::PetEnter, Instant::now());
+        }
+        self.hud_dirty = true;
+    }
+
+    fn apply_placement(&mut self, placement: super::card::Placement) {
+        if self.card.set_placement(placement) {
+            self.hud_dirty = true;
+        }
+    }
+
+    fn leave_pet(&mut self, now: Instant) {
+        self.card.pointer(Pointer::PetLeave, now);
+        self.clear_hover();
+    }
+
+    fn recover_release(&mut self, now: Instant, left_down: bool) {
+        if !left_down && let Some(drag) = self.drag.take() {
+            if drag.running.is_some() {
+                self.save_at = Some(now + SETTLE);
+            }
+            self.leave_pet(now);
+        }
+    }
+
+    fn done_visible(&self) -> bool {
+        self.notice_since.is_some() && self.snapshot.live_pose.is_none()
     }
 
     fn set_notice(&mut self, snapshot: &PetSnapshot, now: Instant) {
@@ -176,8 +528,42 @@ impl ViewState {
         }
     }
 
+    fn sync_urgent(&mut self, snapshot: &PetSnapshot, now: Instant) {
+        let next = urgent_key(snapshot);
+        if let Some((pose, _, _)) = &next {
+            if next != self.urgent_key {
+                let tool = urgent_task(snapshot)
+                    .map(|task| task.tool_label.as_str())
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or("AI")
+                    .to_owned();
+                let duration = match pose {
+                    super::tasks::LivePose::Error => URGENT_ERROR,
+                    super::tasks::LivePose::Waiting => URGENT_WAITING,
+                };
+                self.urgent_bubble = Some((now + duration, *pose, tool));
+                self.bubble = None;
+                self.clear_hover();
+            }
+            self.urgent_key = next;
+        } else {
+            self.urgent_key = None;
+            self.urgent_bubble = None;
+        }
+    }
+
+    fn urgent_bubble_text(&self) -> Option<String> {
+        let (_, pose, tool) = self.urgent_bubble.as_ref()?;
+        let lang = crate::i18n::current();
+        Some(match pose {
+            super::tasks::LivePose::Waiting => lang.live_waiting(tool),
+            super::tasks::LivePose::Error => lang.live_error(tool),
+        })
+    }
+
     fn show_bubble(&mut self, now: Instant, duration: u64, text: Bubble) {
-        if self.snapshot.bubbles && self.notice_since.is_none() {
+        if self.snapshot.bubbles && self.notice_since.is_none() && self.snapshot.live_pose.is_none()
+        {
             self.bubble = Some((now + Duration::from_millis(duration), text));
             self.hover_at = None;
             self.hover_ready = false;
@@ -215,13 +601,53 @@ impl ViewState {
         };
         let active = self.can_animate();
         let atlas = self.sprite.atlas;
-        let current = render::motion(self.snapshot.state, atlas);
+        if !self.visible || self.suspended != 0 || self.settings.click_through {
+            self.card.close();
+        }
+        if self.drag.is_some() {
+            // Only while a press is pending: AppKit may lose mouseUp when
+            // the active space, another app or a context menu changes.
+            until(now + Duration::from_millis(100));
+        }
+        if !self.hud_busy
+            && let Some(at) = self.card.advance(now)
+        {
+            until(at);
+        }
+        let armed = self.card.armed(now);
+        self.hud_dirty |= armed != self.hud_armed;
+        self.hud_armed = armed;
+        if self.snapshot.live_pose == Some(super::tasks::LivePose::Waiting)
+            && !self.reduced
+            && active
+        {
+            let at = *self
+                .live_wave_at
+                .get_or_insert(now + Duration::from_secs(12));
+            if now >= at {
+                self.burst = Some((
+                    now,
+                    Motion {
+                        millis: 1200,
+                        ..atlas.wave()
+                    },
+                ));
+                self.live_wave_at = Some(now + Duration::from_secs(12));
+            }
+            if let Some(next) = self.live_wave_at {
+                until(next);
+            }
+        } else {
+            self.live_wave_at = None;
+        }
+        let current = render::motion_for_snapshot(&self.snapshot, atlas);
         self.frame = Frame(current.row, 0);
         self.activity_pose = None;
         self.sparkle = false;
         if !self.visible || self.suspended != 0 {
-            self.clear_hover();
+            self.leave_pet(now);
             self.notice_since = None;
+            self.urgent_bubble = None;
             self.bubble = None;
             self.burst = None;
             self.blink_at = None;
@@ -239,6 +665,16 @@ impl ViewState {
         }
         if let Some(at) = self.hover_at {
             until(at);
+        }
+        if self
+            .urgent_bubble
+            .as_ref()
+            .is_some_and(|(at, _, _)| now >= *at)
+        {
+            self.urgent_bubble = None;
+        }
+        if let Some((at, _, _)) = &self.urgent_bubble {
+            until(*at);
         }
         if self.bubble.as_ref().is_some_and(|(at, _)| now >= *at) {
             self.bubble = None;
@@ -301,9 +737,13 @@ impl ViewState {
             );
         } else if let Some(start) = self
             .notice_since
-            .filter(|s| active && now < *s + Duration::from_secs(3))
+            .filter(|s| self.done_visible() && active && now < *s + Duration::from_secs(3))
         {
             self.frame = row(start, atlas.wave());
+        } else if self.snapshot.live_pose.is_some() {
+            if let Some((start, m)) = self.burst.filter(|_| active) {
+                self.frame = row(start, m);
+            }
         } else if let Some((frame, deadline)) = tap_frame {
             self.frame = frame;
             until(deadline);
@@ -410,11 +850,13 @@ define_class!(
                 ).is_some_and(|name| &*name == NSAppearanceNameDarkAqua)
             };
             let mut data = self.ivars().state.borrow_mut();
+            let urgent = data.urgent_bubble_text();
             let ViewState { snapshot, sprite, reduced, frame, activity_pose, sparkle, hover_ready, bubble, notice_since, .. } = &mut *data;
             let bubble_text = bubble.as_ref().map(|(_, message)| message.text(snapshot));
-            let popover = notice_since.and(snapshot.notice.as_ref()).map(|super::notice::Notice::AgentDone{text,..}| Popover::Bubble(text))
+            let popover = urgent.as_deref().map(Popover::Bubble)
+                .or_else(|| notice_since.filter(|_|snapshot.live_pose.is_none()).and(snapshot.notice.as_ref()).map(|super::notice::Notice::AgentDone{text,..}| Popover::Bubble(text)))
                 .or_else(|| bubble_text.as_deref().map(Popover::Bubble))
-                .or_else(|| hover_ready.then_some(Popover::Hover));
+                .or_else(|| (*hover_ready && snapshot.live_tasks.is_empty()).then_some(Popover::Hover));
             render::draw(&graphics.CGContext(), self.bounds().size, sprite,
                 Scene { snapshot, reduced: *reduced, frame: *frame, activity_pose: *activity_pose, sparkle: *sparkle, popover, dark });
         }
@@ -427,7 +869,7 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn leave(&self, _event: &NSEvent) {
-            self.ivars().state.borrow_mut().clear_hover();
+            self.ivars().state.borrow_mut().leave_pet(Instant::now());
             self.refresh();
         }
 
@@ -436,7 +878,7 @@ define_class!(
             let Some(window) = self.window() else { return; };
             let p = window.convertPointToScreen(event.locationInWindow());
             let mut data = self.ivars().state.borrow_mut();
-            data.clear_hover();
+            data.leave_pet(Instant::now());
             data.drag = Some(Drag { start: p, origin: window.frame().origin, last_x: p.x, running: None });
             drop(data);
             self.refresh();
@@ -458,6 +900,7 @@ define_class!(
                     d.last_x = p.x;
                 }
                 let origin = NSPoint::new(d.origin.x+dx,d.origin.y+dy);
+                data.card.close();
                 data.save_at = None;
                 data.tap_reaction = None;
                 data.burst = None;
@@ -476,9 +919,18 @@ define_class!(
             if drag.running.is_some() {
                 data.save_at = Some(now + SETTLE);
             } else if !double_click {
+                if !data.snapshot.live_tasks.is_empty() {
+                    // Mouse-down cancelled the pending hover. Mark the pet as
+                    // occupied so a second click stays closed until a real exit.
+                    data.card.pointer(Pointer::PetEnter,now);
+                    data.card.pointer(Pointer::Pin,now);
+                    drop(data);
+                    self.refresh();
+                    return;
+                }
                 if data.snapshot.activity == Some(super::life::Activity::Sleep) {
                     super::wake_sleeping(&self.ivars().app);
-                } else {data.tap(now);}
+                } else { data.tap(now); }
             }
             let closing = data.shutting_down;
             drop(data);
@@ -521,6 +973,7 @@ define_class!(
             let now = Instant::now();
             let save = {
                 let mut data = self.ivars().state.borrow_mut();
+                if data.drag.is_some() { data.recover_release(now,NSEvent::pressedMouseButtons() & 1 != 0); }
                 if data.save_at.is_some_and(|at| now >= at)
                     && !data.drag.as_ref().is_some_and(|d| d.running.is_some())
                 {
@@ -554,6 +1007,7 @@ define_class!(
                             drag
                         };
                         if !drag { self.position(true); }
+                        self.ivars().state.borrow_mut().hud_dirty=true;
                         (0,false)
                     }
                     _ => (0,false)
@@ -667,11 +1121,44 @@ impl PetView {
     fn refresh(&self) {
         let now = Instant::now();
         let bounds = self.bounds();
+        let needs_placement = {
+            let data = self.ivars().state.borrow();
+            !data.shutting_down
+                && !data.snapshot.live_tasks.is_empty()
+                && (data.card.open || data.card.hover_pending())
+        };
+        let screen_geo = needs_placement
+            .then(|| {
+                let pet = self.window()?;
+                let screen = pet
+                    .screen()
+                    .or_else(|| NSScreen::screens(self.mtm()).iter().next())?;
+                Some((pet.frame(), screen.visibleFrame()))
+            })
+            .flatten();
         let mut data = self.ivars().state.borrow_mut();
         if data.shutting_down {
             return;
         }
+        if let Some((pet_frame, visible_frame)) = screen_geo {
+            let (_, placement) = render::hud_frame_placement(
+                pet_frame,
+                visible_frame,
+                render::hud_size(&data.snapshot),
+            );
+            data.apply_placement(placement);
+        }
         let deadline = data.advance(now, bounds);
+        let hide_card = data.hud_shown && !data.card.open;
+        let show_card = (data.card.open && (!data.hud_shown || data.hud_dirty)).then(|| {
+            (
+                data.snapshot.clone(),
+                data.settings.mac_all_spaces,
+                data.hud_armed,
+            )
+        });
+        data.hud_shown = data.card.open;
+        data.hud_dirty = false;
         if data.timer.as_ref().map(|(at, _)| *at) != deadline {
             if let Some((_, timer)) = data.timer.take() {
                 timer.invalidate();
@@ -700,6 +1187,12 @@ impl PetView {
         }
         let visible = data.visible && data.suspended == 0;
         drop(data);
+        if hide_card {
+            hide_hud();
+        }
+        if let Some((snapshot, spaces, armed)) = show_card {
+            show_hud(snapshot, spaces, armed);
+        }
         if visible {
             self.setNeedsDisplay(true);
         }
@@ -718,6 +1211,9 @@ impl PetView {
         } else {
             data.suspended &= !flag;
         }
+        if flag != 0 {
+            super::screen_suspended(&self.ivars().app, data.suspended != 0);
+        }
         data.reduced = reduced;
         if !data.can_animate() {
             data.burst = None;
@@ -728,8 +1224,9 @@ impl PetView {
         // On initial orderFront there may not yet be an occlusion notification.
         // Don't discard an initial animation merely because the window first
         // gets a screen-parameters notification before becoming visible.
-        if visible || was_visible || flag != 0 {
-            drop(data);
+        let should_refresh = visible || was_visible || flag != 0;
+        drop(data);
+        if should_refresh {
             self.refresh();
         }
     }
@@ -737,9 +1234,13 @@ impl PetView {
     fn update_pointer(&self, event: &NSEvent) {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
         let mut data = self.ivars().state.borrow_mut();
-        if data.drag.is_some() || data.settings.click_through || !data.snapshot.hover_card {
+        let held = NSEvent::pressedMouseButtons() & 1 != 0;
+        data.recover_release(Instant::now(), held);
+        if held || data.drag.is_some() || data.settings.click_through || !data.snapshot.hover_card {
+            data.leave_pet(Instant::now());
             return;
         }
+        data.card.pointer(Pointer::PetEnter, Instant::now());
         data.pointer = Some(point);
         if !data.hover_ready && data.hover_at.is_none() && data.bubble.is_none() {
             data.hover_at = Some(Instant::now() + HOVER);
@@ -812,6 +1313,16 @@ impl PetView {
     }
 }
 
+pub(super) fn is_occluded() -> bool {
+    PANEL.with_borrow(|slot| {
+        slot.as_ref().is_none_or(|(panel, _)| {
+            !panel
+                .occlusionState()
+                .contains(NSWindowOcclusionState::Visible)
+        })
+    })
+}
+
 pub(super) fn is_open() -> bool {
     PANEL.with_borrow(Option::is_some)
 }
@@ -852,18 +1363,27 @@ pub(super) fn open(app: &AppHandle, prefs: &Prefs, snapshot: PetSnapshot) -> boo
     PANEL.with_borrow_mut(|slot| *slot = Some((panel.clone(), view.clone())));
     panel.orderFrontRegardless();
     view.update_environment(0, false);
+    view.ivars()
+        .state
+        .borrow_mut()
+        .sync_card(NSEvent::pressedMouseButtons() & 1 != 0);
+    view.refresh();
     true
 }
 
-fn apply(panel: &PetPanel, settings: &Settings) {
+fn collection_behavior(all_spaces: bool) -> NSWindowCollectionBehavior {
     let mut collection = NSWindowCollectionBehavior::Transient
         | NSWindowCollectionBehavior::IgnoresCycle
         | NSWindowCollectionBehavior::FullScreenNone
         | NSWindowCollectionBehavior::FullScreenDisallowsTiling;
-    if settings.mac_all_spaces {
+    if all_spaces {
         collection |= NSWindowCollectionBehavior::CanJoinAllSpaces;
     }
-    panel.setCollectionBehavior(collection);
+    collection
+}
+
+fn apply(panel: &PetPanel, settings: &Settings) {
+    panel.setCollectionBehavior(collection_behavior(settings.mac_all_spaces));
     panel.setIgnoresMouseEvents(settings.click_through);
     panel.setAlphaValue(if settings.click_through { 0.8 } else { 1.0 });
 }
@@ -891,6 +1411,10 @@ pub(super) fn reconcile(prefs: &Prefs, reset: bool) {
                 data.save_at = None;
             }
         }
+        data.sync_card(NSEvent::pressedMouseButtons() & 1 != 0);
+        if !data.settings.hover_card {
+            data.card.close();
+        }
         resize
     };
     apply(&panel, &prefs.settings);
@@ -901,6 +1425,11 @@ pub(super) fn reconcile(prefs: &Prefs, reset: bool) {
 }
 
 pub(crate) fn close() -> bool {
+    if let Some((panel, _)) = HUD.with_borrow_mut(Option::take) {
+        panel.orderOut(None);
+        panel.close();
+        panel.setContentView(None);
+    }
     let Some((panel, view)) = PANEL.with_borrow_mut(Option::take) else {
         return false;
     };
@@ -940,7 +1469,8 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
     if !snapshot.bubbles {
         data.bubble = None;
     }
-    let changed = snapshot.state != data.snapshot.state;
+    let changed =
+        snapshot.state != data.snapshot.state || snapshot.live_pose != data.snapshot.live_pose;
     let retrigger =
         matches!(snapshot.state, State::Thinking | State::Working) || snapshot.one_shot.is_some();
     if character_changed || snapshot.activity != data.snapshot.activity {
@@ -950,7 +1480,7 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
     if snapshot.activity.is_some() {
         data.burst = None;
     } else if changed || retrigger || (character_changed && data.sprite.imported) {
-        let m = render::motion(snapshot.state, data.sprite.atlas);
+        let m = render::motion_for_snapshot(&snapshot, data.sprite.atlas);
         data.burst = (m.fps > 0 && data.can_animate()).then_some((now, m));
         if snapshot.state == State::Celebrating {
             data.tap_reaction = None;
@@ -961,11 +1491,13 @@ pub(super) fn snapshot(snapshot: PetSnapshot, imported: Option<super::import::Na
         }
     }
     data.set_notice(&snapshot, now);
+    data.sync_urgent(&snapshot, now);
     let shot = snapshot.one_shot;
     let chatter = snapshot
         .activity
         .filter(|_| snapshot.activity_line.is_some());
     data.snapshot = snapshot;
+    data.sync_card(NSEvent::pressedMouseButtons() & 1 != 0);
     if let Some(shot) = shot
         && data.visible
         && data.suspended == 0
@@ -1100,6 +1632,240 @@ mod tests {
         let mut data = ViewState::new(Settings::default(), snapshot, false);
         data.visible = true;
         data
+    }
+
+    #[test]
+    fn urgent_poses_mask_done_without_restarting_its_original_eight_seconds() {
+        use super::super::tasks::LivePose;
+        let bounds = rect(0., 0., 136., 168.);
+        let now = Instant::now();
+        let mut data = visible(State::Idle);
+        let mut snap = data.snapshot.clone();
+        snap.notice = Some(super::super::notice::Notice::AgentDone {
+            text: "Done".into(),
+            shown_at: chrono::Utc::now(),
+        });
+        data.set_notice(&snap, now);
+        let start = data.notice_since.unwrap();
+        let at = |s| start + Duration::from_secs(s);
+        data.snapshot = snap.clone();
+        for (second, pose, row) in [(1, LivePose::Waiting, 6), (5, LivePose::Error, 5)] {
+            snap.live_pose = Some(pose);
+            data.set_notice(&snap, at(second));
+            data.snapshot = snap.clone();
+            data.advance(at(second), bounds);
+            assert!(!data.done_visible());
+            assert_eq!(data.frame.0, row);
+            assert_eq!(data.notice_since, Some(start));
+            snap.live_pose = None;
+            let end = at(if second == 1 { 2 } else { 9 });
+            data.set_notice(&snap, end);
+            data.snapshot = snap.clone();
+            data.advance(end, bounds);
+            if second == 1 {
+                assert!(data.done_visible());
+                assert_eq!(data.frame.0, 3);
+                assert_eq!(data.advance(at(4), bounds), Some(at(8)));
+            } else {
+                assert!(!data.done_visible());
+                assert_eq!(data.notice_since, None);
+            }
+        }
+    }
+
+    #[test]
+    fn urgent_bubbles_match_web_durations_and_tool_copy_while_keeping_pose() {
+        use super::super::tasks::{LivePose, TaskPhase};
+        let bounds = rect(0., 0., 136., 168.);
+        let now = Instant::now();
+        let ms = |t| now + Duration::from_millis(t);
+        let mut data = visible(State::Idle);
+        data.snapshot.bubbles = false; // Urgent bubbles show even when idle chatter is off.
+
+        // 1. Waiting bubble lasts 6s with tool name; expiry preserves pose row 6 and does not replay.
+        let mut snap = data.snapshot.clone();
+        snap.live_pose = Some(LivePose::Waiting);
+        snap.live_counts.waiting = 1;
+        snap.live_counts.total = 1;
+        snap.live_tasks = vec![super::super::card::tests::approval("t1")];
+        data.sync_urgent(&snap, now);
+        data.snapshot = snap.clone();
+        data.advance(now, bounds);
+        assert_eq!(
+            data.urgent_bubble_text(),
+            Some(crate::i18n::current().live_waiting("Codex"))
+        );
+        data.advance(ms(5999), bounds);
+        assert!(data.urgent_bubble_text().is_some());
+        data.advance(ms(6000), bounds);
+        assert_eq!(data.urgent_bubble_text(), None);
+        assert_eq!(data.snapshot.live_pose, Some(LivePose::Waiting));
+        assert_eq!(data.frame.0, 6);
+        // Heartbeat with the same task + request_id must not replay the expired bubble.
+        data.sync_urgent(&snap, ms(6500));
+        assert_eq!(data.urgent_bubble_text(), None);
+
+        // 2. A new approval request replays a fresh 6s bubble.
+        snap.live_tasks[0].approval.as_mut().unwrap().request_id = "r2".into();
+        data.sync_urgent(&snap, ms(7000));
+        data.snapshot = snap.clone();
+        assert_eq!(
+            data.urgent_bubble_text(),
+            Some(crate::i18n::current().live_waiting("Codex"))
+        );
+
+        // 3. Error bubble lasts 10s with tool name and preserves pose row 5 on expiry.
+        let mut err_task = super::super::card::tests::approval("e1");
+        err_task.tool = "qoder";
+        err_task.tool_label = "Qoder".into();
+        err_task.phase = TaskPhase::Error;
+        err_task.approval = None;
+        snap.live_pose = Some(LivePose::Error);
+        snap.live_counts.waiting = 0;
+        snap.live_counts.error = 1;
+        snap.live_tasks = vec![err_task];
+        data.sync_urgent(&snap, ms(8000));
+        data.snapshot = snap.clone();
+        data.advance(ms(8000), bounds);
+        assert_eq!(
+            data.urgent_bubble_text(),
+            Some(crate::i18n::current().live_error("Qoder"))
+        );
+        data.advance(ms(17999), bounds);
+        assert!(data.urgent_bubble_text().is_some());
+        data.advance(ms(18000), bounds);
+        assert_eq!(data.urgent_bubble_text(), None);
+        assert_eq!(data.snapshot.live_pose, Some(LivePose::Error));
+        assert_eq!(data.frame.0, 5);
+        data.sync_urgent(&snap, ms(19000));
+        assert_eq!(data.urgent_bubble_text(), None);
+
+        // 4. Clearing live_pose clears urgent key so a later urgent task shows again.
+        snap.live_pose = None;
+        snap.live_counts.error = 0;
+        snap.live_counts.total = 0;
+        snap.live_tasks.clear();
+        data.sync_urgent(&snap, ms(20000));
+        data.snapshot = snap.clone();
+        assert_eq!(data.urgent_bubble_text(), None);
+        snap.live_pose = Some(LivePose::Error);
+        data.sync_urgent(&snap, ms(21000));
+        assert_eq!(
+            data.urgent_bubble_text(),
+            Some(crate::i18n::current().live_error("AI"))
+        );
+    }
+
+    #[test]
+    fn lost_release_settles_drag_and_held_entry_does_not_open_or_poison_hover() {
+        let bounds = rect(0., 0., 136., 168.);
+        let mut data = visible(State::Idle);
+        let now = Instant::now();
+        data.drag = Some(Drag {
+            start: NSPoint::ZERO,
+            origin: NSPoint::ZERO,
+            last_x: 2.,
+            running: Some((now, 1)),
+        });
+        data.recover_release(now, true);
+        data.advance(now, bounds);
+        assert_eq!(data.frame.0, 1);
+        data.recover_release(now, false);
+        assert!(data.drag.is_none());
+        assert_eq!(data.save_at, Some(now + SETTLE));
+        data.advance(now, bounds);
+        assert_eq!(data.frame.0, 0);
+        data.snapshot
+            .live_tasks
+            .push(super::super::card::tests::approval("first"));
+        data.sync_card(true);
+        data.advance(now + HOVER, bounds);
+        assert!(!data.card.open);
+        data.card.pointer(Pointer::PetEnter, now);
+        data.advance(now + HOVER, bounds);
+        assert!(data.card.open);
+    }
+
+    #[test]
+    fn visible_hud_requests_one_arming_repaint_and_waiting_waves_stop_when_reduced() {
+        let mut data = visible(State::Attention);
+        data.snapshot.live_pose = Some(super::super::tasks::LivePose::Waiting);
+        data.snapshot
+            .live_tasks
+            .push(super::super::card::tests::approval("first"));
+        data.sync_card(false);
+        let now = Instant::now();
+        let bounds = rect(0., 0., 136., 168.);
+        data.burst = None;
+        let armed = now + super::super::tasks::ARM;
+        assert_eq!(data.advance(now, bounds), Some(armed));
+        assert!(!data.hud_armed);
+        data.hud_dirty = false;
+        let wave = now + Duration::from_secs(12);
+        assert_eq!(data.advance(armed, bounds), Some(wave));
+        assert!(data.hud_armed && data.hud_dirty);
+        data.hud_dirty = false;
+        data.advance(wave, bounds);
+        assert_eq!(data.frame.0, 3);
+        assert!(!data.hud_dirty);
+        data.reduced = true;
+        assert_eq!(data.advance(wave + Duration::from_secs(12), bounds), None);
+        assert_eq!(data.frame.0, 6);
+        data.suspended = LOCK;
+        data.advance(wave + Duration::from_secs(13), bounds);
+        assert!(!data.card.open && !data.hud_armed);
+    }
+
+    #[test]
+    fn hud_placement_shift_rearms_while_animation_ticks_keep_allow_armed() {
+        let mut data = visible(State::Attention);
+        data.snapshot.live_pose = Some(super::super::tasks::LivePose::Waiting);
+        data.snapshot
+            .live_tasks
+            .push(super::super::card::tests::approval("first"));
+        data.snapshot.live_counts.total = 1;
+        data.snapshot.live_counts.waiting = 1;
+        data.sync_card(false);
+        let now = Instant::now();
+        let bounds = rect(0., 0., 136., 168.);
+        let visible_frame = rect(0., 0., 1200., 800.);
+        let (_, above) = render::hud_frame_placement(
+            rect(800., 100., 136., 168.),
+            visible_frame,
+            render::hud_size(&data.snapshot),
+        );
+        assert!(above.above);
+        data.apply_placement(above);
+        data.advance(now, bounds);
+        assert!(!data.hud_armed);
+        // Animation frames with identical placement must never reset the 400ms timer.
+        for step in [100, 200, 300, 399] {
+            data.apply_placement(above);
+            data.advance(now + Duration::from_millis(step), bounds);
+            assert!(!data.hud_armed);
+        }
+        data.apply_placement(above);
+        data.advance(now + Duration::from_millis(400), bounds);
+        assert!(data.hud_armed);
+        // Waiting wave animation tick at 12s keeps Allow armed when card did not move.
+        data.apply_placement(above);
+        data.advance(now + Duration::from_secs(12), bounds);
+        assert!(data.hud_armed);
+        // Flipping card below pet or shifting its screen rect re-arms Allow for 400ms.
+        let (_, below) = render::hud_frame_placement(
+            rect(800., 620., 136., 168.),
+            visible_frame,
+            render::hud_size(&data.snapshot),
+        );
+        assert!(!below.above);
+        data.apply_placement(below);
+        let rearm = now + Duration::from_secs(13);
+        data.advance(rearm, bounds);
+        assert!(!data.hud_armed && data.hud_dirty);
+        data.advance(rearm + Duration::from_millis(399), bounds);
+        assert!(!data.hud_armed);
+        data.advance(rearm + Duration::from_millis(400), bounds);
+        assert!(data.hud_armed);
     }
 
     #[test]

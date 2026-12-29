@@ -1,13 +1,23 @@
-//! T81: optional, read-only desktop pet. The renderer receives numbers and
-//! preferences, never dashboard responses, account details or credentials.
+//! Optional desktop pet. The renderer receives only display data, never
+//! dashboard responses, jump targets, account details or credentials.
+mod card;
 mod head;
 mod history;
+mod hooks;
+use hooks::{
+    Decision, HookClient,
+    install::{Config as HookConfig, HookClientStatus, HooksStatus, Operation},
+};
 mod import;
 mod life;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac;
 mod model;
 mod notice;
+mod notify;
+mod sound;
+mod t3;
+mod tasks;
 use collector_core::turns::{TurnGate, TurnObserver};
 #[cfg(any(not(target_os = "macos"), test))]
 mod native;
@@ -15,13 +25,13 @@ mod native;
 mod render;
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDate, Timelike, Utc};
 use model::{
     Badges, CELEBRATE_FOR, Growth, OneShot, PetSnapshot, Prefs, Quota, RECENT, SLEEP_AFTER, Scope,
-    Settings, Signals, Size, State, Today,
+    Settings, Signals, Size, State, SystemNotificationMode, Today,
 };
 use serde::Deserialize;
 #[cfg(not(target_os = "macos"))]
@@ -65,7 +75,7 @@ pub struct Character {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
     enabled: Option<bool>,
     character: Option<String>,
@@ -73,6 +83,14 @@ pub struct SettingsPatch {
     idle_life: Option<life::Temperament>,
     bubbles: Option<bool>,
     agent_done_reminder: Option<bool>,
+    t3_live_enabled: Option<bool>,
+    hook_claude_enabled: Option<bool>,
+    hook_codex_enabled: Option<bool>,
+    hook_qoder_enabled: Option<bool>,
+    inline_approval_enabled: Option<bool>,
+    done_min_duration_secs: Option<u64>,
+    sound_enabled: Option<bool>,
+    system_notification_mode: Option<SystemNotificationMode>,
     growth_decorations: Option<bool>,
     hover_card: Option<bool>,
     click_through: Option<bool>,
@@ -84,7 +102,8 @@ pub struct SettingsPatch {
 
 impl SettingsPatch {
     fn valid(&self) -> bool {
-        self.character.as_deref().is_none_or(model::slug)
+        matches!(self.done_min_duration_secs, None | Some(0 | 15 | 60))
+            && self.character.as_deref().is_none_or(model::slug)
             && self.catalog.as_ref().is_none_or(|catalog| {
                 let mut ids = std::collections::BTreeSet::new();
                 catalog.len() <= 64
@@ -99,8 +118,23 @@ impl SettingsPatch {
             })
     }
 
-    fn merge(&self, prefs: &mut Prefs) {
+    fn merge(&self, prefs: &mut Prefs) -> CmdResult<()> {
         let settings = &mut prefs.settings;
+        // Only update_hook can commit a change in installed clients. A stale
+        // settings patch must not recreate one to authorize inline decisions.
+        if self
+            .hook_claude_enabled
+            .is_some_and(|v| v != settings.hook_claude_enabled)
+            || self
+                .hook_codex_enabled
+                .is_some_and(|v| v != settings.hook_codex_enabled)
+            || self
+                .hook_qoder_enabled
+                .is_some_and(|v| v != settings.hook_qoder_enabled)
+            || (self.inline_approval_enabled == Some(true) && !settings.has_hooks())
+        {
+            return Err(CommandError::new("bad_request"));
+        }
         if let Some(v) = self.enabled {
             settings.enabled = v;
         }
@@ -112,6 +146,21 @@ impl SettingsPatch {
         }
         if let Some(v) = self.agent_done_reminder {
             settings.agent_done_reminder = v;
+        }
+        if let Some(v) = self.t3_live_enabled {
+            settings.t3_live_enabled = v;
+        }
+        if let Some(v) = self.inline_approval_enabled {
+            settings.inline_approval_enabled = v;
+        }
+        if let Some(v) = self.done_min_duration_secs {
+            settings.done_min_duration_secs = v;
+        }
+        if let Some(v) = self.sound_enabled {
+            settings.sound_enabled = v;
+        }
+        if let Some(v) = self.system_notification_mode {
+            settings.system_notification_mode = v;
         }
         if let Some(v) = self.idle_life {
             settings.idle_life = v;
@@ -135,6 +184,7 @@ impl SettingsPatch {
             prefs.positions.clear();
             prefs.last_monitor = None;
         }
+        Ok(())
     }
 }
 
@@ -163,6 +213,13 @@ struct Data {
     celebration: Option<(Instant, OneShot)>,
     pending_shot: Option<OneShot>,
     notices: notice::Notices,
+    hub: tasks::TaskHub,
+    hooks: hooks::server::Runtime,
+    screen_suspended: bool,
+    notification_epoch: u64,
+    t3_enabled: bool,
+    t3_epoch: u64,
+    t3_poll: Option<(Instant, t3::Monitor)>,
     life: life::Life,
     turn_gate: TurnGate,
     activity_pulse: bool,
@@ -206,6 +263,13 @@ impl Data {
             celebration: None,
             pending_shot: None,
             notices: Default::default(),
+            hub: Default::default(),
+            hooks: Default::default(),
+            screen_suspended: false,
+            notification_epoch: 0,
+            t3_enabled: false,
+            t3_epoch: 0,
+            t3_poll: None,
             life: Default::default(),
             turn_gate: Default::default(),
             activity_pulse: false,
@@ -220,7 +284,19 @@ impl Data {
         }
     }
 
+    fn notifications_enabled(&self) -> bool {
+        self.prefs.settings.enabled
+            && !self.suspended
+            && !self.screen_suspended
+            && self.prefs.settings.system_notification_mode != SystemNotificationMode::Off
+    }
+
     fn sync_turn_gate(&mut self) {
+        self.sync_hooks();
+        if !self.notifications_enabled() {
+            // Invalidate queued requests even across an immediate off/on.
+            self.notification_epoch = self.notification_epoch.wrapping_add(1);
+        }
         let enabled = self.open
             && !self.suspended
             && self.prefs.settings.enabled
@@ -228,7 +304,46 @@ impl Data {
         self.turn_gate.set(enabled);
         if !enabled {
             self.notices = Default::default();
+            self.hub.cancel_done();
         }
+        let live = self.open
+            && !self.suspended
+            && !self.screen_suspended
+            && self.prefs.settings.enabled
+            && self.prefs.settings.t3_live_enabled;
+        if live != self.t3_enabled {
+            self.t3_enabled = live;
+            // Fence even a quick off/on while the blocking query is in flight.
+            self.t3_epoch = self.t3_epoch.wrapping_add(1);
+            self.t3_poll = live.then(|| (Instant::now(), t3::Monitor::default()));
+            if !live {
+                self.hub.clear_t3();
+                self.notices.clear_live();
+            }
+        }
+    }
+
+    fn advance_alerts(
+        &mut self,
+        now: Instant,
+        utc: DateTime<Utc>,
+    ) -> (Option<Instant>, Vec<(tasks::TaskPhase, usize)>) {
+        let (next, events) = self.hub.advance(now);
+        let mut alerts = Vec::new();
+        for event in events {
+            if !self.screen_suspended
+                && !self.suspended
+                && (self.prefs.settings.sound_enabled
+                    || self.prefs.settings.system_notification_mode != SystemNotificationMode::Off)
+            {
+                alerts.push((event.phase, event.items.len()));
+            }
+            if event.phase == tasks::TaskPhase::Completed && self.prefs.settings.agent_done_reminder
+            {
+                self.notices.show_live(now, utc, event);
+            }
+        }
+        (next, alerts)
     }
 
     fn change_source(&mut self, scope: Scope, expired: bool) {
@@ -352,8 +467,10 @@ impl Data {
         let settings = &self.prefs.settings;
         let quota = model::highest_quota(&self.quota, utc).cloned();
         let used = quota.as_ref().map_or(0.0, |quota| quota.used_percent);
+        let (live_counts, live_tasks) = self.hub.project(now, settings.inline_approval_enabled);
+        let live_pose = live_counts.pose();
         let state = Signals {
-            attention: self.attention || self.expired,
+            attention: self.attention || self.expired || live_pose.is_some(),
             exhausted: used >= 100.0,
             paused: self.paused,
             celebrating: self.celebration.is_some_and(|(end, _)| end > now),
@@ -372,7 +489,11 @@ impl Data {
                 .as_ref()
                 .filter(|h| Some(h.day) == self.day)
                 .map(|h| h.mean),
-            inactive_for: self.inactive_for(now),
+            inactive_for: if live_counts.running > 0 {
+                Duration::ZERO
+            } else {
+                self.inactive_for(now)
+            },
         }
         .state();
         PetSnapshot {
@@ -384,6 +505,9 @@ impl Data {
             hover_card: settings.hover_card,
             growth_decorations: settings.growth_decorations,
             state,
+            live_pose,
+            live_counts,
+            live_tasks,
             activity: self
                 .life
                 .visible(state, self.notices.current(now).is_some()),
@@ -409,10 +533,11 @@ impl Data {
 }
 
 pub struct PetState {
-    data: Mutex<Data>,
+    data: Arc<Mutex<Data>>,
+    hook_writes: Mutex<()>,
     dir: PathBuf,
     imports: Mutex<import::Store>,
-    wake: Notify,
+    wake: Arc<Notify>,
     closed: Notify,
     #[cfg(not(target_os = "macos"))]
     native_wake: Notify,
@@ -427,10 +552,11 @@ impl PetState {
         let mut data = Data::new(Prefs::load(&dir));
         data.imported = imports.catalog();
         Self {
-            data: Mutex::new(data),
+            data: Arc::new(Mutex::new(data)),
+            hook_writes: Mutex::default(),
             imports: Mutex::new(imports),
             dir,
-            wake: Notify::new(),
+            wake: Arc::new(Notify::new()),
             closed: Notify::new(),
             #[cfg(not(target_os = "macos"))]
             native_wake: Notify::new(),
@@ -451,6 +577,33 @@ impl PetState {
             data.sync_turn_gate();
         }
         Ok(())
+    }
+
+    fn save_patch(&self, patch: SettingsPatch) -> CmdResult<(Settings, bool, Option<u64>)> {
+        if !patch.valid() {
+            return Err(CommandError::new("bad_request"));
+        }
+        let mut data = lock(&self.data);
+        let mut next = data.prefs.clone();
+        if let Some(id) = patch.character.as_deref()
+            && import::reserved(id)
+            && !data.imported.contains_key(id)
+        {
+            return Err(CommandError::new("pet_pack_missing"));
+        }
+        patch.merge(&mut next)?;
+        let changed = next != data.prefs;
+        let was_active = data.prefs.settings.enabled
+            && data.prefs.settings.system_notification_mode != SystemNotificationMode::Off;
+        self.save(&mut data, next)?;
+        if let Some(catalog) = patch.catalog {
+            data.catalog = catalog;
+        }
+        let now_active = data.prefs.settings.enabled
+            && data.prefs.settings.system_notification_mode != SystemNotificationMode::Off;
+        let request = (!was_active && now_active && data.notifications_enabled())
+            .then_some(data.notification_epoch);
+        Ok((data.prefs.settings.clone(), changed, request))
     }
 
     fn commit_import(&self, key: &str, archive: &str) -> CmdResult<Settings> {
@@ -546,6 +699,49 @@ impl PetState {
     }
 }
 
+// The AppKit window is thread-local, so querying it on the reporter would
+// incorrectly classify every alert as occluded. Never enter OS code under
+// the pet mutex. Recheck lifetime, screen and preferences after queueing.
+fn deliver_alerts(app: &AppHandle, lifetime: u64, alerts: Vec<(tasks::TaskPhase, usize)>) {
+    if alerts.is_empty() {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<PetState>();
+        let (sound, mode) = {
+            let data = lock(&state.data);
+            if !data.open
+                || data.lifetime != lifetime
+                || data.screen_suspended
+                || data.suspended
+                || !data.prefs.settings.enabled
+            {
+                return;
+            }
+            (
+                data.prefs.settings.sound_enabled,
+                data.prefs.settings.system_notification_mode,
+            )
+        };
+        if notify::system_suspended() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let covered = mac::is_occluded();
+        #[cfg(not(target_os = "macos"))]
+        let covered = native::occluded(&handle);
+        for (phase, count) in alerts {
+            if sound {
+                sound::handle_event(phase);
+            }
+            if notify::enabled(mode, covered) {
+                notify::enqueue(&handle, lifetime, phase, count);
+            }
+        }
+    });
+}
+
 fn scope<R: tauri::Runtime>(app: &AppHandle<R>) -> Scope {
     if app
         .state::<AppState>()
@@ -568,8 +764,13 @@ pub(crate) fn turn_observer<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Tur
         finished: std::sync::Arc::new(move |epoch, turn| {
             let state = app.state::<PetState>();
             let mut data = lock(&state.data);
-            if data.turn_gate.epoch() == Some(epoch) {
-                data.notices.push(Instant::now(), turn);
+            let now = Instant::now();
+            if data.turn_gate.epoch() == Some(epoch)
+                && !data
+                    .hub
+                    .should_suppress_t87(turn.client, turn.project.as_deref(), now)
+            {
+                data.notices.push(now, turn);
                 state.wake.notify_one();
             }
         }),
@@ -769,8 +970,50 @@ fn snapshot_changed(lifetime: u64, prior: Option<&(u64, PetSnapshot)>, next: &Pe
     prior.is_none_or(|(prior_lifetime, snapshot)| {
         let mut comparable = next.clone();
         comparable.generated_at = snapshot.generated_at;
+        // Clock ticks alone must not restart the renderer's animation burst.
+        // Keep task identity, ordering and all other fields in the comparison.
+        for (task, previous) in comparable.live_tasks.iter_mut().zip(&snapshot.live_tasks) {
+            task.elapsed_secs = previous.elapsed_secs;
+        }
         comparable != *snapshot || *prior_lifetime != lifetime
     })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn screen_suspended(app: &AppHandle, suspended: bool) {
+    let state = app.state::<PetState>();
+    let mut data = lock(&state.data);
+    if data.screen_suspended != suspended {
+        data.screen_suspended = suspended;
+        data.sync_turn_gate();
+        state.wake.notify_one();
+    }
+}
+
+// All I/O is off the UI thread and outside the pet mutex. Only the current
+// generation may publish a frame or schedule another poll.
+fn poll_t3(app: &AppHandle, epoch: u64, mut monitor: t3::Monitor) {
+    let state = app.state::<PetState>();
+    if lock(&state.data).t3_epoch != epoch {
+        return;
+    }
+    let now = Instant::now();
+    let frame = monitor.poll_home(
+        app.state::<AppState>().paths.home.as_deref(),
+        now,
+        Utc::now(),
+    );
+    let mut data = lock(&state.data);
+    if data.t3_epoch != epoch || !data.t3_enabled {
+        return;
+    }
+    if let Ok(Some(frame)) = frame {
+        let Data { hub, prefs, .. } = &mut *data;
+        hub.replace_t3(frame.tasks, frame.native, &prefs.settings, now);
+        data.prune_approvals();
+    }
+    data.t3_poll = Some((Instant::now() + monitor.interval(), monitor));
+    state.wake.notify_one();
 }
 
 async fn reporter(app: AppHandle) {
@@ -779,9 +1022,10 @@ async fn reporter(app: AppHandle) {
     #[cfg(target_os = "macos")]
     let mut decoded_import = None;
     loop {
+        state.ensure_hooks();
         let now = Instant::now();
         let utc = Utc::now();
-        let (next, snapshot, growth_job, quota_job) = {
+        let (next, snapshot, growth_job, quota_job, t3_job, alerts) = {
             let mut data = lock(&state.data);
             if !data.open {
                 sent = None;
@@ -789,7 +1033,7 @@ async fn reporter(app: AppHandle) {
                 {
                     decoded_import = None;
                 }
-                (None, None, None, None)
+                (None, None, None, None, None, None)
             } else {
                 let mut next: Option<Instant> = None;
                 let mut schedule = |at: Instant| {
@@ -797,6 +1041,20 @@ async fn reporter(app: AppHandle) {
                         next = Some(next.map_or(at, |old| at.min(old)));
                     }
                 };
+                let t3_job = match data.t3_poll.as_ref() {
+                    Some((at, _)) if *at <= now => {
+                        data.t3_poll.take().map(|(_, m)| (data.t3_epoch, m))
+                    }
+                    Some((at, _)) => {
+                        schedule(*at);
+                        None
+                    }
+                    None => None,
+                };
+                let (alert_at, alerts) = data.advance_alerts(now, utc);
+                if let Some(at) = alert_at {
+                    schedule(at);
+                }
                 if let Some(at) = data.notices.advance(now, utc) {
                     schedule(at);
                 }
@@ -898,12 +1156,17 @@ async fn reporter(app: AppHandle) {
                     needs_emit.then_some((data.lifetime, snapshot)),
                     growth_job,
                     quota_job,
+                    t3_job,
+                    Some((data.lifetime, alerts)),
                 )
             }
         };
+        if let Some((lifetime, alerts)) = alerts {
+            deliver_alerts(&app, lifetime, alerts);
+        }
         if let Some((lifetime, mut snapshot)) = snapshot {
             #[cfg(not(target_os = "macos"))]
-            let _ = app.emit_to(LABEL, SNAPSHOT, &snapshot);
+            native::publish_snapshot(&app, lifetime, &snapshot);
             #[cfg(target_os = "macos")]
             {
                 let appearance = (lifetime, snapshot.appearance_revision);
@@ -945,6 +1208,12 @@ async fn reporter(app: AppHandle) {
             snapshot.one_shot = None;
             snapshot.activity_line = None;
             sent = Some((lifetime, snapshot));
+        }
+        if let Some((epoch, monitor)) = t3_job {
+            let app = app.clone();
+            drop(tauri::async_runtime::spawn_blocking(move || {
+                poll_t3(&app, epoch, monitor)
+            }));
         }
         if let Some(lifetime) = growth_job {
             let app = app.clone();
@@ -1007,6 +1276,12 @@ fn reconcile(app: &AppHandle, reset_position: bool) -> tauri::Result<()> {
         } else {
             enabled && native::open(&handle, &prefs).is_ok()
         };
+        #[cfg(not(target_os = "macos"))]
+        if !enabled {
+            native::destroy_card(&handle);
+        } else {
+            native::sync_card(&handle, &prefs.settings);
+        }
         if opened {
             let lifetime = {
                 let mut data = lock(&state.data);
@@ -1043,12 +1318,21 @@ pub fn on_native_event(app: &AppHandle, event: &WindowEvent) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn card_destroyed(app: &AppHandle) {
+    if native::card_destroyed(app) {
+        let _ = reconcile(app, false);
+    }
+}
+
 pub fn on_destroyed(app: &AppHandle) {
     let state = app.state::<PetState>();
     let reopen = {
         let mut data = lock(&state.data);
         let was_open = data.open;
         data.open = false;
+        data.notification_epoch = data.notification_epoch.wrapping_add(1);
+        data.screen_suspended = false;
         data.life = Default::default();
         data.sync_turn_gate();
         data.quota.clear();
@@ -1059,7 +1343,10 @@ pub fn on_destroyed(app: &AppHandle) {
     };
     state.wake.notify_one();
     #[cfg(not(target_os = "macos"))]
-    state.native_wake.notify_waiters();
+    {
+        state.native_wake.notify_waiters();
+        native::destroy_card(app);
+    }
     state.closed.notify_one();
     if reopen {
         let _ = reconcile(app, false);
@@ -1093,39 +1380,324 @@ pub async fn suspend(app: &AppHandle) -> CmdResult<()> {
 }
 
 pub fn resume(app: &AppHandle) {
-    lock(&app.state::<PetState>().data).suspended = false;
+    let state = app.state::<PetState>();
+    {
+        let mut data = lock(&state.data);
+        data.suspended = false;
+        data.sync_turn_gate();
+    }
+    state.wake.notify_one();
     let _ = reconcile(app, false);
 }
 
 fn apply_settings(app: &AppHandle, patch: SettingsPatch) -> CmdResult<Settings> {
-    if !patch.valid() {
-        return Err(CommandError::new("bad_request"));
-    }
     let state = app.state::<PetState>();
-    let (settings, changed) = {
-        let mut data = lock(&state.data);
-        let mut next = data.prefs.clone();
-        if let Some(id) = patch.character.as_deref()
-            && import::reserved(id)
-            && !data.imported.contains_key(id)
-        {
-            return Err(CommandError::new("pet_pack_missing"));
-        }
-        patch.merge(&mut next);
-        let changed = next != data.prefs;
-        state.save(&mut data, next)?;
-        if let Some(catalog) = patch.catalog {
-            data.catalog = catalog;
-        }
-        (data.prefs.settings.clone(), changed)
-    };
-    if changed || patch.reset_position {
-        reconcile(app, patch.reset_position).map_err(|_| CommandError::new("server"))?;
+    let reset = patch.reset_position;
+    let (settings, changed, request) = state.save_patch(patch)?;
+    if changed || reset {
+        reconcile(app, reset).map_err(|_| CommandError::new("server"))?;
         let _ = app.emit_to(window::MAIN, SETTINGS, &settings);
         tray::poke(app, tray::Poke::Status);
         state.wake.notify_one();
     }
+    if let Some(epoch) = request {
+        // Queue behind reconcile when enabling the pet and banners together.
+        // Neither the UI nor this command waits for the OS permission dialog.
+        let data = Arc::clone(&state.data);
+        let _ = app.run_on_main_thread(move || {
+            drop(notify::request_access(
+                data,
+                epoch,
+                notify::status,
+                notify::enable,
+            ));
+        });
+    }
     Ok(settings)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PetLiveStatus {
+    t3: t3::T3Status,
+    hooks: HooksStatus,
+    live_counts: tasks::LiveCounts,
+    live_tasks: Vec<tasks::PublicLiveTask>,
+}
+
+pub(crate) fn run_hook(args: &[std::ffi::OsString]) -> Option<&'static str> {
+    hooks::run(args)
+}
+
+impl PetState {
+    pub(crate) fn shutdown_hooks(&self) {
+        let mut data = lock(&self.data);
+        data.suspended = true;
+        data.sync_hooks();
+    }
+
+    fn hooks_status(&self, home: Option<&std::path::Path>) -> HooksStatus {
+        let (connected, inline_approval_enabled) = {
+            let data = lock(&self.data);
+            (
+                data.hooks.connected.clone(),
+                data.prefs.settings.inline_approval_enabled,
+            )
+        };
+        let status = |client| {
+            HookConfig::resolve(client, home)
+                .and_then(|c| c.status(connected.contains(&client)))
+                .unwrap_or(HookClientStatus::InvalidConfig)
+        };
+        HooksStatus {
+            claude: status(HookClient::Claude),
+            codex: status(HookClient::Codex),
+            qoder: status(HookClient::Qoder),
+            inline_approval_enabled,
+        }
+    }
+
+    fn update_hook(
+        &self,
+        home: Option<&std::path::Path>,
+        client: HookClient,
+        op: Operation,
+    ) -> CmdResult<Settings> {
+        let _serial = lock(&self.hook_writes);
+        let config = HookConfig::resolve(client, home)?;
+        let change = config.apply(&self.dir, op)?;
+        let mut data = lock(&self.data);
+        let mut next = data.prefs.clone();
+        let enabled = op != Operation::Uninstall;
+        match client {
+            HookClient::Claude => next.settings.hook_claude_enabled = enabled,
+            HookClient::Codex => next.settings.hook_codex_enabled = enabled,
+            HookClient::Qoder => next.settings.hook_qoder_enabled = enabled,
+        }
+        // Consent cannot cross a zero-hook boundary, even on repair. Persist
+        // the two fields together or roll the client configuration back.
+        if !data.prefs.settings.has_hooks() || !next.settings.has_hooks() {
+            next.settings.inline_approval_enabled = false;
+        }
+        if let Err(err) = self.save(&mut data, next) {
+            drop(data);
+            if let Some(change) = change {
+                change.undo()?;
+            }
+            return Err(err);
+        }
+        if change.is_some() || !enabled {
+            data.hooks.connected.remove(&client);
+        }
+        Ok(data.prefs.settings.clone())
+    }
+
+    fn focus_task(&self, task_id: &str) -> bool {
+        let jump = {
+            let mut data = lock(&self.data);
+            let jump = data.hub.focus(task_id);
+            if let Some(task) = data.hub.by_id(task_id)
+                && task.channel == tasks::Channel::Hook
+                && task.approval.is_some()
+            {
+                let key = task.dedup_key.clone();
+                data.hub.remove(&key);
+                data.prune_approvals();
+            }
+            jump
+        };
+        self.wake.notify_one();
+        match jump {
+            Some(tasks::JumpTarget::T3Thread { thread_id }) => {
+                t3::focus_t3_window(Some(&thread_id))
+            }
+            Some(tasks::JumpTarget::T3App) => t3::focus_t3_window(None),
+            Some(target) => hooks::host::focus_terminal_host(&target),
+            None => false,
+        }
+    }
+
+    fn dismiss_task(&self, task_id: &str) -> bool {
+        let dismissed = lock(&self.data).hub.dismiss(task_id);
+        if dismissed {
+            self.wake.notify_one();
+        }
+        dismissed
+    }
+}
+
+#[tauri::command]
+pub async fn pet_live_status(caller: WebviewWindow) -> CmdResult<PetLiveStatus> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), |app| {
+        let paths = app.state::<AppState>();
+        let home = paths.paths.home.as_deref();
+        let t3 = t3::t3_status(t3::db_path(home).as_deref());
+        let state = app.state::<PetState>();
+        let hooks = state.hooks_status(home);
+        let data = lock(&state.data);
+        let (live_counts, live_tasks) = data
+            .hub
+            .project(Instant::now(), data.prefs.settings.inline_approval_enabled);
+        Ok(PetLiveStatus {
+            t3,
+            hooks,
+            live_counts,
+            live_tasks,
+        })
+    })
+    .await
+}
+
+async fn change_hook(caller: WebviewWindow, client: String, op: Operation) -> CmdResult<Settings> {
+    commands::require_main(&caller)?;
+    let client = HookClient::parse(&client).ok_or(CommandError::new("bad_request"))?;
+    commands::blocking(caller.app_handle().clone(), move |app| {
+        let state = app.state::<PetState>();
+        let settings =
+            state.update_hook(app.state::<AppState>().paths.home.as_deref(), client, op)?;
+        #[cfg(not(target_os = "macos"))]
+        reconcile(app, false).map_err(|_| CommandError::new("server"))?;
+        state.wake.notify_one();
+        let _ = app.emit_to(window::MAIN, SETTINGS, &settings);
+        Ok(settings)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pet_hook_install(caller: WebviewWindow, client: String) -> CmdResult<Settings> {
+    change_hook(caller, client, Operation::Install).await
+}
+
+#[tauri::command]
+pub async fn pet_hook_uninstall(caller: WebviewWindow, client: String) -> CmdResult<Settings> {
+    change_hook(caller, client, Operation::Uninstall).await
+}
+
+#[tauri::command]
+pub async fn pet_hook_repair(caller: WebviewWindow, client: String) -> CmdResult<Settings> {
+    change_hook(caller, client, Operation::Repair).await
+}
+
+#[tauri::command]
+pub async fn pet_sound_test(caller: WebviewWindow, kind: String) -> CmdResult<bool> {
+    commands::require_main(&caller)?;
+    Ok(sound::test(caller.app_handle(), &kind).await)
+}
+
+#[tauri::command]
+pub async fn pet_notification_status(
+    caller: WebviewWindow,
+) -> CmdResult<notify::NotificationStatus> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), |_| Ok(notify::status())).await
+}
+
+#[tauri::command]
+pub async fn pet_notification_test(
+    caller: WebviewWindow,
+) -> CmdResult<notify::NotificationTestResult> {
+    commands::require_main(&caller)?;
+    commands::blocking(caller.app_handle().clone(), |app| Ok(notify::test(app))).await
+}
+
+#[tauri::command]
+pub fn pet_open_notification_settings(caller: WebviewWindow) -> CmdResult<bool> {
+    commands::require_main(&caller)?;
+    Ok(notify::open_settings())
+}
+
+#[tauri::command]
+pub fn pet_card_pointer(caller: WebviewWindow, source: String, state: String) -> CmdResult<()> {
+    let _event = card::Pointer::parse(caller.label(), &source, &state)
+        .ok_or_else(|| CommandError::new("forbidden"))?;
+    #[cfg(not(target_os = "macos"))]
+    native::pointer_async(caller.app_handle(), _event);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn pet_card_focus(caller: WebviewWindow, task_id: String) -> CmdResult<bool> {
+    if caller.label() != "pet-card" {
+        return Err(CommandError::new("forbidden"));
+    }
+    let state = caller.state::<PetState>();
+    #[cfg(not(target_os = "macos"))]
+    let Some(_guard) = native::begin_card_action(&state, None) else {
+        return Ok(false);
+    };
+    Ok(state.focus_task(&task_id))
+}
+
+fn parse_decision(decision: &str) -> CmdResult<Decision> {
+    match decision {
+        "allow" | "Allow" => Ok(Decision::Allow),
+        "deny" | "Deny" => Ok(Decision::Deny),
+        "terminal" | "Terminal" => Ok(Decision::Terminal),
+        _ => Err(CommandError::new("bad_request")),
+    }
+}
+
+#[tauri::command]
+pub fn pet_card_decide(
+    caller: WebviewWindow,
+    task_id: String,
+    request_id: String,
+    decision: String,
+) -> CmdResult<bool> {
+    if caller.label() != "pet-card" {
+        return Err(CommandError::new("forbidden"));
+    }
+    let decision = parse_decision(&decision)?;
+    let state = caller.state::<PetState>();
+    #[cfg(not(target_os = "macos"))]
+    let Some(_guard) = native::begin_card_action(
+        &state,
+        (decision == Decision::Allow).then_some((&task_id, &request_id)),
+    ) else {
+        return Ok(false);
+    };
+    Ok(state.decide_task(&task_id, &request_id, decision))
+}
+
+#[tauri::command]
+pub fn pet_card_dismiss(caller: WebviewWindow, task_id: String) -> CmdResult<bool> {
+    if caller.label() != "pet-card" {
+        return Err(CommandError::new("forbidden"));
+    }
+    let state = caller.state::<PetState>();
+    #[cfg(not(target_os = "macos"))]
+    let Some(_guard) = native::begin_card_action(&state, None) else {
+        return Ok(false);
+    };
+    Ok(state.dismiss_task(&task_id))
+}
+
+#[tauri::command]
+pub fn pet_task_decide(
+    caller: WebviewWindow,
+    task_id: String,
+    request_id: String,
+    decision: String,
+) -> CmdResult<bool> {
+    commands::require_main(&caller)?;
+    let decision = parse_decision(&decision)?;
+    Ok(caller
+        .state::<PetState>()
+        .decide_task(&task_id, &request_id, decision))
+}
+
+#[tauri::command]
+pub fn pet_task_focus(caller: WebviewWindow, task_id: String) -> CmdResult<bool> {
+    commands::require_main(&caller)?;
+    Ok(caller.state::<PetState>().focus_task(&task_id))
+}
+
+#[tauri::command]
+pub fn pet_task_dismiss(caller: WebviewWindow, task_id: String) -> CmdResult<bool> {
+    commands::require_main(&caller)?;
+    Ok(caller.state::<PetState>().dismiss_task(&task_id))
 }
 
 #[tauri::command]
@@ -1280,6 +1852,14 @@ pub async fn reset_pet_growth(
     .await
 }
 
+pub(crate) fn require_pet_or_card<R: tauri::Runtime>(caller: &WebviewWindow<R>) -> CmdResult<()> {
+    if matches!(caller.label(), LABEL | "pet-card") {
+        Ok(())
+    } else {
+        Err(CommandError::new("forbidden"))
+    }
+}
+
 pub(crate) fn require_pet<R: tauri::Runtime>(caller: &WebviewWindow<R>) -> CmdResult<()> {
     if caller.label() == LABEL {
         Ok(())
@@ -1292,7 +1872,7 @@ pub(crate) fn require_pet<R: tauri::Runtime>(caller: &WebviewWindow<R>) -> CmdRe
 pub fn pet_snapshot(app: AppHandle, caller: WebviewWindow) -> CmdResult<PetSnapshot> {
     // The pet window draws it; the dashboard's pet page previews it.
     if caller.label() != window::MAIN {
-        require_pet(&caller)?;
+        require_pet_or_card(&caller)?;
     }
     Ok(lock(&app.state::<PetState>().data).snapshot(Instant::now(), Utc::now()))
 }
@@ -1327,6 +1907,8 @@ pub fn pet_wake(app: AppHandle, caller: WebviewWindow) -> CmdResult<()> {
 #[tauri::command]
 pub fn pet_start_drag(caller: WebviewWindow) -> CmdResult<()> {
     require_pet(&caller)?;
+    #[cfg(not(target_os = "macos"))]
+    native::pointer_async(caller.app_handle(), card::Pointer::Close);
     caller
         .start_dragging()
         .map_err(|_| CommandError::new("server"))
@@ -1646,6 +2228,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inline_consent_never_survives_zero_hooks_or_reinstallation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let home = dir.join("sandbox");
+        let path = dir.join("pet.json");
+        std::fs::write(
+            &path,
+            r#"{"t3LiveEnabled":true,"inlineApprovalEnabled":true}"#,
+        )
+        .unwrap();
+        let pet = PetState::load(dir);
+        let consent = || SettingsPatch {
+            inline_approval_enabled: Some(true),
+            ..Default::default()
+        };
+        let change = |client, op| {
+            let settings = pet.update_hook(Some(&home), client, op).unwrap();
+            // Read the raw commit, not Prefs::load which normalizes legacy files.
+            let disk: Prefs = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(disk.settings, settings);
+            assert_eq!(pet.prefs().settings, settings);
+            settings
+        };
+        assert!(!pet.prefs().settings.inline_approval_enabled);
+        assert!(pet.save_patch(consent()).is_err());
+        assert!(
+            pet.save_patch(SettingsPatch {
+                hook_claude_enabled: Some(true),
+                ..consent()
+            })
+            .is_err()
+        );
+        assert!(!change(HookClient::Claude, Operation::Install).inline_approval_enabled);
+        assert!(pet.save_patch(consent()).unwrap().0.inline_approval_enabled);
+        assert!(change(HookClient::Codex, Operation::Install).inline_approval_enabled);
+        assert!(change(HookClient::Claude, Operation::Uninstall).inline_approval_enabled);
+        let last = change(HookClient::Codex, Operation::Uninstall);
+        assert!(!last.has_hooks() && !last.inline_approval_enabled && last.t3_live_enabled);
+        assert!(pet.save_patch(consent()).is_err());
+        // Defense in depth for an already-loaded legacy client as well.
+        lock(&pet.data).prefs.settings.inline_approval_enabled = true;
+        assert!(!change(HookClient::Qoder, Operation::Install).inline_approval_enabled);
+    }
+
+    #[test]
     fn reminder_gate_follows_open_window_and_legacy_preferences() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1687,7 +2314,8 @@ mod tests {
             agent_done_reminder: Some(false),
             ..Default::default()
         }
-        .merge(&mut prefs);
+        .merge(&mut prefs)
+        .unwrap();
         pet.save(&mut data, prefs).unwrap();
         assert!(data.turn_gate.epoch().is_none());
         assert!(data.snapshot(show, utc).notice.is_none());

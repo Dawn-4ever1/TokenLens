@@ -1,4 +1,4 @@
-import type { PetActivity, PetBadges, PetLevel, PetState } from "../lib/types";
+import type { PetActivity, PetBadges, PetLevel, PetLiveCounts, PetLivePose, PetState } from "../lib/types";
 import { type ActivityPose, frameRect, levelBodyScale, type AtlasSpec } from "./atlas";
 import type { PetCharacter } from "./catalog";
 
@@ -12,6 +12,9 @@ export interface PetRenderParams {
   row: number;
   col: number;
   state: PetState;
+  livePose?: PetLivePose | null;
+  liveCounts?: PetLiveCounts;
+  hasSubagents?: boolean;
   level: PetLevel;
   growthDecorations?: boolean;
   head?: import("./atlas").HeadPainter;
@@ -171,7 +174,40 @@ export function drawPetFrame(params: PetRenderParams): CharacterBox {
   const markerU = gutter / 26;
   const rightY = ptOf(box, character.anchors.badgeRight).y;
   const rp = { x: width - gutter / 2, y: rightY };
-  if (pose?.prop === "sleep" || (state === "sleeping" && !params.hasActivity)) {
+  const livePose = params.livePose ?? null;
+  const liveCounts = params.liveCounts;
+  const drawPill = (cxPill: number, cyPill: number, text: string, fill: string, stroke: string, ink: string) => {
+    const h = 18 * markerU;
+    const w = Math.max(h, (text.length > 1 ? 24 : 18) * markerU);
+    const x = cxPill - w / 2;
+    const y = cyPill - h / 2;
+    const r = h / 2;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.2, 1.5 * markerU);
+    ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 ${Math.round((text.length > 1 ? 10 : 12) * markerU)}px -apple-system,sans-serif`;
+    ctx.fillStyle = ink;
+    ctx.fillText(text, cxPill, cyPill + 0.5 * markerU);
+  };
+  if (livePose === "waiting") {
+    const count = liveCounts?.waiting ?? 1;
+    drawPill(rp.x, rp.y, count > 1 ? `?${Math.min(count, 9)}` : "?", "#d97706", "#fef3c7", "#fffbeb");
+  } else if (livePose === "error") {
+    drawPill(rp.x, rp.y, "!", "#dc2626", "#fee2e2", "#fef2f2");
+  } else if (liveCounts && (liveCounts.running >= 2 || (liveCounts.running >= 1 && params.hasSubagents))) {
+    drawPill(rp.x, rp.y, `×${Math.min(liveCounts.running, 9)}`, "#1e3a5f", "#f6f1e7", "#faf7f2");
+  } else if (pose?.prop === "sleep" || (state === "sleeping" && !params.hasActivity)) {
     const drift = pose ? pose.phase % 4 : 0;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";

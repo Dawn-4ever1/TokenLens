@@ -60,6 +60,18 @@ impl Lang {
         waiting: "今天还没开工，随时待命", "No work yet today. Ready when you are",
         morning: "早安，今天开工啦", "Morning! Let's get to work",
         record: "今日总量刷新个人纪录！", "New daily record!",
+        hud_allow: "允许", "Allow",
+        hud_deny: "拒绝", "Deny",
+        hud_terminal: "回终端 ↗", "Terminal ↗",
+        hud_check: "回终端核对 ↗", "Check in terminal ↗",
+        hud_ambiguous: "无法区分审批 · 请回终端核对", "Unclear request · check in terminal",
+        hud_jump: "前往确认 ↗", "Review ↗",
+        hud_waiting: "等你确认", "Approval",
+        hud_input: "等你输入", "Input",
+        hud_error: "出错", "Error",
+        hud_running: "运行中", "Running",
+        hud_completed: "已完成", "Done",
+        hud_today: "今日", "Today",
     }
 
     labels! {
@@ -107,6 +119,11 @@ impl Lang {
         master: "资深 · 大师", "Veteran · Master",
         old_friend: "传奇 · 老友", "Legend · Old friend",
         my_space: "我的空间", "My space",
+        action_read: "读取", "Read",
+        action_edit: "修改", "Edit",
+        action_run: "运行", "Run",
+        high_risk: "高风险操作 · 需回终端核对", "High risk · Review in terminal",
+        review_t3: "在 T3 Code 中确认", "Review in T3 Code",
         all_done: "Claude Code、Codex 都做完了", "Claude Code and Codex are both done",
         pet_title: "TokenLens 宠物", "TokenLens pet",
         never: "从未", "never",
@@ -122,6 +139,84 @@ impl Lang {
     labels! {
         all_today: "TokenLens · 今日全部设备 · 包含缓存读取", "TokenLens · All devices today · Includes cache reads",
         local_today: "TokenLens · 今日本机 · 包含缓存读取", "TokenLens · This device today · Includes cache reads",
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn hud_overflow(self, count: usize) -> String {
+        match self {
+            Self::ZhCn => format!("+{count} 个后台任务"),
+            Self::En if count == 1 => "+1 background task".into(),
+            Self::En => format!("+{count} background tasks"),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub fn live_waiting(self, tool: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("{tool} 等你确认"),
+            Self::En => format!("{tool} needs you"),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    pub fn live_error(self, tool: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("{tool} 运行出错"),
+            Self::En => format!("{tool} errored"),
+        }
+    }
+
+    pub fn notification_waiting_one(self) -> &'static str {
+        match self {
+            Self::ZhCn => "有一项任务等你确认",
+            Self::En => "A task is waiting for your approval",
+        }
+    }
+    pub fn notification_waiting_many(self, count: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("有 {count} 项任务等你确认"),
+            Self::En => format!("{count} tasks are waiting for your approval"),
+        }
+    }
+    pub fn notification_input_one(self) -> &'static str {
+        match self {
+            Self::ZhCn => "有一项任务等你输入",
+            Self::En => "A task is waiting for your input",
+        }
+    }
+    pub fn notification_input_many(self, count: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("有 {count} 项任务等你输入"),
+            Self::En => format!("{count} tasks are waiting for your input"),
+        }
+    }
+    pub fn notification_error_one(self) -> &'static str {
+        match self {
+            Self::ZhCn => "有一项任务出错了",
+            Self::En => "A task needs attention",
+        }
+    }
+    pub fn notification_error_many(self, count: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("有 {count} 项任务出错了"),
+            Self::En => format!("{count} tasks need attention"),
+        }
+    }
+    pub fn notification_done_one(self) -> &'static str {
+        match self {
+            Self::ZhCn => "有一项任务完成了",
+            Self::En => "A task is complete",
+        }
+    }
+    pub fn notification_done_many(self, count: impl Display) -> String {
+        match self {
+            Self::ZhCn => format!("有 {count} 项任务完成了"),
+            Self::En => format!("{count} tasks are complete"),
+        }
+    }
+    pub fn notification_test(self) -> &'static str {
+        match self {
+            Self::ZhCn => "TokenLens 通知测试",
+            Self::En => "TokenLens notification test",
+        }
     }
 
     #[cfg(target_os = "macos")]

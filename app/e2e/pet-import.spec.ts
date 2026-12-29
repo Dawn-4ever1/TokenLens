@@ -130,7 +130,7 @@ test("ZIP preview failure, explicit import, gallery persistence and webview wavi
   });
   await expect.poll(greenPixels).toBe(true);
   await page.clock.install();
-  await canvas.dispatchEvent("pointerdown", { button: 0, clientX: 10, clientY: 10 });
+  await canvas.dispatchEvent("pointerdown", { button: 0, buttons: 1, clientX: 10, clientY: 10 });
   await canvas.dispatchEvent("pointerup", { button: 0, clientX: 10, clientY: 10 });
   await expect(root).toHaveAttribute("data-row", "3");
   await page.clock.runFor(333);

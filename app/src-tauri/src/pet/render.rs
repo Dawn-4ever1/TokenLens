@@ -20,6 +20,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSAttributedString, NSData, NSDictionary, NSNumber, NSString};
 
 use super::model::{OneShot, PetSnapshot, Quota, Size, State};
+use super::tasks::{LivePose, TaskPhase};
 
 type Point = (f64, f64);
 pub(super) fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
@@ -576,6 +577,23 @@ pub(super) fn motion(state: State, atlas: Atlas) -> Motion {
     Motion { row, fps, millis }
 }
 
+pub(super) fn motion_for_snapshot(snapshot: &PetSnapshot, atlas: Atlas) -> Motion {
+    let (row, fallback) = match snapshot.live_pose {
+        Some(LivePose::Waiting) => (6, State::Attention),
+        Some(LivePose::Error) => (5, State::Attention),
+        None => return motion(snapshot.state, atlas),
+    };
+    if row < atlas.rows && atlas.frame_count(row) > 0 {
+        Motion {
+            row,
+            fps: 8,
+            millis: 2400,
+        }
+    } else {
+        motion(fallback, atlas)
+    }
+}
+
 // Keep the complete sprite cell between the two side gutters.
 const GUTTER_RATIO: f64 = 0.17;
 
@@ -863,6 +881,506 @@ fn prop(c: &Canvas<'_>, b: CGRect, a: Activity, neck: f64, phase: usize) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HitRegion {
+    Close,
+    Task(usize),
+    Allow(usize),
+    Deny(usize),
+    Terminal(usize),
+    Dismiss(usize),
+}
+
+struct HudButton {
+    bounds: CGRect,
+    // A disabled control is painted but has no hit target.
+    target: Option<HitRegion>,
+    label: &'static str,
+}
+
+struct HudRow {
+    bounds: CGRect,
+    dismiss: Option<CGRect>,
+    buttons: Vec<HudButton>,
+    ambiguous: bool,
+}
+
+pub(super) struct PetHudLayout {
+    pub size: CGSize,
+    close: CGRect,
+    rows: Vec<HudRow>,
+    overflow: usize,
+}
+
+impl PetHudLayout {
+    /// Bound the backing image as well as the transient copies AppKit keeps
+    /// during a contents swap. A short card stays at the full display scale.
+    pub fn backing_scale(&self, display: f64) -> f64 {
+        let area = self.size.width * self.size.height;
+        display.clamp(1., 2.).min((225_000. / area).sqrt())
+    }
+
+    pub fn hit(&self, point: CGPoint) -> Option<HitRegion> {
+        let contains = |r: CGRect| {
+            point.x >= r.min().x
+                && point.x < r.max().x
+                && point.y >= r.min().y
+                && point.y < r.max().y
+        };
+        if contains(self.close) {
+            return Some(HitRegion::Close);
+        }
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.dismiss.is_some_and(contains) {
+                return Some(HitRegion::Dismiss(index));
+            }
+            if let Some(button) = row.buttons.iter().find(|b| contains(b.bounds)) {
+                return button.target;
+            }
+            if contains(row.bounds)
+                && (row.buttons.is_empty() || point.y < row.bounds.origin.y + 39.)
+            {
+                return Some(HitRegion::Task(index));
+            }
+        }
+        None
+    }
+}
+
+// Drawing and hit testing consume these exact same rectangles. In particular
+// the summary text must never occupy a live Allow region.
+pub(super) fn hud_layout(snapshot: &PetSnapshot, armed: bool) -> PetHudLayout {
+    let lang = crate::i18n::current();
+    let mut y = 36.;
+    let mut rows = Vec::with_capacity(super::card::ROWS);
+    for (index, task) in snapshot
+        .live_tasks
+        .iter()
+        .take(super::card::ROWS)
+        .enumerate()
+    {
+        let mut buttons = Vec::with_capacity(3);
+        // Share the Rust ambiguity check with TaskHub and CardState.
+        let mut ambiguous = false;
+        if let Some(a) = &task.approval {
+            ambiguous = !a.high_risk
+                && ((a.can_inline_deny && !a.can_inline_allow)
+                    || ((a.can_inline_allow || a.can_inline_deny)
+                        && super::tasks::public_approval_is_ambiguous(
+                            task,
+                            &snapshot.live_tasks,
+                            snapshot.live_counts,
+                        )));
+            let mut button = |x, w, label, target| {
+                buttons.push(HudButton {
+                    bounds: rect(x, y + 60., w, 24.),
+                    label,
+                    target,
+                })
+            };
+            if a.high_risk {
+                // The CLI already owns this prompt. Ignore even inconsistent
+                // inline capability flags: there is no pending decision.
+                button(
+                    14.,
+                    240.,
+                    lang.hud_check(),
+                    Some(HitRegion::Terminal(index)),
+                );
+            } else if ambiguous {
+                button(
+                    14.,
+                    148.,
+                    lang.hud_check(),
+                    Some(HitRegion::Terminal(index)),
+                );
+                button(
+                    168.,
+                    86.,
+                    lang.hud_deny(),
+                    a.can_inline_deny.then_some(HitRegion::Deny(index)),
+                );
+            } else if a.can_inline_allow {
+                button(
+                    14.,
+                    66.,
+                    lang.hud_allow(),
+                    (a.armed && armed).then_some(HitRegion::Allow(index)),
+                );
+                button(
+                    86.,
+                    66.,
+                    lang.hud_deny(),
+                    a.can_inline_deny.then_some(HitRegion::Deny(index)),
+                );
+                button(
+                    158.,
+                    96.,
+                    lang.hud_terminal(),
+                    Some(HitRegion::Terminal(index)),
+                );
+            } else {
+                button(14., 240., lang.hud_jump(), Some(HitRegion::Task(index)));
+            }
+        }
+        let height = if buttons.is_empty() { 42. } else { 92. };
+        rows.push(HudRow {
+            bounds: rect(7., y, 254., height),
+            dismiss: (!task.phase.active()).then(|| rect(234., y + 9., 22., 22.)),
+            buttons,
+            ambiguous,
+        });
+        y += height + 3.;
+    }
+    let total = usize::from(snapshot.live_counts.total).max(snapshot.live_tasks.len());
+    let overflow = total.saturating_sub(rows.len());
+    if overflow > 0 {
+        y += 19.;
+    }
+    PetHudLayout {
+        size: CGSize::new(268., y + 30.),
+        close: rect(235., 6., 24., 24.),
+        rows,
+        overflow,
+    }
+}
+
+pub(super) fn hud_size(snapshot: &PetSnapshot) -> CGSize {
+    let visible = snapshot.live_tasks.len().min(super::card::ROWS);
+    let mut y = 36.;
+    for task in snapshot.live_tasks.iter().take(super::card::ROWS) {
+        y += if task.approval.is_some() { 92. } else { 42. } + 3.;
+    }
+    let total = usize::from(snapshot.live_counts.total).max(snapshot.live_tasks.len());
+    if total > visible {
+        y += 19.;
+    }
+    CGSize::new(268., y + 30.)
+}
+
+pub(super) fn hud_frame_placement(
+    pet: CGRect,
+    visible: CGRect,
+    size: CGSize,
+) -> (CGRect, super::card::Placement) {
+    let size = CGSize::new(
+        size.width.min(visible.size.width),
+        size.height.min(visible.size.height),
+    );
+    let (x, y, above) = super::card::origin_with_side(
+        [
+            pet.origin.x - visible.origin.x,
+            visible.max().y - pet.max().y,
+            pet.size.width,
+            pet.size.height,
+        ],
+        [visible.size.width, visible.size.height],
+        [size.width, size.height],
+        6.,
+    );
+    let frame = rect(
+        visible.origin.x + x,
+        visible.max().y - y - size.height,
+        size.width,
+        size.height,
+    );
+    let placement = super::card::Placement {
+        above,
+        x: frame.origin.x.round() as i32,
+        y: frame.origin.y.round() as i32,
+        width: frame.size.width.round() as i32,
+        height: frame.size.height.round() as i32,
+    };
+    (frame, placement)
+}
+
+pub(super) fn hud_frame(pet: CGRect, visible: CGRect, size: CGSize) -> CGRect {
+    hud_frame_placement(pet, visible, size).0
+}
+
+fn hud_phase(phase: TaskPhase) -> &'static str {
+    let lang = crate::i18n::current();
+    match phase {
+        TaskPhase::WaitingApproval => lang.hud_waiting(),
+        TaskPhase::WaitingInput => lang.hud_input(),
+        TaskPhase::Error => lang.hud_error(),
+        TaskPhase::Running => lang.hud_running(),
+        TaskPhase::Completed => lang.hud_completed(),
+    }
+}
+
+fn pill(c: &Canvas<'_>, bounds: CGRect, radius: f64, fill: Color) {
+    // SAFETY: the path fits within the given rect; null means identity.
+    let path = unsafe { CGPath::with_rounded_rect(bounds, radius, radius, std::ptr::null()) };
+    c.fill(fill);
+    CGContext::add_path(c.0, Some(&path));
+    CGContext::draw_path(c.0, CGPathDrawingMode::Fill);
+}
+
+fn hud_text(value: &str, font: f64, color: u32, bounds: CGRect, centered: bool) {
+    let label = text(value, font, color, centered, false);
+    let h = label.size().height.ceil().min(bounds.size.height);
+    label.drawWithRect_options(
+        rect(
+            bounds.origin.x,
+            bounds.mid().y - h * 0.5,
+            bounds.size.width,
+            h,
+        ),
+        NSStringDrawingOptions::UsesLineFragmentOrigin
+            | NSStringDrawingOptions::TruncatesLastVisibleLine,
+    );
+}
+
+// Render into a bounded CPU bitmap, also used by the PNG review command.
+// Direct AppKit drawing on a large view can initialize a process-wide Metal
+// shader archive even when drawing only a handful of labels and round rects.
+pub(super) fn hud_bitmap(
+    snapshot: &PetSnapshot,
+    layout: &PetHudLayout,
+    dark: bool,
+    scale: f64,
+) -> Option<CFRetained<CGImage>> {
+    use objc2_app_kit::NSGraphicsContext;
+    use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage};
+    let size = layout.size;
+    let width = (size.width * scale).round();
+    let height = (size.height * scale).round();
+    let space = CGColorSpace::new_device_rgb()?;
+    // SAFETY: Quartz owns this small premultiplied BGRA buffer and its stride;
+    // dimensions come only from the fixed four-row layout, never user strings.
+    let cg = unsafe {
+        CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            width as usize,
+            height as usize,
+            8,
+            0,
+            Some(&space),
+            CGImageAlphaInfo::PremultipliedFirst.0
+                | objc2_core_graphics::CGImageByteOrderInfo::Order32Little.0,
+        )
+    }?;
+    CGContext::translate_ctm(Some(&cg), 0., height);
+    CGContext::scale_ctm(Some(&cg), width / size.width, -height / size.height);
+    let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(&cg, true);
+    let old = NSGraphicsContext::currentContext();
+    NSGraphicsContext::setCurrentContext(Some(&graphics));
+    draw_hud(&cg, snapshot, layout, dark);
+    NSGraphicsContext::setCurrentContext(old.as_deref());
+    CGBitmapContextCreateImage(Some(&cg))
+}
+
+fn draw_hud(cg: &CGContext, snapshot: &PetSnapshot, layout: &PetHudLayout, dark: bool) {
+    let c = Canvas(Some(cg));
+    let size = layout.size;
+    let lang = crate::i18n::current();
+    let (bg, edge, fg, dim, blue, amber, red) = if dark {
+        (
+            0x241f1a, 0x504639, 0xf6f0e6, 0xc2b6a7, 0xa8cde7, 0xffc675, 0xff9c8c,
+        )
+    } else {
+        (
+            0xfffdf8, 0xddcfbc, 0x29251f, 0x675d52, 0x284e6b, 0x85530c, 0xa7382f,
+        )
+    };
+    CGContext::save_g_state(c.0);
+    CGContext::clear_rect(c.0, rect(0., 0., size.width, size.height));
+    pill(&c, rect(0., 0., size.width, size.height), 14., (edge, 1.));
+    pill(
+        &c,
+        rect(1., 1., size.width - 2., size.height - 2.),
+        13.,
+        (bg, 1.),
+    );
+    let counts = snapshot.live_counts;
+    let mut parts = Vec::new();
+    if counts.waiting > 0 {
+        let input_only = snapshot
+            .live_tasks
+            .iter()
+            .all(|t| t.phase != TaskPhase::WaitingApproval);
+        let label = if input_only {
+            lang.hud_input()
+        } else {
+            lang.hud_waiting()
+        };
+        parts.push(format!("{label} ({})", counts.waiting));
+    }
+    if counts.error > 0 {
+        parts.push(format!("{} ({})", lang.hud_error(), counts.error));
+    }
+    if counts.running > 0 {
+        parts.push(format!("{} ({})", lang.hud_running(), counts.running));
+    }
+    if parts.is_empty() {
+        parts.push(format!("{} ({})", lang.hud_completed(), counts.total));
+    }
+    hud_text(
+        &parts.join(" · "),
+        11.5,
+        fg,
+        rect(14., 6., 220., 24.),
+        false,
+    );
+    hud_text("×", 18., dim, layout.close, true);
+    for (row, task) in layout.rows.iter().zip(&snapshot.live_tasks) {
+        let y = row.bounds.origin.y;
+        let tool_color = match task.tool {
+            "claude" => 0xd97663,
+            "codex" => 0x399673,
+            "antigravity" => 0x8d7ed6,
+            "qoder" => 0x4b92b9,
+            _ => 0x67849c,
+        };
+        let phase_color = match task.phase {
+            TaskPhase::Error => red,
+            TaskPhase::WaitingApproval | TaskPhase::WaitingInput => amber,
+            TaskPhase::Running => blue,
+            TaskPhase::Completed => dim,
+        };
+        if !row.buttons.is_empty() {
+            pill(
+                &c,
+                row.bounds,
+                9.,
+                (0xf3aa36, if dark { 0.11 } else { 0.13 }),
+            );
+        }
+        c.disc((18., y + 13.), 3.5, (tool_color, 1.), None);
+        let right = if row.dismiss.is_some() { 232. } else { 254. };
+        let stage = hud_phase(task.phase);
+        let sw = text(stage, 10., phase_color, false, false)
+            .size()
+            .width
+            .ceil()
+            + 1.;
+        hud_text(
+            stage,
+            10.,
+            phase_color,
+            rect(right - sw, y + 4., sw, 18.),
+            false,
+        );
+        let tw = if task.subagents > 0 {
+            right - sw - 76.
+        } else {
+            right - sw - 34.
+        };
+        hud_text(
+            &task.tool_label,
+            11.5,
+            fg,
+            rect(28., y + 4., tw, 18.),
+            false,
+        );
+        if task.subagents > 0 {
+            let badge = rect(right - sw - 45., y + 5., 38., 16.);
+            pill(&c, badge, 8., (blue, 0.12));
+            hud_text(&format!("+{}", task.subagents), 9.5, blue, badge, true);
+        }
+        let detail = match (task.title.as_str(), task.project.as_deref()) {
+            ("", Some(project)) => project.into(),
+            (title, Some(project)) if title == task.tool_label || title == project => {
+                project.into()
+            }
+            (title, Some(project)) => format!("{title} · {project}"),
+            (title, None) => title.to_owned(),
+        };
+        hud_text(
+            &detail,
+            10.5,
+            dim,
+            rect(28., y + 22., right - 28., 16.),
+            false,
+        );
+        if let Some(r) = row.dismiss {
+            hud_text("×", 15., dim, r, true);
+        }
+        if let Some(a) = &task.approval {
+            let label = if a.high_risk {
+                lang.high_risk()
+            } else if row.ambiguous {
+                lang.hud_ambiguous()
+            } else if a.action_label.is_empty() {
+                lang.hud_waiting()
+            } else {
+                &a.action_label
+            };
+            hud_text(
+                label,
+                10.5,
+                if a.high_risk { red } else { amber },
+                rect(14., y + 39., 240., 17.),
+                false,
+            );
+        }
+        for button in &row.buttons {
+            let (fill, color) = match button.target {
+                Some(HitRegion::Allow(_)) => ((0x287354, 1.), 0xffffff),
+                Some(HitRegion::Deny(_)) => ((red, 0.13), red),
+                None => ((dim, 0.12), if dark { 0xa49b8f } else { 0x847d73 }),
+                _ => ((blue, 0.12), blue),
+            };
+            pill(&c, button.bounds, 7., fill);
+            hud_text(button.label, 10.5, color, button.bounds, true);
+        }
+    }
+    let footer_y = size.height - 30.;
+    if layout.overflow > 0 {
+        hud_text(
+            &lang.hud_overflow(layout.overflow),
+            10.,
+            dim,
+            rect(14., footer_y - 19., 240., 18.),
+            false,
+        );
+    }
+    c.fill_rect(rect(14., footer_y, 240., 1.), edge);
+    let quota = snapshot.quota.as_ref().map_or_else(
+        || snapshot.growth.stage.to_string(),
+        |q| format!("{} {}", tool(q), percent(q, false)),
+    );
+    let footer = format!(
+        "{} {} · {quota} · Lv.{}",
+        lang.hud_today(),
+        total(snapshot),
+        snapshot.growth.level
+    );
+    hud_text(
+        &footer,
+        10.,
+        dim,
+        rect(14., footer_y + 3., 240., 23.),
+        false,
+    );
+    CGContext::restore_g_state(c.0);
+}
+
+fn live_badge(s: &PetSnapshot) -> Option<(u32, u32, String)> {
+    s.live_pose
+        .map(|pose| match pose {
+            LivePose::Waiting => (
+                0xe0a43b,
+                0x5c3b0a,
+                if s.live_counts.waiting > 1 {
+                    format!("?{}", s.live_counts.waiting)
+                } else {
+                    "?".into()
+                },
+            ),
+            LivePose::Error => (0xe47a68, 0x6a2430, "!".into()),
+        })
+        .or_else(|| {
+            let has_subagents = s
+                .live_tasks
+                .iter()
+                .any(|task| task.phase.active() && task.subagents > 0);
+            (s.live_counts.running > 0 && (s.live_counts.running >= 2 || has_subagents))
+                .then(|| (0x416b8f, 0x1d3857, s.live_counts.running.to_string()))
+        })
+}
+
 pub(super) struct Scene<'a> {
     pub snapshot: &'a PetSnapshot,
     pub reduced: bool,
@@ -975,7 +1493,7 @@ pub(super) fn draw(cg: &CGContext, size: CGSize, sprite: &mut Sprite, scene: Sce
             let size = label.size();
             label.drawAtPoint(CGPoint::new(x - size.width / 2., y - size.height / 2.));
         }
-    } else if s.badges.quota_warn || s.state == State::Exhausted {
+    } else if s.live_pose.is_none() && (s.badges.quota_warn || s.state == State::Exhausted) {
         let p = at(right, 2., 4.);
         c.begin(at(p, 0., -9.));
         c.bezier(at(p, 7., 0.), at(p, 7., 8.), at(p, 0., 8.));
@@ -1023,6 +1541,34 @@ pub(super) fn draw(cg: &CGContext, size: CGSize, sprite: &mut Sprite, scene: Sce
         c.line(at(left, 5., -5.));
         CGContext::stroke_path(c.0);
     }
+    // High-priority live state stays in the status gutter and never replaces
+    // the legacy hover capsule when there are no live tasks.
+    if let Some((fill, edge, label)) = live_badge(s) {
+        let font = (marker_u * 10.).max(9.);
+        let diameter = (marker_u * 18.).max(15.);
+        let w = diameter.max(text(&label, font, edge, false, false).size().width.ceil() + 8.);
+        let x = (size.width - gutter * 0.52 - w / 2.).min(size.width - w - 1.);
+        let y = b.origin.y + h * 0.14 - diameter / 2.;
+        let bounds = rect(x, y, w, diameter);
+        pill(&c, bounds, diameter / 2., (edge, 1.));
+        pill(
+            &c,
+            rect(x + 1., y + 1., w - 2., diameter - 2.),
+            diameter / 2. - 1.,
+            (fill, 1.),
+        );
+        hud_text(
+            &label,
+            font,
+            if s.live_pose.is_some() {
+                0x391f10
+            } else {
+                0xffffff
+            },
+            bounds,
+            true,
+        );
+    }
     let at = |(x, y), dx, dy| (x + dx * u, y + dy * u);
     if scene.sparkle {
         for (fx, fy, r) in [(0.25, 0.07, 5.5), (0.75, 0.07, 6.2), (0.5, 0.01, 4.8)] {
@@ -1052,6 +1598,9 @@ pub(super) fn fixture() -> PetSnapshot {
         hover_card: true,
         growth_decorations: true,
         state: State::Idle,
+        live_pose: None,
+        live_tasks: Vec::new(),
+        live_counts: Default::default(),
         activity: None,
         activity_line: None,
         one_shot: None,
@@ -1288,6 +1837,88 @@ pub(super) fn review(dir: &std::path::Path) -> std::io::Result<()> {
         Some(Popover::Bubble(&tap_sentence(&s, 2))),
         false,
     )?;
+
+    // A compact pair of HUD samples is kept beside the regular pet review
+    // renders so the native card can be checked without opening WebKit.
+    use super::tasks::{Channel, PublicApproval, PublicLiveTask, TaskPhase};
+    s.size = Size::Medium;
+    s.live_counts = super::tasks::LiveCounts {
+        waiting: 2,
+        running: 1,
+        total: 3,
+        error: 0,
+    };
+    s.live_tasks = vec![
+        PublicLiveTask {
+            id: "review-task".into(),
+            channel: Channel::Hook,
+            tool: "codex",
+            tool_label: "Codex".into(),
+            title: "Review changes".into(),
+            project: Some("TokenLens".into()),
+            subagents: 1,
+            phase: TaskPhase::WaitingApproval,
+            elapsed_secs: 12,
+            approval: Some(PublicApproval {
+                request_id: "review-request".into(),
+                action_label: "Apply the reviewed patch".into(),
+                can_inline_allow: true,
+                can_inline_deny: true,
+                high_risk: false,
+                armed: true,
+            }),
+        },
+        PublicLiveTask {
+            id: "review-high-risk".into(),
+            channel: Channel::Hook,
+            tool: "qoder",
+            tool_label: "Qoder".into(),
+            title: "Check permissions".into(),
+            project: Some("TokenLens".into()),
+            subagents: 0,
+            phase: TaskPhase::WaitingApproval,
+            elapsed_secs: 8,
+            approval: Some(PublicApproval {
+                request_id: "review-terminal".into(),
+                action_label: crate::i18n::current().high_risk().into(),
+                can_inline_allow: false,
+                can_inline_deny: false,
+                high_risk: true,
+                armed: false,
+            }),
+        },
+        PublicLiveTask {
+            id: "review-running".into(),
+            channel: Channel::T3,
+            tool: "claude",
+            tool_label: "Claude Code".into(),
+            title: "Background analysis".into(),
+            project: Some("TokenLens".into()),
+            subagents: 2,
+            phase: TaskPhase::Running,
+            elapsed_secs: 48,
+            approval: None,
+        },
+    ];
+    s.live_pose = Some(LivePose::Waiting);
+    let save_hud = |name: &str, dark: bool| -> std::io::Result<()> {
+        autoreleasepool(|_| {
+            let layout = hud_layout(&s, true);
+            let image = hud_bitmap(&s, &layout, dark, layout.backing_scale(2.))
+                .ok_or_else(|| std::io::Error::other("create hud image"))?;
+            let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+            let png = unsafe {
+                rep.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }
+            .ok_or_else(|| std::io::Error::other("encode hud PNG"))?;
+            std::fs::write(dir.join(format!("{name}.png")), png.to_vec())
+        })
+    };
+    save_hud("hud-card", false)?;
+    save_hud("hud-card-dark", true)?;
     Ok(())
 }
 
@@ -1661,5 +2292,162 @@ mod tests {
         // `own/lensy` itself is required, not merely some pet called lensy.
         std::fs::rename(&own, root.join("own/renamed")).unwrap();
         assert!(generate(&root, out.path()).is_err());
+    }
+
+    #[test]
+    fn urgent_badges_override_counts_and_single_running_tasks_stay_quiet() {
+        let mut s = fixture();
+        assert_eq!(live_badge(&s), None);
+        s.live_counts.running = 1;
+        let mut t = super::super::card::tests::approval("t");
+        t.phase = TaskPhase::Running;
+        t.approval = None;
+        s.live_tasks.push(t);
+        assert_eq!(live_badge(&s), None);
+        s.live_tasks[0].subagents = 2;
+        assert_eq!(live_badge(&s).unwrap().2, "1");
+        s.live_counts.running = 2;
+        assert_eq!(live_badge(&s).unwrap().2, "2");
+        s.live_pose = Some(LivePose::Error);
+        assert_eq!(live_badge(&s).unwrap().2, "!");
+        s.live_pose = Some(LivePose::Waiting);
+        s.live_counts.waiting = 2;
+        assert_eq!(live_badge(&s).unwrap().2, "?2");
+    }
+
+    #[test]
+    fn tallest_hud_limits_bitmap_and_keeps_coordinates_in_the_work_area() {
+        let mut s = fixture();
+        s.live_tasks = vec![super::super::card::tests::approval("t"); 8];
+        let layout = hud_layout(&s, false);
+        let scale = layout.backing_scale(2.);
+        let size = layout.size;
+        assert_eq!(layout.backing_scale(1.), 1.);
+        assert!(scale > 1. && scale < 2.);
+        assert!((size.width * scale).round() * (size.height * scale).round() * 4. < 910_000.);
+        let visible = rect(-820., 94., 210., 300.);
+        assert_eq!(
+            hud_frame(rect(-780., 130., 130., 160.), visible, size),
+            visible
+        );
+    }
+
+    #[test]
+    fn hud_layout_disables_unarmed_allow_and_only_jumps_for_high_risk() {
+        use super::super::tasks::{Channel, PublicApproval, PublicLiveTask, TaskPhase};
+        let mut s = fixture();
+        s.live_tasks = vec![
+            PublicLiveTask {
+                id: "a".into(),
+                channel: Channel::Hook,
+                tool: "codex",
+                tool_label: "Codex".into(),
+                title: "Review".into(),
+                project: Some("Project".into()),
+                subagents: 0,
+                phase: TaskPhase::WaitingApproval,
+                elapsed_secs: 0,
+                approval: Some(PublicApproval {
+                    request_id: "r".into(),
+                    action_label: "Review".into(),
+                    can_inline_allow: true,
+                    can_inline_deny: true,
+                    high_risk: false,
+                    armed: false,
+                }),
+            },
+            PublicLiveTask {
+                id: "b".into(),
+                channel: Channel::Hook,
+                tool: "claude",
+                tool_label: "Claude Code".into(),
+                title: "Risk".into(),
+                project: None,
+                subagents: 0,
+                phase: TaskPhase::WaitingApproval,
+                elapsed_secs: 0,
+                approval: Some(PublicApproval {
+                    request_id: "r2".into(),
+                    action_label: "Risk".into(),
+                    can_inline_allow: false,
+                    can_inline_deny: false,
+                    high_risk: true,
+                    armed: false,
+                }),
+            },
+        ];
+        let at = |x, y| CGPoint::new(x, y);
+        let layout = hud_layout(&s, true);
+        assert_eq!(layout.hit(at(40., 104.)), None);
+        assert_eq!(layout.hit(at(40., 83.)), None); // label is not a button
+        assert_eq!(layout.hit(at(100., 105.)), Some(HitRegion::Deny(0)));
+        assert_eq!(layout.hit(at(183., 105.)), Some(HitRegion::Terminal(0)));
+        assert_eq!(layout.hit(at(40., 205.)), Some(HitRegion::Terminal(1)));
+        assert_eq!(layout.hit(at(185., 205.)), Some(HitRegion::Terminal(1)));
+        assert_eq!(layout.rows[1].buttons.len(), 1);
+        s.live_tasks[0].approval.as_mut().unwrap().armed = true;
+        assert_eq!(hud_layout(&s, false).hit(at(40., 104.)), None);
+        assert_eq!(
+            hud_layout(&s, true).hit(at(40., 104.)),
+            Some(HitRegion::Allow(0))
+        );
+        let mut duplicate = s.live_tasks[0].clone();
+        duplicate.id = "other".into();
+        s.live_tasks.push(duplicate);
+        assert_eq!(
+            hud_layout(&s, true).hit(at(40., 104.)),
+            Some(HitRegion::Terminal(0))
+        );
+        s.live_tasks.pop();
+        s.live_counts.waiting = 9;
+        assert_eq!(
+            hud_layout(&s, true).hit(at(40., 104.)),
+            Some(HitRegion::Terminal(0))
+        );
+        s.live_counts.waiting = 2;
+        s.live_tasks[0].approval.as_mut().unwrap().can_inline_allow = false;
+        let downgraded = hud_layout(&s, true);
+        assert!(downgraded.rows[0].ambiguous);
+        assert_eq!(downgraded.hit(at(40., 104.)), Some(HitRegion::Terminal(0)));
+        assert_eq!(downgraded.hit(at(200., 104.)), Some(HitRegion::Deny(0)));
+        s.live_tasks[0].approval.as_mut().unwrap().can_inline_allow = true;
+        let risk = s.live_tasks[1].approval.as_mut().unwrap();
+        risk.can_inline_allow = true;
+        risk.can_inline_deny = true;
+        risk.armed = true;
+        let layout = hud_layout(&s, true);
+        let buttons = &layout.rows[1].buttons;
+        assert_eq!(buttons.len(), 1);
+        assert_eq!(buttons[0].label, crate::i18n::current().hud_check());
+        assert_eq!(buttons[0].target, Some(HitRegion::Terminal(1)));
+        let mut terminal = s.live_tasks[1].clone();
+        terminal.approval = None;
+        terminal.phase = TaskPhase::Error;
+        s.live_tasks.extend(vec![terminal; 5]);
+        s.live_counts.total = 13;
+        let layout = hud_layout(&s, true);
+        assert_eq!(layout.overflow, 9);
+        assert_eq!(layout.rows.len(), 4);
+        assert_eq!(layout.hit(at(245., 240.)), Some(HitRegion::Dismiss(2)));
+        assert_eq!(layout.hit(at(20., 240.)), Some(HitRegion::Task(2)));
+    }
+
+    #[test]
+    fn hud_frame_flips_below_and_clamps_to_visible_quadrant() {
+        let visible = rect(0., 0., 800., 600.);
+        let size = CGSize::new(268., 250.);
+        let (top, top_place) = hud_frame_placement(rect(300., 550., 80., 40.), visible, size);
+        assert!(!top_place.above);
+        assert!(top.max().y <= visible.max().y && top.origin.y >= visible.origin.y);
+        assert!(top.origin.x >= visible.origin.x && top.max().x <= visible.max().x);
+        let (low, low_place) = hud_frame_placement(rect(300., 50., 80., 40.), visible, size);
+        assert!(low_place.above);
+        assert!(low.origin.y >= 96.);
+        let left = hud_frame(rect(-100., 200., 80., 40.), visible, size);
+        assert!(left.origin.x >= visible.origin.x && left.max().x <= visible.max().x);
+        let mut s = fixture();
+        s.live_tasks = vec![super::super::card::tests::approval("t"); 5];
+        s.live_counts.total = 5;
+        assert_eq!(hud_size(&s), hud_layout(&s, false).size);
     }
 }

@@ -144,6 +144,59 @@ describe("state to row mapping", () => {
     expect(stateToRow("paused", v2Sleep).animated).toBe(false);
     expect(stateToRow("sleeping", v2Sleep).animated).toBe(false);
     expect(stateToRow("celebrating", v2Sleep).burstMs).toBe(2200);
+    // Live pose overrides take priority over base state.
+    expect(stateToRow("idle", v2Sleep, "waiting")).toMatchObject({ row: ATLAS_ROW.waiting, animated: true, allowIdleBlink: false });
+    expect(stateToRow("idle", v2Sleep, "error")).toMatchObject({ row: ATLAS_ROW.failed, animated: true, allowIdleBlink: false });
+    expect(stateToRow("sleeping", v2Sleep, null).row).toBe(ATLAS_ROW.sleeping);
+  });
+
+  it("gives livePose priority over look/tap/wave overrides and schedules 12s waiting re-waves", () => {
+    const fake = createFakeClock();
+    const frames: SchedulerFrame[] = [];
+    const scheduler = createPetScheduler({ clock: fake.clock, onFrame: (f) => frames.push(f) });
+
+    // Gaze look override must be immediately cancelled when an error livePose arrives.
+    scheduler.setState("idle", v2Sleep);
+    scheduler.setLookFrame({ row: ATLAS_ROW.lookA, col: 3 });
+    expect(scheduler.currentFrame()).toMatchObject({ row: ATLAS_ROW.lookA, col: 3 });
+    scheduler.setState("attention", v2Sleep, { livePose: "error", retriggerBurst: true });
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.failed);
+    // Notice waves, taps, and gaze must not hijack active livePose.
+    scheduler.setNoticeWave(3_000);
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.failed);
+    expect(scheduler.triggerTapReaction(0)).toBe(false);
+    scheduler.setLookFrame({ row: ATLAS_ROW.lookA, col: 1 });
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.failed);
+
+    // Waiting livePose settles to 0 fps after initial burst, then waves on row 3 at 12.0s
+    // even when ordinary heartbeat snapshots arrive at t=11s for the same waiting pose.
+    scheduler.setState("attention", v2Sleep, { livePose: "waiting", retriggerBurst: true });
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.waiting);
+    fake.advance(2_500);
+    expect(scheduler.isAnimating()).toBe(false);
+    expect(scheduler.pendingTimers()).toBe(1); // single 12s wake timer
+    const countSettled = frames.length;
+    fake.advance(8_500); // t = 11_000ms
+    scheduler.setState("attention", v2Sleep, { livePose: "waiting" });
+    expect(scheduler.isAnimating()).toBe(false);
+    fake.advance(999); // t = 11_999ms
+    expect(frames.length).toBe(countSettled + 1); // single redraw from heartbeat, no burst
+    fake.advance(1); // t = 12_000ms from entering waiting
+    expect(scheduler.isAnimating()).toBe(true);
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.waving);
+    fake.advance(1_300);
+    expect(scheduler.isAnimating()).toBe(false);
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.waiting);
+    // Explicit dashboard tryout with force=true still previews tap clips during waiting.
+    expect(scheduler.triggerTapReaction(0, { force: true })).toBe(true);
+    expect(scheduler.currentFrame().row).toBe(ATLAS_ROW.waving);
+
+    // Hidden and reduced-motion cancel all waiting timers cleanly.
+    scheduler.setEnvironment({ hidden: true });
+    expect(scheduler.pendingTimers()).toBe(0);
+    scheduler.setEnvironment({ hidden: false, reducedMotion: true });
+    expect(scheduler.pendingTimers()).toBe(0);
+    scheduler.dispose();
   });
 });
 

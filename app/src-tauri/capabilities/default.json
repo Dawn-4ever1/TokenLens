@@ -45,6 +45,13 @@
     "allow-set-auto-check-updates",
     "allow-subscription-quotas",
     "allow-pet-settings",
+    "allow-pet-live-status",
+    "allow-pet-hook-install",
+    "allow-pet-hook-uninstall",
+    "allow-pet-hook-repair",
+    "allow-pet-task-decide",
+    "allow-pet-task-focus",
+    "allow-pet-task-dismiss",
     "allow-set-pet-settings",
     "allow-pet-growth",
     "allow-reset-pet-growth",
@@ -55,6 +62,10 @@
     "allow-pet-import-delete",
     "allow-ui-language",
     "allow-set-ui-language",
-    "allow-pet-snapshot"
+    "allow-pet-snapshot",
+    "allow-pet-sound-test",
+    "allow-pet-notification-status",
+    "allow-pet-notification-test",
+    "allow-pet-open-notification-settings"
   ]
 }

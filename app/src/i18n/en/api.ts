@@ -12,5 +12,9 @@ export const en = {
   accountMismatch: "This computer is connected to another account's space. Disconnect the server before signing in to the new account. Your local history will be kept.",
   badEmail: "Check the email address and try again.",
   notSignedIn: "Sign in to your account first.",
+  invalidConfig: "The tool's config file is not valid JSON or uses an untrusted path. TokenLens left it unchanged—check the file and try again.",
+  hookIo: "Couldn't read or write the local tool config or backup file. Check folder permissions and try again.",
+  hookNotInstalled: "No TokenLens hook entry was found to repair in that config file.",
+  hookConfigChanged: "That config file was modified by another app while saving. TokenLens cancelled the write—try again.",
   server: "The server encountered an error. Try again later.",
 };

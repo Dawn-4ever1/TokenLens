@@ -14,6 +14,7 @@
     "allow-ui-language",
     "allow-pet-snapshot",
     "allow-pet-open-dashboard",
-    "allow-pet-context-menu"
+    "allow-pet-context-menu",
+    "allow-pet-card-pointer"
   ]
 }

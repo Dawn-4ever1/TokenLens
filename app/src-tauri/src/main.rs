@@ -36,6 +36,19 @@ fn main() {
     // SAFETY: set before any other thread exists; scan workers inherit it.
     unsafe { std::env::set_var("TOKSCALE_RECOVERY_DISABLE", "1") };
     let args: Vec<OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "pet-hook") {
+        // Suppress even the default panic printer: payloads, argv and paths
+        // must never escape on stderr. Only fixed, complete decisions go out.
+        std::panic::set_hook(Box::new(|_| {}));
+        if let Ok(Some(output)) = std::panic::catch_unwind(|| pet::run_hook(&args[2..])) {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout
+                .write_all(output.as_bytes())
+                .and_then(|_| stdout.flush());
+        }
+        std::process::exit(0);
+    }
     // This binary is also the watch loop's short-lived scan worker.
     if worker_cli::requested(&args) {
         if let Err(error) = worker_cli::serve(args.into_iter().skip(2)) {
@@ -90,7 +103,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
-                .with_denylist(&[pet::LABEL])
+                .with_denylist(&[pet::LABEL, "pet-card"])
                 .build(),
         )
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -150,6 +163,13 @@ fn main() {
             pet::pet_import_delete,
             pet::pet_selected_imported_sprite,
             pet::pet_settings,
+            pet::pet_live_status,
+            pet::pet_hook_install,
+            pet::pet_hook_uninstall,
+            pet::pet_hook_repair,
+            pet::pet_task_decide,
+            pet::pet_task_focus,
+            pet::pet_task_dismiss,
             pet::set_pet_settings,
             pet::pet_growth,
             pet::reset_pet_growth,
@@ -158,6 +178,14 @@ fn main() {
             pet::pet_context_menu,
             pet::pet_wake,
             pet::pet_start_drag,
+            pet::pet_sound_test,
+            pet::pet_notification_status,
+            pet::pet_notification_test,
+            pet::pet_open_notification_settings,
+            pet::pet_card_pointer,
+            pet::pet_card_focus,
+            pet::pet_card_decide,
+            pet::pet_card_dismiss,
         ])
         .setup(move |app| {
             let paths = config::Paths::resolve();
@@ -203,10 +231,15 @@ fn main() {
                 window::MAIN => window::on_destroyed(app),
                 #[cfg(not(target_os = "macos"))]
                 pet::LABEL => pet::on_destroyed(app),
+                #[cfg(not(target_os = "macos"))]
+                "pet-card" => pet::card_destroyed(app),
                 _ => {}
             }
         }
         RunEvent::Exit => {
+            if let Some(state) = app.try_state::<pet::PetState>() {
+                state.shutdown_hooks();
+            }
             #[cfg(target_os = "macos")]
             pet::mac::close();
             if let Some(state) = app.try_state::<AppState>() {
@@ -276,9 +309,11 @@ mod permission_tests {
         let parse = |src: &str| serde_json::from_str::<Value>(src).unwrap();
         let main = parse(include_str!("../capabilities/default.json"));
         let pet = parse(include_str!("../capabilities/pet.json"));
+        let card = parse(include_str!("../capabilities/pet-card.json"));
         assert_eq!(main["windows"], serde_json::json!(["main"]));
         assert_eq!(pet["windows"], serde_json::json!(["pet"]));
-        for capability in [&main, &pet] {
+        assert_eq!(card["windows"], serde_json::json!(["pet-card"]));
+        for capability in [&main, &pet, &card] {
             assert!(capability.get("remote").is_none());
             assert!(capability.get("webviews").is_none());
             assert!(capability.get("local").is_none());
@@ -286,7 +321,7 @@ mod permission_tests {
         let config = parse(include_str!("../tauri.conf.json"));
         assert_eq!(
             config["app"]["security"]["capabilities"],
-            serde_json::json!(["default", "pet"])
+            serde_json::json!(["default", "pet", "pet-card"])
         );
         // The dashboard's pet page previews the same live snapshot.
         let isolated = [
@@ -297,6 +332,7 @@ mod permission_tests {
             "pet_wake",
             "pet_start_drag",
             "pet_selected_imported_sprite",
+            "pet_card_pointer",
         ];
         let pet_only = [
             "pet_open_dashboard",
@@ -304,6 +340,10 @@ mod permission_tests {
             "pet_wake",
             "pet_start_drag",
             "pet_selected_imported_sprite",
+            "pet_card_pointer",
+            "pet_card_focus",
+            "pet_card_decide",
+            "pet_card_dismiss",
         ];
         let allow = |cmd: &str| format!("allow-{}", cmd.replace('_', "-"));
         let expected_main: BTreeSet<_> = handlers
@@ -324,6 +364,18 @@ mod permission_tests {
             .map(allow)
             .chain(["core:event:allow-listen", "core:event:allow-unlisten"].map(str::to_owned))
             .collect();
+        let expected_card: BTreeSet<_> = [
+            "pet_snapshot",
+            "ui_language",
+            "pet_card_pointer",
+            "pet_card_focus",
+            "pet_card_decide",
+            "pet_card_dismiss",
+        ]
+        .into_iter()
+        .map(allow)
+        .chain(["core:event:allow-listen", "core:event:allow-unlisten"].map(str::to_owned))
+        .collect();
         assert_eq!(
             permissions(&main),
             expected_main.iter().map(String::as_str).collect()
@@ -332,6 +384,17 @@ mod permission_tests {
             permissions(&pet),
             expected_pet.iter().map(String::as_str).collect()
         );
+        assert_eq!(
+            permissions(&card),
+            expected_card.iter().map(String::as_str).collect()
+        );
+        for entry in permissions(&card) {
+            assert!(!entry.contains("dashboard"));
+            assert!(!entry.contains("account"));
+            assert!(!entry.contains("leaderboard"));
+            assert!(!entry.contains("hook"));
+            assert!(!entry.contains("*"));
+        }
     }
 
     #[test]
@@ -347,6 +410,9 @@ mod permission_tests {
             .build()
             .unwrap();
         let pet = WebviewWindowBuilder::new(&app, "pet", Default::default())
+            .build()
+            .unwrap();
+        let card = WebviewWindowBuilder::new(&app, "pet-card", Default::default())
             .build()
             .unwrap();
         let local: tauri::Url = "http://127.0.0.1:1420".parse().unwrap();
@@ -378,15 +444,25 @@ mod permission_tests {
             "pet_wake",
             "pet_start_drag",
             "pet_selected_imported_sprite",
+            "pet_card_pointer",
         ];
         let commands = manifest_commands();
         assert!(commands.len() > 30);
         // Every app command: the pet reaches only its explicit set, the dashboard
         // reaches everything else, and a remote page reaches nothing.
+        let card_only = ["pet_card_focus", "pet_card_decide", "pet_card_dismiss"];
         for command in commands {
-            if matches!(command, "pet_snapshot" | "ui_language") {
-                // Numbers only; the dashboard's pet page previews them.
+            if card_only.contains(&command) {
+                assert!(ipc(&card, command).is_ok(), "card denied: {command}");
+                assert!(ipc(&main, command).is_err(), "main card command: {command}");
+                assert!(ipc(&pet, command).is_err(), "pet card command: {command}");
+            } else if command == "pet_card_pointer" {
+                assert!(ipc(&pet, command).is_ok(), "pet pointer denied");
+                assert!(ipc(&card, command).is_ok(), "card pointer denied");
+                assert!(ipc(&main, command).is_err(), "main pointer allowed");
+            } else if matches!(command, "pet_snapshot" | "ui_language") {
                 assert!(ipc(&pet, command).is_ok(), "pet denied: {command}");
+                assert!(ipc(&card, command).is_ok(), "card denied: {command}");
                 assert!(ipc(&main, command).is_ok(), "main denied: {command}");
             } else {
                 let (allowed, denied) = if isolated.contains(&command) {
@@ -399,8 +475,12 @@ mod permission_tests {
                     ipc(denied, command).is_err(),
                     "unexpectedly allowed: {command}"
                 );
+                assert!(
+                    ipc(&card, command).is_err(),
+                    "card unexpectedly allowed: {command}"
+                );
             }
-            for window in [&main, &pet] {
+            for window in [&main, &pet, &card] {
                 assert!(
                     send(window, command, &remote).is_err(),
                     "remote origin allowed: {command}"
@@ -410,8 +490,12 @@ mod permission_tests {
         // The second line of defence inside the command bodies.
         assert!(crate::commands::require_main(&main).is_ok());
         assert!(crate::commands::require_main(&pet).is_err());
+        assert!(crate::commands::require_main(&card).is_err());
         assert!(crate::pet::require_pet(&main).is_err());
+        assert!(crate::pet::require_pet(&card).is_err());
+        assert!(crate::pet::require_pet_or_card(&main).is_err());
         assert!(crate::pet::require_pet(&pet).is_ok());
+        assert!(crate::pet::require_pet_or_card(&card).is_ok());
         // Plugin and core commands outside the pet capability stay closed.
         for command in [
             "plugin:clipboard-manager|write_text",
@@ -425,11 +509,13 @@ mod permission_tests {
             "plugin:event|emit_to",
             "plugin:app|exit",
         ] {
-            let error = ipc(&pet, command).expect_err(command);
-            assert!(
-                error.to_string().contains("not allowed"),
-                "{command}: {error}"
-            );
+            for window in [&pet, &card] {
+                let error = ipc(window, command).expect_err(command);
+                assert!(
+                    error.to_string().contains("not allowed"),
+                    "{command}: {error}"
+                );
+            }
         }
     }
 }

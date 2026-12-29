@@ -93,8 +93,8 @@ pub fn ui_language(
     caller: WebviewWindow,
     state: tauri::State<'_, LanguageState>,
 ) -> CmdResult<Reply> {
-    if caller.label() != crate::pet::LABEL {
-        crate::commands::require_main(&caller)?;
+    if caller.label() != crate::window::MAIN {
+        crate::pet::require_pet_or_card(&caller)?;
     }
     Ok(reply(
         *state.choice.lock().unwrap_or_else(|e| e.into_inner()),

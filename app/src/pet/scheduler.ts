@@ -1,5 +1,5 @@
 import type { PetTapClip } from "./catalog";
-import type { PetActivity, PetState } from "../lib/types";
+import type { PetActivity, PetLivePose, PetState } from "../lib/types";
 import { activityPose, type ActivityPose, ATLAS_ROW, rowFrameCount, stateToRow, type AtlasSpec } from "./atlas";
 import { TAP_REACTION_COUNT } from "./interactions";
 
@@ -31,6 +31,7 @@ export interface SchedulerOptions {
   blinkMinMs?: number;
   blinkMaxMs?: number;
   blinkDurationMs?: number;
+  waitingWaveMs?: number;
 }
 
 type OverrideKind = "wave" | "tap" | "drag-left" | "drag-right" | "look";
@@ -40,9 +41,9 @@ export interface PetScheduler {
   pendingTimers(): number;
   currentFrame(): SchedulerFrame;
   setEnvironment(env: { hidden?: boolean; reducedMotion?: boolean }): void;
-  setState(state: PetState, spec: AtlasSpec, options?: { activity?: PetActivity | null; restartActivity?: boolean; sparkle?: boolean; retriggerBurst?: boolean }): void;
+  setState(state: PetState, spec: AtlasSpec, options?: { activity?: PetActivity | null; livePose?: PetLivePose | null; restartActivity?: boolean; sparkle?: boolean; retriggerBurst?: boolean }): void;
   /** Returns false when a higher-priority motion is playing. */
-  triggerTapReaction(index: number): boolean;
+  triggerTapReaction(index: number, options?: { force?: boolean }): boolean;
   setNoticeWave(remainingMs: number): void;
   setDragging(direction: "left" | "right" | null): void;
   setLookFrame(frame: { row: number; col: number } | null): void;
@@ -64,9 +65,12 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
   const blinkMinMs = options.blinkMinMs ?? 8_000;
   const blinkMaxMs = options.blinkMaxMs ?? 14_000;
   const blinkDurationMs = options.blinkDurationMs ?? 500;
+  const waitingWaveMs = options.waitingWaveMs ?? 12_000;
 
   let spec: AtlasSpec = { version: 2, columns: 8, rows: 12, cellWidth: 192, cellHeight: 208, hasSleepRow: true };
   let state: PetState = "idle";
+  let livePose: PetLivePose | null = null;
+  let waitingEnteredAt: number | null = null;
   let sparkle = false;
   let activity: PetActivity | null = null;
   let activityStart = 0;
@@ -135,7 +139,7 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
   const emitSettled = (): void => {
     if (activity && !override) { showActivity(false); return; }
     pose = undefined;
-    const mapped = stateToRow(state, spec);
+    const mapped = stateToRow(state, spec, livePose);
     if (override?.kind === "look") {
       activeRow = override.row;
       activeCol = override.col;
@@ -146,9 +150,35 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
     emit(false);
   };
 
+  const scheduleWaitingWave = (): void => {
+    if (disposed || hidden || reducedMotion || livePose !== "waiting" || override || frameTimer !== null) return;
+    const now = clock.now();
+    const anchor = waitingEnteredAt ?? now;
+    const elapsed = Math.max(0, now - anchor);
+    const intoCycle = elapsed % waitingWaveMs;
+    const delay = intoCycle === 0 ? waitingWaveMs : waitingWaveMs - intoCycle;
+    blinkTimer = clock.setTimeout(() => {
+      blinkTimer = null;
+      if (disposed || hidden || reducedMotion || livePose !== "waiting" || override || frameTimer !== null) return;
+      const waveRow = spec.rows > ATLAS_ROW.waving && rowFrameCount(spec, ATLAS_ROW.waving) > 1
+        ? ATLAS_ROW.waving
+        : ATLAS_ROW.waiting;
+      activeRow = waveRow;
+      activeCol = 0;
+      frameIntervalMs = 111;
+      burstEndAt = clock.now() + 1_200;
+      emit(false);
+      stepFrame();
+    }, delay);
+  };
+
   const scheduleBlink = (): void => {
     if (disposed || hidden || reducedMotion) return;
-    const mapped = stateToRow(state, spec);
+    if (livePose === "waiting") {
+      scheduleWaitingWave();
+      return;
+    }
+    const mapped = stateToRow(state, spec, livePose);
     const count = rowFrameCount(spec, mapped.row);
     if (!mapped.allowIdleBlink || count < 2) return;
     const delay = Math.round(blinkMinMs + clock.random() * Math.max(0, blinkMaxMs - blinkMinMs));
@@ -171,6 +201,10 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
 
   const stepFrame = (): void => {
     if (disposed || hidden || reducedMotion || frameIntervalMs <= 0) return;
+    // An interrupted completion may have less than one frame left before shownAt + 3s.
+    const delay = override?.kind === "wave" && burstEndAt !== null
+      ? Math.min(frameIntervalMs, Math.max(0, burstEndAt - clock.now()))
+      : frameIntervalMs;
     frameTimer = clock.setTimeout(() => {
       frameTimer = null;
       if (disposed || hidden || reducedMotion) return;
@@ -181,13 +215,14 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
         if (wasOverride) {
           startState(false);
         } else {
-          const mapped = stateToRow(state, spec);
+          const mapped = stateToRow(state, spec, livePose);
           activeRow = mapped.row;
           activeCol = mapped.settledFrame;
           frameIntervalMs = 0;
           burstEndAt = null;
           emit(false);
-          if (mapped.allowIdleBlink) scheduleBlink();
+          if (livePose === "waiting") scheduleWaitingWave();
+          else if (mapped.allowIdleBlink) scheduleBlink();
         }
         return;
       }
@@ -203,13 +238,13 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
       }
       emit(false);
       stepFrame();
-    }, frameIntervalMs);
+    }, delay);
   };
 
   const startState = (allowBurst: boolean): void => {
     if (disposed) return;
     clearAll();
-    const mapped = stateToRow(state, spec);
+    const mapped = stateToRow(state, spec, livePose);
     if (hidden || reducedMotion) {
       sparkle = false;
       emitSettled();
@@ -240,7 +275,8 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
     activeCol = mapped.settledFrame;
     sparkle = false;
     emit(false);
-    if (mapped.allowIdleBlink) scheduleBlink();
+    if (livePose === "waiting") scheduleWaitingWave();
+    else if (mapped.allowIdleBlink) scheduleBlink();
   };
 
   const startOverride = (): void => {
@@ -275,8 +311,9 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
       }
     },
     setState(nextState, nextSpec, opts) {
-      const changed = nextState !== state;
-      const nextActivity = ["working", "thinking", "idle", "sleeping"].includes(nextState) && !opts?.sparkle ? opts?.activity ?? null : null;
+      const nextLivePose = opts?.livePose ?? null;
+      const changed = nextState !== state || nextLivePose !== livePose;
+      const nextActivity = !nextLivePose && ["working", "thinking", "idle", "sleeping"].includes(nextState) && !opts?.sparkle ? opts?.activity ?? null : null;
       const sameActivity = nextActivity && nextActivity === activity && nextSpec === spec && !opts?.restartActivity;
       if (nextActivity && !sameActivity) {
         variant = Math.floor(clock.random() * 1_000_000);
@@ -286,15 +323,30 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
       }
       activity = nextActivity;
       state = nextState;
+      if (nextLivePose === "waiting" && livePose !== "waiting") {
+        waitingEnteredAt = clock.now();
+      } else if (nextLivePose !== "waiting") {
+        waitingEnteredAt = null;
+      }
+      livePose = nextLivePose;
       if (override?.kind === "tap" && (spec.tapClips !== nextSpec.tapClips || spec.frameCounts !== nextSpec.frameCounts)) override = null;
       spec = nextSpec;
       sparkle = Boolean(opts?.sparkle);
       if (override) {
-        if (override.kind === "wave") return;
-        if (nextState === "celebrating" || opts?.sparkle || (activity && override.kind === "look")) override = null;
+        const isDrag = override.kind === "drag-left" || override.kind === "drag-right";
+        if (nextLivePose !== null) {
+          if (isDrag) return;
+          override = null;
+        } else if (override.kind === "wave") return;
+        else if (nextState === "celebrating" || opts?.sparkle || (activity && override.kind === "look")) override = null;
         else if (override.kind !== "look") return;
       }
       if (sameActivity && !override) { emit(false); return; }
+      // Preserve an active 12s waiting-wave cycle across heartbeat snapshots for the same waiting pose.
+      if (nextLivePose === "waiting" && !changed && !override && !opts?.retriggerBurst) {
+        emit(false);
+        return;
+      }
       startState(changed || Boolean(opts?.retriggerBurst) || Boolean(opts?.sparkle));
     },
     setNoticeWave(remainingMs) {
@@ -305,16 +357,16 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
         }
         return;
       }
-      if (disposed || hidden || reducedMotion || override?.kind.startsWith("drag-")) return;
+      if (disposed || hidden || reducedMotion || livePose !== null || override?.kind.startsWith("drag-")) return;
       const row = spec.rows > ATLAS_ROW.waving && rowFrameCount(spec, ATLAS_ROW.waving) > 1
         ? ATLAS_ROW.waving : stateToRow("celebrating", spec).row;
       override = { kind: "wave", row, col: 0, stepMs: 111, endsAt: clock.now() + remainingMs };
       startOverride();
     },
-    triggerTapReaction(index) {
-      if (override?.kind === "wave") return false;
+    triggerTapReaction(index, tapOpts) {
+      if (!tapOpts?.force && (livePose !== null || override?.kind === "wave")) return false;
       if (disposed || hidden || override?.kind === "drag-left" || override?.kind === "drag-right") return false;
-      if (!override && state === "celebrating" && burstEndAt !== null) return false;
+      if (!tapOpts?.force && !override && state === "celebrating" && burstEndAt !== null) return false;
       if (reducedMotion) return true;
       const now = clock.now();
       const clips = spec.tapClips;
@@ -372,7 +424,7 @@ export function createPetScheduler(options: SchedulerOptions): PetScheduler {
         }
         return;
       }
-      if (activity || (override && override.kind !== "look") || frameTimer !== null) return;
+      if (livePose !== null || activity || (override && override.kind !== "look") || frameTimer !== null) return;
       clearAll();
       override = { kind: "look", row: frame.row, col: frame.col, stepMs: 0, endsAt: null };
       activeRow = frame.row;

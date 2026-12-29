@@ -89,7 +89,7 @@ function scanFile(file: string, text: string) {
 describe("UI copy stays in dictionaries", () => {
   it("checks both application source trees", () => {
     const issues: string[] = [];
-    for (const path of [...files(join(app, "src")), ...files(join(app, "src-tauri/src")), join(app, "pet.html"), join(app, "index.html")]) {
+    for (const path of [...files(join(app, "src")), ...files(join(app, "src-tauri/src")), join(app, "pet.html"), join(app, "pet-card.html"), join(app, "index.html")]) {
       const file = relative(app, path).replaceAll("\\", "/");
       if (file.startsWith("src/i18n/zh-CN/") || file === "src-tauri/src/i18n.rs" ||
           file === "src/lib/mock.ts" || /\.(spec|test)\.[jt]sx?$/.test(file)) continue;
